@@ -370,6 +370,37 @@ class AppState(
     }
 
     /**
+     * forceRefresh across every art provider (Cover Art Archive, iTunes,
+     * Deezer) for a track that has no artwork URL at all.
+     */
+    fun searchArtworkAnywhere(row: ResolvedPlaylistTrack) {
+        scope.launch {
+            val key = Matcher.trackKey(row.remote)
+            val meta = metadataStore.get(key) ?: return@launch
+            if (meta.artworkUrl != null || meta.artworkRejected) return@launch
+            val result = musicMeta.searchArtworkAnywhere(
+                title = row.remote.name,
+                artist = row.remote.artistNames,
+                album = queryAlbumContext(row, meta.album),
+                isrc = isrcContextFor(row) ?: meta.isrc,
+            ) ?: run {
+                emit("No artwork found on any source")
+                return@launch
+            }
+            val updated = meta.copy(
+                artworkUrl = result.artworkUrl,
+                artworkProvider = result.provider,
+                album = albumContextFor(row)
+                    ?: result.albumTitle?.takeIf { it.isNotBlank() }
+                    ?: meta.album,
+            )
+            metadataStore.put(updated)
+            persistArtworkForRow(row, updated)
+            emit("Artwork from ${result.provider}")
+        }
+    }
+
+    /**
      * After a rejection: fetch artwork from the provider that did NOT supply
      * the rejected image (T29 follow-up). Keeps the new art only when the
      * URL actually differs; album backfills when the alternate pass finds it.

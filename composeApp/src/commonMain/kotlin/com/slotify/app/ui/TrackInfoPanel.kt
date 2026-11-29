@@ -174,6 +174,14 @@ fun TrackInfoPanel(
                 TextButton(onClick = { retryTick++ }) { Text("Retry") }
             }
         }
+        if (meta != null && meta.artworkUrl == null && !meta.artworkRejected) {
+            TextButton(
+                onClick = { state.searchArtworkAnywhere(row) },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("Search other artwork sources")
+            }
+        }
         if (meta != null && !meta.artworkRejected &&
             (meta.artworkUrl != null || artBitmap != null)
         ) {

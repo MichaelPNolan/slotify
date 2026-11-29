@@ -7,6 +7,7 @@ import com.landofoz.musicmeta.EnrichmentType
 import com.landofoz.musicmeta.http.DefaultHttpClient
 import com.landofoz.musicmeta.http.RateLimiter
 import com.landofoz.musicmeta.provider.coverartarchive.CoverArtArchiveProvider
+import com.landofoz.musicmeta.provider.deezer.DeezerProvider
 import com.landofoz.musicmeta.provider.itunes.ITunesProvider
 import com.landofoz.musicmeta.provider.lrclib.LrcLibProvider
 import com.landofoz.musicmeta.provider.musicbrainz.MusicBrainzProvider
@@ -21,6 +22,7 @@ fun artworkProviderOf(url: String?): String? {
     return when {
         "archive.org" in host || "coverartarchive" in host -> "coverartarchive"
         "mzstatic" in host || "itunes" in host -> "itunes"
+        "dzcdn" in host || "deezer" in host -> "deezer"
         else -> null
     }
 }
@@ -46,6 +48,8 @@ class MusicMetaService(private val store: MetadataStore) {
             .addProvider(CoverArtArchiveProvider(http, RateLimiter(1_000)))
             .addProvider(LrcLibProvider(http, RateLimiter(1_000)))
             .addProvider(ITunesProvider(http, RateLimiter(3_000)))
+            // Keyless third art source (album covers; personal-use terms).
+            .addProvider(DeezerProvider(http))
             .config(config)
             .build()
     }
@@ -117,7 +121,9 @@ class MusicMetaService(private val store: MetadataStore) {
         isrc: String,
         triedProvider: String,
     ): ArtworkRefetch? = try {
-        val other = if (triedProvider == "itunes") "coverartarchive" else "itunes"
+        val artProviders = listOf("coverartarchive", "itunes", "deezer")
+        val idx = artProviders.indexOf(triedProvider).let { if (it < 0) 0 else it }
+        val other = artProviders[(idx + 1) % artProviders.size]
         val alternate = buildEngine(
             EnrichmentConfig(
                 priorityOverrides = mapOf(
@@ -138,6 +144,36 @@ class MusicMetaService(private val store: MetadataStore) {
         ArtworkRefetch(
             artworkUrl = url,
             provider = artworkProviderOf(url) ?: other,
+            albumTitle = profile.trackMetadata?.albumTitle,
+        )
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * forceRefresh pass over every art provider (Cover Art Archive, iTunes,
+     * Deezer) for a track that came back with no artwork at all.
+     */
+    suspend fun searchArtworkAnywhere(
+        title: String,
+        artist: String,
+        album: String?,
+        isrc: String,
+    ): ArtworkRefetch? = try {
+        val profile = engine.trackProfile(
+            title = title,
+            artist = artist,
+            album = album,
+            identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
+            types = setOf(EnrichmentType.ALBUM_ART, EnrichmentType.TRACK_METADATA),
+            forceRefresh = true,
+        )
+        val url = profile.artwork?.url ?: return null
+        ArtworkRefetch(
+            artworkUrl = url,
+            provider = artworkProviderOf(url) ?: "unknown",
             albumTitle = profile.trackMetadata?.albumTitle,
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
