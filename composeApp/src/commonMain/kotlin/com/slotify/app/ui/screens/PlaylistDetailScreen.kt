@@ -240,6 +240,22 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             }
         }
 
+        // While the panel is open, follow playback: switch it to the track
+        // that starts playing (row click, next, auto-advance). Keyed on the
+        // path only so a row click's own infoRow change never races back.
+        LaunchedEffect(nowPlaying?.path) {
+            val current = infoRow ?: return@LaunchedEffect
+            val np = nowPlaying ?: return@LaunchedEffect
+            val match = playlist.resolvedTracks.find { row ->
+                rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+            }
+            if (match != null &&
+                Matcher.trackKey(match.remote) != Matcher.trackKey(current.remote)
+            ) {
+                infoRow = match
+            }
+        }
+
         // Track info panel — above the list; ✕ or swipe-down to collapse.
         // Weighted with the list so the panel never grows past half of it.
         AnimatedVisibility(
@@ -496,6 +512,10 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                         row = row,
                         originalIndex = index,
                         onShowInfo = { infoRow = it },
+                        onTextClick = {
+                            state.requestPlaylistPick(playlist.id, index)
+                            if (infoRow != null) infoRow = row
+                        },
                         onRedoYoutube = {
                             scope.launch {
                                 state.prepareRedoYoutubeMatch(
@@ -665,6 +685,7 @@ private fun MatchedRow(
     originalIndex: Int,
     onRedoYoutube: () -> Unit,
     onShowInfo: (ResolvedPlaylistTrack) -> Unit,
+    onTextClick: () -> Unit,
 ) {
     val match = row.match ?: return
     val scope = rememberCoroutineScope()
@@ -836,7 +857,7 @@ private fun MatchedRow(
         Row(
             modifier = Modifier
                 .weight(1f)
-                .clickable { state.requestPlaylistPick(playlistId, originalIndex) },
+                .clickable(onClick = onTextClick),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
