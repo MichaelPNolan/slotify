@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,6 +65,7 @@ fun SettingsScreen(state: AppState) {
     var playlistUrl by remember { mutableStateOf("") }
     var showLegalNotice by remember { mutableStateOf(false) }
     var showDeleteMarked by remember { mutableStateOf(false) }
+    var showYtDlpLegal by remember { mutableStateOf(false) }
     val markedForDelete = library.count { it.mark == RowMark.DELETE }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -214,6 +216,47 @@ fun SettingsScreen(state: AppState) {
                     steps = 49, // 1% increments from 50–100
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                // ── yt-dlp legal guidance ──────────────────────────────────
+                HorizontalDivider()
+                SectionTitle("yt-dlp")
+                Text(
+                    text = "Usage, copyright and legal guidance for the download " +
+                        "integration.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { showYtDlpLegal = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("yt-dlp usage and legal guidance")
+                }
+                if (showYtDlpLegal) {
+                    AlertDialog(
+                        onDismissRequest = { showYtDlpLegal = false },
+                        title = {
+                            Text("yt-dlp Usage, Copyright and Legal Guidance")
+                        },
+                        text = {
+                            Column(
+                                Modifier
+                                    .heightIn(max = 520.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = YT_DLP_LEGAL_TEXT,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showYtDlpLegal = false }) {
+                                Text("Close")
+                            }
+                        },
+                    )
+                }
 
                 if (supportsLoudnessBalance()) {
                     HorizontalDivider()
@@ -565,6 +608,90 @@ fun SettingsScreen(state: AppState) {
             )
         }
 }
+
+/**
+ * Full yt-dlp usage/copyright guidance shown from Settings (user-supplied
+ * copy, kept verbatim).
+ */
+private val YT_DLP_LEGAL_TEXT = """
+# yt-dlp Usage, Copyright and Legal Guidance
+
+## 1. About yt-dlp
+
+This application may provide integration with yt-dlp, an open-source, general-purpose media downloading tool.
+
+yt-dlp supports many websites and media sources. It can be used to retrieve audio and video where downloading is authorised or otherwise permitted by applicable law.
+
+The inclusion of yt-dlp functionality does not mean that every source or recording is legally available for download.
+
+## 2. User Responsibility
+
+Users are responsible for ensuring that they have the necessary rights or permissions before downloading or copying copyrighted material.
+
+Appropriate uses may include:
+
+- Downloading recordings that you own or have created.
+- Downloading public-domain recordings.
+- Downloading music explicitly offered for download by its creator or rights holder.
+- Downloading Creative Commons material in accordance with its licence conditions.
+- Downloading recordings where the copyright owner has expressly granted permission.
+- Other downloading activities permitted by applicable law.
+
+Users should not assume that a recording is free to download merely because it is publicly accessible or can be played without payment.
+
+## 3. YouTube and Other Streaming Services
+
+YouTube's Terms of Service generally restrict downloading content except through authorised functionality or with the necessary permissions.
+
+A YouTube Premium subscription does not grant a general right to extract audio files from videos. Its offline-download facility is intended for playback within YouTube's own applications.
+
+Using third-party software such as yt-dlp to extract copyrighted recordings without authorisation may violate the streaming service's terms and potentially copyright law.
+
+Whether a particular private copy qualifies for a copyright exception depends on the applicable jurisdiction and circumstances.
+
+In Thailand, for example, Section 32 of the Copyright Act contains certain exceptions for personal use. However, these are subject to limitations, including not conflicting with normal exploitation of the work or unreasonably prejudicing the copyright owner's legitimate rights. This is not a blanket permission to download copyrighted music.
+
+## 4. Copyright and Distribution
+
+Downloading and retaining a recording for personal listening is legally distinct from distributing or commercially exploiting it.
+
+Users should not assume that keeping a recording private, not charging money, or not using it commercially automatically makes an otherwise unauthorised download lawful.
+
+Redistributing copyrighted recordings, uploading them to public libraries, sharing them with others or selling copies may create additional copyright liability.
+
+## 5. What This Application Provides
+
+This application is primarily a personal music management and playback tool.
+
+Its functionality may include:
+
+- Playing locally stored audio files.
+- Managing personal music collections.
+- Creating and maintaining playlists.
+- Analysing audio characteristics and loudness.
+- Applying playback equalisation and dynamics processing.
+- Integrating with external media retrieval tools.
+
+The application does not grant users copyright ownership, download permissions or licences to material available through external services.
+
+The presence of a downloading feature should not be interpreted as an endorsement or guarantee that downloading from a particular source is permitted.
+
+## 6. Open-Source Software and Liability
+
+yt-dlp is an independent open-source project. It is not developed, endorsed or officially supported by YouTube.
+
+This application does not represent that every use of yt-dlp is lawful or authorised.
+
+Users are responsible for complying with the terms of the services they access, the licences attached to individual recordings and applicable copyright legislation.
+
+## 7. Important Notice
+
+Use downloading functionality only for recordings that you own, have permission to download, are expressly offered for download, or that you are otherwise legally entitled to obtain.
+
+When uncertain, consult the relevant rights holder or choose an authorised download source.
+
+**The user is responsible for determining whether their downloading activities are lawful.**
+""".trimIndent()
 
 @Composable
 private fun SectionTitle(text: String) {
