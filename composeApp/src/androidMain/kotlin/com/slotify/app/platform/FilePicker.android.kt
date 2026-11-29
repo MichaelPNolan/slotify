@@ -30,6 +30,15 @@ internal var jsonFilePicker: (() -> String?)? = null
 actual fun pickPlaylistJsonFile(): String? = jsonFilePicker?.invoke()
 
 /**
+ * Set by MainActivity — SAF folder picker for Export playlists.
+ * Returns a real filesystem path when resolvable, else null.
+ */
+@Volatile
+internal var directoryPicker: (() -> String?)? = null
+
+actual fun pickDirectory(initialDir: String?): String? = directoryPicker?.invoke()
+
+/**
  * Resolve a picked document to a playable identifier.
  *
  * Order (user guidance — prefer SAF identity over brittle path concat):

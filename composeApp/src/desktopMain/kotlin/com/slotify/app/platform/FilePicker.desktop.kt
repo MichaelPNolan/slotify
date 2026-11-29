@@ -4,6 +4,7 @@ import com.slotify.app.library.AUDIO_EXTENSIONS
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
+import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 
 /**
@@ -45,6 +46,28 @@ actual fun pickPlaylistJsonFile(): String? {
         val file = dialog.file ?: return@Runnable
         val dir = dialog.directory ?: return@Runnable
         chosen = File(dir, file).absolutePath
+    }
+    if (SwingUtilities.isEventDispatchThread()) {
+        runnable.run()
+    } else {
+        SwingUtilities.invokeAndWait(runnable)
+    }
+    return chosen
+}
+
+/** Directory-only chooser for Export playlists destination. */
+actual fun pickDirectory(initialDir: String?): String? {
+    var chosen: String? = null
+    val runnable = Runnable {
+        val chooser = JFileChooser()
+        chooser.fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
+        chooser.dialogTitle = "Choose export folder"
+        chooser.isAcceptAllFileFilterUsed = false
+        initialDir?.takeIf { File(it).isDirectory }?.let { chooser.currentDirectory = File(it) }
+        val result = chooser.showOpenDialog(null)
+        if (result == JFileChooser.APPROVE_OPTION) {
+            chosen = chooser.selectedFile?.absolutePath
+        }
     }
     if (SwingUtilities.isEventDispatchThread()) {
         runnable.run()

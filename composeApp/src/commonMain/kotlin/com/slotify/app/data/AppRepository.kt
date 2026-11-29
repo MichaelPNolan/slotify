@@ -35,6 +35,11 @@ data class AppSettings(
     val loudnessDefaultThresholdDb: Float = 0f,
     /** Show 0–99 loudness chips on playlist rows once a track is analysed. */
     val showLoudnessChips: Boolean = true,
+    /**
+     * Absolute folder for Export playlists (playlists.json + manual_links.json).
+     * Blank = default ([portableJsonExportDir] — first Music library root).
+     */
+    val playlistExportDir: String = "",
 )
 
 /** Resume point for one playlist (survives app restart). */
@@ -120,9 +125,12 @@ class AppRepository {
     fun loadPlaylistsFromMusicDir(): List<AppPlaylist>? =
         loadPortableJson<List<AppPlaylist>>(PLAYLISTS_FILE)
 
-    /** Write playlists to the portable Music root (export for phone copy). */
-    fun savePlaylistsToMusicDir(playlists: List<AppPlaylist>) {
-        writePortableJson(PLAYLISTS_FILE, json.encodeToString(playlists))
+    /** Write playlists to [exportDir] (portable Music root by default). */
+    fun savePlaylistsToMusicDir(
+        playlists: List<AppPlaylist>,
+        exportDir: String = portableJsonExportDir(),
+    ) {
+        writePortableJson(PLAYLISTS_FILE, json.encodeToString(playlists), exportDir)
     }
 
     private fun writePlaylistsToMusicDir(playlists: List<AppPlaylist>, encoded: String) {
@@ -172,8 +180,11 @@ class AppRepository {
     fun loadManualLinksFromMusicDir(): ManualLinks? =
         loadPortableJson<ManualLinks>(MANUAL_LINKS_FILE)?.remapMusicPaths()
 
-    fun saveManualLinksToMusicDir(links: ManualLinks) {
-        writePortableJson(MANUAL_LINKS_FILE, json.encodeToString(links))
+    fun saveManualLinksToMusicDir(
+        links: ManualLinks,
+        exportDir: String = portableJsonExportDir(),
+    ) {
+        writePortableJson(MANUAL_LINKS_FILE, json.encodeToString(links), exportDir)
     }
 
     /**
@@ -191,9 +202,13 @@ class AppRepository {
         return null
     }
 
-    /** Write JSON to the portable export dir (Music root, fallback Slotify). */
-    private fun writePortableJson(fileName: String, encoded: String) {
-        val root = java.io.File(portableJsonExportDir())
+    /** Write JSON to [exportDir] (default portable Music root / Slotify fallback). */
+    private fun writePortableJson(
+        fileName: String,
+        encoded: String,
+        exportDir: String = portableJsonExportDir(),
+    ) {
+        val root = java.io.File(exportDir.ifBlank { portableJsonExportDir() })
         root.mkdirs()
         val tmp = java.io.File(root, "$fileName.tmp")
         tmp.writeText(encoded)

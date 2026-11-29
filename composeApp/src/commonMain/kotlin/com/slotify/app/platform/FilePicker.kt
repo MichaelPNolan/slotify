@@ -15,3 +15,10 @@ expect fun pickAudioFile(initialDir: String? = null): String?
  * Null when cancelled.
  */
 expect fun pickPlaylistJsonFile(): String?
+
+/**
+ * Pick a directory/folder. Returns an absolute filesystem path, or null on cancel.
+ * Android: SAF `OpenDocumentTree` resolved to a real path when possible.
+ * Desktop: directory-only file chooser.
+ */
+expect fun pickDirectory(initialDir: String? = null): String?

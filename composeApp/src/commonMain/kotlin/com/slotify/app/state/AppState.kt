@@ -37,6 +37,7 @@ import com.slotify.app.model.TrackMatch
 import com.slotify.app.model.cycleMark
 import com.slotify.app.platform.nowEpochMs
 import com.slotify.app.platform.pickAudioFile
+import com.slotify.app.platform.pickDirectory
 import com.slotify.app.platform.readBrowserSpDcCookie
 import com.slotify.app.platform.hasSharedMusicWriteAccess
 import com.slotify.app.platform.requestSharedMusicWriteAccess
@@ -1448,7 +1449,7 @@ class AppState(
         }
     }
 
-    /** Copy current playlists + pins to the Music root for phone transfer. */
+    /** Copy current playlists + pins to the chosen export folder (Music root by default). */
     fun exportPlaylistsToMusicDir() {
         scope.launch {
             val count = _playlists.value.size
@@ -1456,18 +1457,38 @@ class AppState(
                 emit("No playlists to export")
                 return@launch
             }
+            val exportDir = playlistExportDir()
             withContext(Dispatchers.IO) {
                 runCatching {
-                    repository.savePlaylistsToMusicDir(_playlists.value)
-                    repository.saveManualLinksToMusicDir(_manualLinks.value)
+                    repository.savePlaylistsToMusicDir(_playlists.value, exportDir)
+                    repository.saveManualLinksToMusicDir(_manualLinks.value, exportDir)
                 }
             }.onSuccess {
-                val dir = com.slotify.app.data.portableJsonExportDir()
-                emit("Exported $count playlist(s) + match pins to $dir")
-                _importStatus.value = "Exported $count playlist(s) + manual_links.json → $dir"
+                emit("Exported $count playlist(s) + match pins to $exportDir")
+                _importStatus.value = "Exported $count playlist(s) + manual_links.json → $exportDir"
             }.onFailure { e ->
                 emit("Export failed: ${e.message}")
             }
+        }
+    }
+
+    /** Effective Export-playlists folder (settings override or portable default). */
+    fun playlistExportDir(): String =
+        _settings.value.playlistExportDir.trim().trimEnd('/')
+            .ifBlank { com.slotify.app.data.portableJsonExportDir() }
+
+    /** Open a folder picker and persist the chosen export directory. */
+    fun choosePlaylistExportDir() {
+        scope.launch {
+            val initial = playlistExportDir()
+            val path = withContext(Dispatchers.IO) {
+                runCatching { pickDirectory(initial) }.getOrNull()
+            }
+            if (path.isNullOrBlank()) return@launch
+            val cleaned = path.trim().trimEnd('/')
+            if (cleaned.isEmpty()) return@launch
+            updateSettings { it.copy(playlistExportDir = cleaned) }
+            emit("Export folder: $cleaned")
         }
     }
 

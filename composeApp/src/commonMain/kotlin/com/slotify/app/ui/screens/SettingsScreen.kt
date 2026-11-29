@@ -348,8 +348,26 @@ fun SettingsScreen(state: AppState) {
 
                 HorizontalDivider()
 
-                // ── Music folder: export/import playlists (symlink stage = desktop only)
-                SectionTitle("Music folder")
+                // ── Export playlists → chosen folder (symlink stage = desktop only)
+                SectionTitle("Export Playlists")
+                Text(
+                    text = "to location",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = settings.playlistExportDir.trim().ifBlank {
+                        com.slotify.app.data.portableJsonExportDir()
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { state.choosePlaylistExportDir() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Choose folder…")
+                }
                 if (com.slotify.app.data.supportsSymlinkStaging()) {
                     Text(
                         text = "Symlink every matched playlist file into the Slotify directory " +
@@ -368,16 +386,11 @@ fun SettingsScreen(state: AppState) {
                     }
                 }
                 Text(
-                    text = com.slotify.app.data.portableJsonExportDir(),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
                     text = if (com.slotify.app.data.supportsSymlinkStaging()) {
                         "Playlists live in app data, not the music folder, unless you export them. " +
-                            "Export writes playlists.json + manual_links.json to the Music folder above."
+                            "Export writes playlists.json + manual_links.json to the location above."
                     } else {
-                        "Export copies playlists.json + manual_links.json to the Music folder above. " +
+                        "Export copies playlists.json + manual_links.json to the location above. " +
                             "Use Pick file… below to import on this device."
                     },
                     style = MaterialTheme.typography.bodySmall,

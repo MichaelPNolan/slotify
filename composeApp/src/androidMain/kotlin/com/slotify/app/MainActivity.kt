@@ -14,6 +14,7 @@ import com.slotify.app.data.androidBaseDir
 import com.slotify.app.platform.OpenDocumentInMusic
 import com.slotify.app.platform.SafMusic
 import com.slotify.app.platform.audioFilePicker
+import com.slotify.app.platform.directoryPicker
 import com.slotify.app.platform.hasSharedMusicWriteAccess
 import com.slotify.app.platform.jsonFilePicker
 import com.slotify.app.platform.launchStorageAccessRequest
@@ -21,6 +22,9 @@ import com.slotify.app.platform.resolvePickedAudioToPath
 import com.slotify.app.platform.setClipboardContext
 import com.slotify.app.platform.storageAccessRequestor
 import com.slotify.app.platform.youtubeCookiesPicker
+import android.provider.DocumentsContract
+import android.os.Environment
+import java.io.File
 import com.slotify.app.spotify.JsonFileTokenStorage
 import com.slotify.app.state.AppState
 import com.slotify.app.state.createSpotifyPort
@@ -53,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private var pendingAudioPick: CompletableDeferred<String?>? = null
     private var pendingTreePick: CompletableDeferred<Uri?>? = null
     private var pendingCookiesPick: CompletableDeferred<String?>? = null
+    private var pendingDirPick: CompletableDeferred<String?>? = null
 
     private val jsonPicker =
         registerForActivityResult(OpenDocumentInMusic()) { uri: Uri? ->
@@ -73,6 +78,13 @@ class MainActivity : ComponentActivity() {
             pendingTreePick = null
         }
 
+    /** Export-playlists folder picker — any tree; resolved to a real path. */
+    private val exportDirPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri: Uri? ->
+            pendingDirPick?.complete(uri?.let { resolveExportTreeToPath(it) })
+            pendingDirPick = null
+        }
+
     /** YouTube cookies.txt — any readable document; copied into filesDir/secrets. */
     private val cookiesPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -91,6 +103,7 @@ class MainActivity : ComponentActivity() {
         jsonFilePicker = { awaitPlaylistJsonPick() }
         audioFilePicker = { awaitAudioFilePick() }
         youtubeCookiesPicker = { awaitYoutubeCookiesPick() }
+        directoryPicker = { awaitExportDirPick() }
         // YouTube download / promote need File write under the music folder.
         storageAccessRequestor = {
             runOnUiThread {
@@ -125,11 +138,14 @@ class MainActivity : ComponentActivity() {
         pendingTreePick = null
         pendingCookiesPick?.complete(null)
         pendingCookiesPick = null
+        pendingDirPick?.complete(null)
+        pendingDirPick = null
         appState?.release()
         appState = null
         jsonFilePicker = null
         audioFilePicker = null
         youtubeCookiesPicker = null
+        directoryPicker = null
         storageAccessRequestor = null
         androidAppContext = null
         super.onDestroy()
@@ -208,6 +224,55 @@ class MainActivity : ComponentActivity() {
         return runBlocking {
             withContext(Dispatchers.Default) { deferred.await() }
         }
+    }
+
+    /** Folder picker for Export playlists → absolute path or null. */
+    private fun awaitExportDirPick(): String? {
+        val deferred = CompletableDeferred<String?>()
+        runOnUiThread {
+            pendingDirPick = deferred
+            exportDirPicker.launch(null)
+        }
+        return runBlocking {
+            withContext(Dispatchers.Default) { deferred.await() }
+        }
+    }
+
+    /**
+     * Persist read+write on the picked tree and resolve `primary:…` document
+     * IDs to a real path so `java.io.File` export works. Null if unresolvable.
+     */
+    private fun resolveExportTreeToPath(uri: Uri): String? {
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        return runCatching {
+            val docId = DocumentsContract.getTreeDocumentId(uri)
+            if (docId.startsWith("primary:")) {
+                val rel = docId.removePrefix("primary:")
+                val base = Environment.getExternalStorageDirectory().absolutePath
+                val path = if (rel.isEmpty()) base else File(base, rel).absolutePath
+                if (File(path).isDirectory) path else null
+            } else {
+                val colon = docId.indexOf(':')
+                if (colon > 0) {
+                    val volume = docId.substring(0, colon)
+                    val rel = docId.substring(colon + 1)
+                    val path = if (rel.isEmpty()) {
+                        "/storage/$volume"
+                    } else {
+                        File("/storage/$volume", rel).absolutePath
+                    }
+                    if (File(path).isDirectory) path else null
+                } else {
+                    null
+                }
+            }
+        }.getOrNull()
     }
 
     private fun requestAudioPermissionIfMissing() {
