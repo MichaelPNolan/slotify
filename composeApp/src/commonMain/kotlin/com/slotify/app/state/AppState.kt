@@ -806,10 +806,10 @@ class AppState(
 
     /**
      * Staging dir for raw YouTube downloads: `<settings music root>/downloads`
-     * (e.g. `/sdcard/Music/downloads` on the phone — **not** a hardcoded
-     * Slotify subfolder). Creates `downloads` if missing. Final files are
-     * promoted to the music root itself so the scanner finds them under the
-     * configured library root.
+     * (e.g. `/sdcard/Music/downloads` on the phone). Creates `downloads` if
+     * missing — temporary only. Completed files are promoted into the Slotify
+     * folder (user, 2026-11-29), with a music-root fallback when that folder
+     * is not writable.
      */
     fun youtubeDownloadDir(): String {
         val musicRoot = musicRootFromSettings()
@@ -862,14 +862,29 @@ class AppState(
         val musicRoot = musicRootFromSettings()
         val staged = java.io.File(stagedPath)
         if (!staged.isFile) return stagedPath
-        val downloads = java.io.File(musicRoot, "downloads")
-        val conversions = java.io.File(musicRoot, "conversions")
-        val inStaging = staged.parentFile?.let { p ->
-            p.absolutePath == downloads.absolutePath || p.absolutePath == conversions.absolutePath
-        } == true
-        if (!inStaging) return staged.absolutePath
+        val parent = staged.parentFile?.absolutePath
+        val downloads = java.io.File(musicRoot, "downloads").absolutePath
+        val conversions = java.io.File(musicRoot, "conversions").absolutePath
+        // Staging, or the scoped-storage fallback where yt-dlp wrote straight
+        // to the music root — both mean "just downloaded".
+        val promotable = parent == downloads ||
+            parent == conversions ||
+            parent == java.io.File(musicRoot).absolutePath
+        if (!promotable) return staged.absolutePath
 
-        val dest = java.io.File(musicRoot, staged.name)
+        // Finished downloads belong in the Slotify folder (user, 2026-11-29);
+        // downloads/ is temporary only. Fall back to the music root when the
+        // Slotify folder is missing or unwritable (scoped storage pre-grant).
+        val slotify = java.io.File(com.slotify.app.data.defaultSlotifyMusicDir())
+        val targetRoot = runCatching {
+            slotify.mkdirs()
+            val probe = java.io.File(slotify, ".slotify-write-test")
+            probe.writeText("ok")
+            probe.delete()
+            if (slotify.isDirectory) slotify else java.io.File(musicRoot)
+        }.getOrElse { java.io.File(musicRoot) }
+
+        val dest = java.io.File(targetRoot, staged.name)
         if (dest.absolutePath == staged.absolutePath) return staged.absolutePath
         if (dest.exists()) {
             // Same final name already present — keep staged copy as alternate take.
