@@ -9,7 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -69,7 +69,12 @@ fun TrackInfoPanel(
     var artBitmap by remember(key) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(key, retryTick) {
-        if (state.metadataStore.get(key) != null) return@LaunchedEffect
+        if (state.metadataStore.get(key) != null) {
+            // Metadata known — make sure artwork is persisted for the backdrop
+            // (earlier sessions fetched metadata before the cache existed).
+            state.ensureArtworkForRow(row)
+            return@LaunchedEffect
+        }
         fetching = true
         failed = false
         state.enrichRow(row)
@@ -128,26 +133,26 @@ fun TrackInfoPanel(
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
         when {
-            meta != null -> Row(verticalAlignment = Alignment.Top) {
+            meta != null -> Box(Modifier.fillMaxWidth()) {
+                // Artwork on the right, full height of the metadata area;
+                // the fields draw over it where they overlap.
                 if (artBitmap != null) {
-                    Box(
-                        Modifier
-                            .size(88.dp)
-                            .padding(end = 10.dp),
-                    ) {
-                        Image(
-                            bitmap = artBitmap!!,
-                            contentDescription = "Artwork",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                    Image(
+                        bitmap = artBitmap!!,
+                        contentDescription = "Artwork",
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(150.dp)
+                            .fillMaxHeight(),
+                    )
                 }
                 MetadataFields(
                     meta.title.ifBlank { row.remote.name },
                     meta.artist.ifBlank { row.remote.artistNames },
                     meta,
-                    modifier = Modifier.weight(1f),
+                    showArtworkUrl = artBitmap == null,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             fetching -> Text(
@@ -173,6 +178,7 @@ private fun MetadataFields(
     title: String,
     artist: String,
     meta: com.slotify.app.data.TrackMetadata,
+    showArtworkUrl: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -186,7 +192,9 @@ private fun MetadataFields(
         if (meta.album.isNotBlank()) InfoLine("Album", meta.album)
         if (meta.isrc.isNotBlank()) InfoLine("ISRC", meta.isrc)
         if (meta.genres.isNotEmpty()) InfoLine("Genres", meta.genres.joinToString(", "))
-        if (!meta.artworkUrl.isNullOrBlank()) InfoLine("Artwork", meta.artworkUrl)
+        if (showArtworkUrl && !meta.artworkUrl.isNullOrBlank()) {
+            InfoLine("Artwork", meta.artworkUrl)
+        }
         if (!meta.lyrics.isNullOrBlank()) {
             Spacer(Modifier.width(0.dp))
             Text(

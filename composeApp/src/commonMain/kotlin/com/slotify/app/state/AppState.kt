@@ -11,6 +11,7 @@ import com.slotify.app.data.readPlaylistBackup
 import com.slotify.app.data.sanitizeBackupName
 import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
+import com.slotify.app.data.readDirectorySidecar
 import com.slotify.app.data.putDirectorySidecarSong
 import com.slotify.app.data.readArtworkCache
 import com.slotify.app.data.writeArtworkCache
@@ -316,52 +317,129 @@ class AppState(
             album = row.remote.albumName,
             isrc = row.remote.isrc ?: "",
         ) ?: return null
-        val path = row.match?.local?.filePath ?: return meta
-        val bytes = meta.artworkUrl?.let { url ->
-            runCatching { artHttpClient.get(url).body<ByteArray>() }.getOrNull()
-        }
-        if (isUnderSlotifyDir(path)) {
-            // Own folder: mux into artless files (embed skips symlinks, T27).
-            if (bytes != null) {
-                runCatching { youtube.embedArtIfEmpty(path, bytes) }
-            }
-        } else {
-            // Pre-existing collection: sidecar next to the songs, file untouched.
+        persistArtworkForRow(row, meta)
+        return meta
+    }
+
+    /**
+     * Metadata already in the store (panel opened on a previously fetched
+     * track): still make sure its artwork is persisted for the backdrop —
+     * earlier sessions fetched metadata before the cache existed.
+     */
+    suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) {
+        val meta = metadataStore.get(Matcher.trackKey(row.remote)) ?: return
+        persistArtworkForRow(row, meta)
+    }
+
+    /**
+     * Persist [meta]'s artwork for [row]'s file: sidecar entry for external
+     * collections, mux for own artless files (symlink-safe), cache file beside
+     * any file that still has no image — then refresh the backdrop when this
+     * file is what's playing.
+     */
+    private suspend fun persistArtworkForRow(row: ResolvedPlaylistTrack, meta: TrackMetadata) {
+        val path = row.match?.local?.filePath ?: return
+        val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+        val hasEmbedded = runCatching {
+            createCoverArtReader().readArt(resolved)
+        }.getOrNull() != null
+
+        // External collection: metadata sidecar beside the songs (audio untouched).
+        if (!isUnderSlotifyDir(path)) {
             val file = java.io.File(path)
             file.parentFile?.let { dir ->
                 runCatching {
+                    val existing = readDirectorySidecar(dir)?.songs?.get(file.name)
                     putDirectorySidecarSong(
                         dir,
                         file.name,
-                        com.slotify.app.data.SidecarSong(
-                            title = meta.title,
-                            artist = meta.artist,
-                            album = meta.album,
-                            isrc = meta.isrc,
-                            genres = meta.genres,
-                            lyrics = meta.lyrics,
-                            artworkUrl = meta.artworkUrl,
-                            artworkJpegBase64 = bytes?.let {
-                                java.util.Base64.getEncoder().encodeToString(it)
-                            },
+                        (existing ?: com.slotify.app.data.SidecarSong()).copy(
+                            title = meta.title.ifBlank { existing?.title ?: "" },
+                            artist = meta.artist.ifBlank { existing?.artist ?: "" },
+                            album = meta.album.ifBlank { existing?.album ?: "" },
+                            isrc = meta.isrc.ifBlank { existing?.isrc ?: "" },
+                            genres = meta.genres.ifEmpty { existing?.genres ?: emptyList() },
+                            lyrics = meta.lyrics ?: existing?.lyrics,
+                            artworkUrl = meta.artworkUrl ?: existing?.artworkUrl,
                             fetchedAtEpochMs = meta.fetchedAtEpochMs,
                         ),
                     )
                 }
             }
         }
-        // Artwork cache beside the file for the backdrop — only while the
-        // file has no image of its own (embedded, muxed, or symlink target).
+
+        if (hasEmbedded) {
+            // File carries its own image — nothing to persist; refresh anyway
+            // in case an earlier load missed it.
+            refreshCoverArtIfCurrent(resolved)
+            return
+        }
+        val artUrl = meta.artworkUrl ?: run {
+            refreshCoverArtIfCurrent(resolved)
+            return
+        }
+        var bytes = readArtworkCache(resolved)
+        if (bytes == null) {
+            bytes = runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
+        }
         if (bytes != null) {
-            val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
-            val hasArt = runCatching {
+            if (isUnderSlotifyDir(path)) {
+                // Own folder: mux into the artless file (skips symlinks, T27).
+                runCatching { youtube.embedArtIfEmpty(path, bytes) }
+            } else {
+                // Keep the artwork bytes in the sidecar entry too.
+                val file = java.io.File(path)
+                file.parentFile?.let { dir ->
+                    runCatching {
+                        val existing = readDirectorySidecar(dir)?.songs?.get(file.name)
+                        putDirectorySidecarSong(
+                            dir,
+                            file.name,
+                            (existing ?: com.slotify.app.data.SidecarSong()).copy(
+                                artworkJpegBase64 = java.util.Base64.getEncoder()
+                                    .encodeToString(bytes),
+                            ),
+                        )
+                    }
+                }
+            }
+            // Cache beside the file while it still has no image of its own —
+            // the backdrop source for artless tracks (any directory).
+            val nowEmbedded = runCatching {
                 createCoverArtReader().readArt(resolved)
             }.getOrNull() != null
-            if (!hasArt) {
+            if (!nowEmbedded) {
                 runCatching { writeArtworkCache(resolved, bytes) }
             }
         }
-        return meta
+        refreshCoverArtIfCurrent(resolved)
+    }
+
+    /** Re-read cover art for [path] when it is the current track (post-fetch). */
+    private fun refreshCoverArtIfCurrent(path: String) {
+        val current = _nowPlaying.value?.path ?: return
+        if (!pathsReferToSameFile(current, path)) return
+        scope.launch { reloadCoverArt(current) }
+    }
+
+    /** Load embedded art, else the cached sidecar image, for the backdrop. */
+    private suspend fun reloadCoverArt(path: String?) {
+        if (path == null) {
+            _coverArt.value = null
+            return
+        }
+        coverArtCache[path]?.let { cached ->
+            _coverArt.value = cached
+            return
+        }
+        val art = withContext(Dispatchers.IO) {
+            (coverArtReader.readArt(path) ?: readArtworkCache(path))
+                ?.let { bytes ->
+                    runCatching { bytes.decodeToImageBitmap() }.getOrNull()
+                }
+        }
+        if (art != null) coverArtCache.put(path, art)
+        if (nowPlaying.value?.path == path) _coverArt.value = art
     }
 
     /** True when [path] sits inside the Slotify-managed folder (or a subdir). */
@@ -635,27 +713,7 @@ class AppState(
             nowPlaying
                 .map { it?.path }
                 .distinctUntilChanged()
-                .collect { path ->
-                    if (path == null) {
-                        _coverArt.value = null
-                        return@collect
-                    }
-                    coverArtCache[path]?.let { cached ->
-                        _coverArt.value = cached
-                        return@collect
-                    }
-                    val art = withContext(Dispatchers.IO) {
-                        // Embedded image first; cached sidecar art for tracks
-                        // that have none (fetched with metadata).
-                        (coverArtReader.readArt(path) ?: readArtworkCache(path))
-                            ?.let { bytes ->
-                                runCatching { bytes.decodeToImageBitmap() }.getOrNull()
-                            }
-                    }
-                    if (art != null) coverArtCache.put(path, art)
-                    // Stale-result guard: only publish if this is still the current track.
-                    if (nowPlaying.value?.path == path) _coverArt.value = art
-                }
+                .collect { path -> reloadCoverArt(path) }
         }
         // Cold start with no index yet (first run or cleared cache): index now,
         // so the library is ready without requiring a manual Scan click.
