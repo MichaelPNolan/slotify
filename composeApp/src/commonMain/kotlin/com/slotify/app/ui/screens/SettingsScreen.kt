@@ -66,6 +66,7 @@ fun SettingsScreen(state: AppState) {
     var showLegalNotice by remember { mutableStateOf(false) }
     var showDeleteMarked by remember { mutableStateOf(false) }
     var showYtDlpLegal by remember { mutableStateOf(false) }
+    var showAltLegal by remember { mutableStateOf(false) }
     val markedForDelete = library.count { it.mark == RowMark.DELETE }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -216,47 +217,6 @@ fun SettingsScreen(state: AppState) {
                     steps = 49, // 1% increments from 50–100
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                // ── yt-dlp legal guidance ──────────────────────────────────
-                HorizontalDivider()
-                SectionTitle("yt-dlp")
-                Text(
-                    text = "Usage, copyright and legal guidance for the download " +
-                        "integration.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { showYtDlpLegal = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("yt-dlp usage and legal guidance")
-                }
-                if (showYtDlpLegal) {
-                    AlertDialog(
-                        onDismissRequest = { showYtDlpLegal = false },
-                        title = {
-                            Text("yt-dlp Usage, Copyright and Legal Guidance")
-                        },
-                        text = {
-                            Column(
-                                Modifier
-                                    .heightIn(max = 520.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            ) {
-                                Text(
-                                    text = YT_DLP_LEGAL_TEXT,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showYtDlpLegal = false }) {
-                                Text("Close")
-                            }
-                        },
-                    )
-                }
 
                 if (supportsLoudnessBalance()) {
                     HorizontalDivider()
@@ -561,10 +521,89 @@ fun SettingsScreen(state: AppState) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+
+                // ── Legal — all notices gathered at the bottom of Settings ──
+                HorizontalDivider()
+                SectionTitle("Legal")
+
                 OutlinedButton(
                     onClick = { showLegalNotice = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Responsible use & legal notice") }
+
+                Text(
+                    text = "Usage, copyright and legal guidance for the download integration.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { showYtDlpLegal = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("yt-dlp usage and legal guidance")
+                }
+                if (showYtDlpLegal) {
+                    AlertDialog(
+                        onDismissRequest = { showYtDlpLegal = false },
+                        title = {
+                            Text("yt-dlp Usage, Copyright and Legal Guidance")
+                        },
+                        text = {
+                            Column(
+                                Modifier
+                                    .heightIn(max = 520.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = YT_DLP_LEGAL_TEXT,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showYtDlpLegal = false }) {
+                                Text("Close")
+                            }
+                        },
+                    )
+                }
+
+                Text(
+                    text = "An alternative view of platform terms, caching and consumer rights.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(
+                    onClick = { showAltLegal = true },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("A different legal perspective")
+                }
+                if (showAltLegal) {
+                    AlertDialog(
+                        onDismissRequest = { showAltLegal = false },
+                        title = {
+                            Text("A different legal perspective")
+                        },
+                        text = {
+                            Column(
+                                Modifier
+                                    .heightIn(max = 520.dp)
+                                    .verticalScroll(rememberScrollState()),
+                            ) {
+                                Text(
+                                    text = ALT_LEGAL_PERSPECTIVE_TEXT,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { showAltLegal = false }) {
+                                Text("Close")
+                            }
+                        },
+                    )
+                }
             }
 
             if (showLegalNotice) {
@@ -691,6 +730,36 @@ Use downloading functionality only for recordings that you own, have permission 
 When uncertain, consult the relevant rights holder or choose an authorised download source.
 
 **The user is responsible for determining whether their downloading activities are lawful.**
+""".trimIndent()
+
+/**
+ * Alternative legal-perspective essay shown from Settings (user-supplied
+ * copy, kept verbatim).
+ */
+private val ALT_LEGAL_PERSPECTIVE_TEXT = """
+    1. Separation of Platform Hosting from Underlying Value Creation
+
+        Lack of Proprietary Authorship: Dominant platforms like YouTube and Facebook function as intermediaries, not authors. Creators supply the intellectual property, and viewers supply the attention. Hosting and distribution infrastructure do not automatically confer an absolute, perpetual right to dictate every technical parameter of how end-users consume publicly accessible works.
+
+        Redundancy of Compensation: Platforms already extract immense economic value from their intermediary role through advertising (e.g., YouTube’s ${'$'}36.1 billion in 2024 ad revenue) and subscription tiers. Attempting to leverage technical restrictions and terms of service to control downstream user consumption represents an overreach beyond fair compensation for hosting.
+
+    2. Abuse of Market Dominance and Digital Lock-In
+
+        Unconscionable Bargaining Asymmetry: Regulatory findings—such as the 2025 French competition authority (Autorité de la concurrence) report showing 80% of creators feel they have weak or very weak bargaining power—confirm that these platforms operate as de facto monopolies or oligopolies. Terms of service are non-negotiable contracts of adhesion imposed on both creators and consumers.
+
+        Artificial Switching Costs: As recognized by the OECD, platforms weaponize accumulated catalogues, metadata, and network effects to create digital lock-in. Restricting users from utilizing independent media players or maintaining interoperable libraries artificially suppresses competition and forces consumers to remain captive to the platform’s proprietary ecosystem.
+
+    3. Direct Financial Harm via Forced Bandwidth Consumption
+
+        Shifting Transmission Costs onto Consumers: Prohibiting local caching forces users on metered or limited data plans to repeatedly download identical data streams. This imposes a direct, avoidable financial burden on the consumer purely to preserve the platform’s control over distribution and ad-delivery metrics.
+
+        Technical Hypocrisy: Platforms already utilize temporary local caching within their own proprietary players to optimize delivery (a technical reality acknowledged in UK judicial findings). The legal and commercial friction is not about the act of caching itself, but about who controls the cache. Denying a consumer the right to manage a temporary local cache for private, non-commercial playback of publicly available material is economically unreasonable and serves no legitimate copyright-protection purpose.
+
+    4. Consumer Sovereignty and Fair Use Principles
+
+        Distinction Between Infringement and Personal Utility: A consumer’s right to privately organize, cache, and play back publicly accessible media without incurring punitive data costs is distinct from commercial piracy or copyright infringement.
+
+        Right to Interoperability: Just as data portability and interoperability are recognized competition remedies for creators, consumers possess a legitimate interest in decoupling their personal media experience from the underlying host—allowing them to use third-party interfaces and local storage to manage content they are already permitted to view.
 """.trimIndent()
 
 @Composable
