@@ -327,8 +327,59 @@ class AppState(
      * earlier sessions fetched metadata before the cache existed.
      */
     suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) {
-        val meta = metadataStore.get(Matcher.trackKey(row.remote)) ?: return
+        val key = Matcher.trackKey(row.remote)
+        var meta = metadataStore.get(key) ?: return
+        // Album is key metadata — backfill provider-confirmed title when the
+        // entry predates album capture (no artwork is fetched here).
+        if (meta.album.isBlank()) {
+            musicMeta.backfillAlbum(
+                trackKey = key,
+                title = row.remote.name,
+                artist = row.remote.artistNames,
+                isrc = meta.isrc.ifBlank { row.remote.isrc ?: "" },
+            )
+            meta = metadataStore.get(key) ?: meta
+        }
         persistArtworkForRow(row, meta)
+    }
+
+    /**
+     * After a rejection: fetch artwork from the provider that did NOT supply
+     * the rejected image (T29 follow-up). Keeps the new art only when the
+     * URL actually differs; album backfills when the alternate pass finds it.
+     */
+    fun refetchArtworkFromOtherSource(row: ResolvedPlaylistTrack) {
+        scope.launch {
+            val key = Matcher.trackKey(row.remote)
+            val meta = metadataStore.get(key) ?: return@launch
+            val tried = meta.artworkProvider
+                ?: com.slotify.app.metadata.artworkProviderOf(meta.artworkUrl)
+                ?: "coverartarchive"
+            val result = musicMeta.refetchArtworkDifferentSource(
+                title = row.remote.name,
+                artist = row.remote.artistNames,
+                album = meta.album.ifBlank { row.remote.albumName },
+                isrc = meta.isrc.ifBlank { row.remote.isrc ?: "" },
+                triedProvider = tried,
+            )
+            if (result == null) {
+                emit("Alternate artwork source had nothing")
+                return@launch
+            }
+            if (result.artworkUrl == meta.artworkUrl) {
+                emit("Alternate source returned the same image")
+                return@launch
+            }
+            val updated = meta.copy(
+                artworkUrl = result.artworkUrl,
+                artworkProvider = result.provider,
+                artworkRejected = false,
+                album = result.albumTitle?.takeIf { it.isNotBlank() } ?: meta.album,
+            )
+            metadataStore.put(updated)
+            persistArtworkForRow(row, updated)
+            emit("Artwork from ${result.provider}")
+        }
     }
 
     /**

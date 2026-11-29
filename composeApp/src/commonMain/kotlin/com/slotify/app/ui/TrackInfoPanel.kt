@@ -185,11 +185,17 @@ fun TrackInfoPanel(
             }
         }
         if (meta?.artworkRejected == true) {
-            Text(
-                text = "Artwork rejected — it won't be fetched again",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Artwork rejected",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { state.refetchArtworkFromOtherSource(row) }) {
+                    Text("Search a different metadata source")
+                }
+            }
         }
     }
 }
