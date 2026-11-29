@@ -56,6 +56,8 @@ kotlin {
                 implementation(libs.jna.platform)
                 // Read Floorp/Firefox cookies.sqlite for the sp_dc browser-session path.
                 implementation(libs.sqlite.jdbc)
+                // Vendored musicmeta-core parsers (org.json is in android.jar).
+                implementation(libs.org.json)
             }
         }
         getByName("desktopTest") {
