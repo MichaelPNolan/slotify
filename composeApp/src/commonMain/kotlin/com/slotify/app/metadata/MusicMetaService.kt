@@ -81,10 +81,11 @@ class MusicMetaService(private val store: MetadataStore) {
             types = wanted,
         )
         val lyrics = profile.lyrics
-        // Provider-confirmed album (TRACK_METADATA: LRCLIB/iTunes/MusicBrainz)
-        // beats the caller's guess; our Spotify rows often carry none at all.
-        val albumTitle = profile.trackMetadata?.albumTitle?.takeIf { it.isNotBlank() }
-            ?: album?.takeIf { it.isNotBlank() }
+        // Caller context is the matched file's tags (ground truth when we
+        // have them); the provider-confirmed title fills the gaps — Spotify
+        // rows often carry no album at all.
+        val albumTitle = album?.takeIf { it.isNotBlank() }
+            ?: profile.trackMetadata?.albumTitle?.takeIf { it.isNotBlank() }
         store.put(
             TrackMetadata(
                 trackKey = trackKey,

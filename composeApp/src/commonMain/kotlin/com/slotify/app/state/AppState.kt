@@ -309,13 +309,35 @@ class AppState(
      * written, so metadata + artwork go to a per-directory sidecar instead
      * (T26, non-destructive). Returns stored meta.
      */
+    /**
+     * Album context for lookups: the matched file's own tags are ground
+     * truth — Spotify rows often carry none, and a stored provider guess
+     * may itself be a compilation ("Best of …") that must not anchor a
+     * re-search.
+     */
+    private fun albumContextFor(row: ResolvedPlaylistTrack): String? =
+        row.match?.local?.album?.takeIf { it.isNotBlank() }
+            ?: row.remote.albumName?.takeIf { it.isNotBlank() }
+
+    private fun isrcContextFor(row: ResolvedPlaylistTrack): String? =
+        row.match?.local?.isrc?.takeIf { it.isNotBlank() }
+            ?: row.remote.isrc?.takeIf { it.isNotBlank() }
+
+    private val compilationAlbum =
+        Regex("(?i)\\b(best of|greatest|hits|collection|anthology|compilation|the hits)\\d*\\b")
+
+    /** Query album: file tags → Spotify → stored album unless it looks like a compilation. */
+    private fun queryAlbumContext(row: ResolvedPlaylistTrack, stored: String): String? =
+        albumContextFor(row)
+            ?: stored.takeIf { it.isNotBlank() && !compilationAlbum.containsMatchIn(it) }
+
     suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
         val meta = musicMeta.enrichTrack(
             trackKey = Matcher.trackKey(row.remote),
             title = row.remote.name,
             artist = row.remote.artistNames,
-            album = row.remote.albumName,
-            isrc = row.remote.isrc ?: "",
+            album = albumContextFor(row),
+            isrc = isrcContextFor(row) ?: "",
         ) ?: return null
         persistArtworkForRow(row, meta)
         return meta
@@ -329,14 +351,18 @@ class AppState(
     suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) {
         val key = Matcher.trackKey(row.remote)
         var meta = metadataStore.get(key) ?: return
-        // Album is key metadata — backfill provider-confirmed title when the
-        // entry predates album capture (no artwork is fetched here).
-        if (meta.album.isBlank()) {
+        // Album is key metadata: the file's own tags win (and correct a
+        // wrong provider guess); otherwise backfill provider-confirmed title.
+        val localAlbum = albumContextFor(row)
+        if (localAlbum != null && localAlbum != meta.album) {
+            metadataStore.put(meta.copy(album = localAlbum))
+            meta = metadataStore.get(key) ?: meta
+        } else if (meta.album.isBlank()) {
             musicMeta.backfillAlbum(
                 trackKey = key,
                 title = row.remote.name,
                 artist = row.remote.artistNames,
-                isrc = meta.isrc.ifBlank { row.remote.isrc ?: "" },
+                isrc = isrcContextFor(row) ?: "",
             )
             meta = metadataStore.get(key) ?: meta
         }
@@ -358,8 +384,8 @@ class AppState(
             val result = musicMeta.refetchArtworkDifferentSource(
                 title = row.remote.name,
                 artist = row.remote.artistNames,
-                album = meta.album.ifBlank { row.remote.albumName },
-                isrc = meta.isrc.ifBlank { row.remote.isrc ?: "" },
+                album = queryAlbumContext(row, meta.album),
+                isrc = isrcContextFor(row) ?: meta.isrc,
                 triedProvider = tried,
             )
             if (result == null) {
@@ -374,7 +400,9 @@ class AppState(
                 artworkUrl = result.artworkUrl,
                 artworkProvider = result.provider,
                 artworkRejected = false,
-                album = result.albumTitle?.takeIf { it.isNotBlank() } ?: meta.album,
+                album = albumContextFor(row)
+                    ?: result.albumTitle?.takeIf { it.isNotBlank() }
+                    ?: meta.album,
             )
             metadataStore.put(updated)
             persistArtworkForRow(row, updated)
