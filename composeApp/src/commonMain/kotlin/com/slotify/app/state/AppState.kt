@@ -11,6 +11,7 @@ import com.slotify.app.data.readPlaylistBackup
 import com.slotify.app.data.sanitizeBackupName
 import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
+import com.slotify.app.data.putDirectorySidecarSong
 import com.slotify.app.data.appMetadataStore
 import com.slotify.app.metadata.MusicMetaService
 import com.slotify.app.net.createHttpClient
@@ -299,9 +300,11 @@ class AppState(
     private val artHttpClient by lazy { createHttpClient() }
 
     /**
-     * Fetch metadata for one row and persist it (T22). When metadata brought
-     * artwork and the row's file has no image, embed it — only-if-empty
-     * policy (T24); existing art is never overwritten. Returns stored meta.
+     * Fetch metadata for one row and persist it (T22). Files inside the
+     * Slotify-managed folder may receive artwork (only-if-empty, T24);
+     * everything else is a pre-existing collection — its audio is never
+     * written, so metadata + artwork go to a per-directory sidecar instead
+     * (T26, non-destructive). Returns stored meta.
      */
     suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
         val meta = musicMeta.enrichTrack(
@@ -310,14 +313,49 @@ class AppState(
             artist = row.remote.artistNames,
             album = row.remote.albumName,
             isrc = row.remote.isrc ?: "",
-        )
-        val artUrl = meta?.artworkUrl ?: return meta
+        ) ?: return null
         val path = row.match?.local?.filePath ?: return meta
-        val bytes = runCatching {
-            artHttpClient.get(artUrl).body<ByteArray>()
-        }.getOrNull() ?: return meta
-        runCatching { youtube.embedArtIfEmpty(path, bytes) }
+        val bytes = meta.artworkUrl?.let { url ->
+            runCatching { artHttpClient.get(url).body<ByteArray>() }.getOrNull()
+        }
+        if (isUnderSlotifyDir(path)) {
+            if (bytes != null) {
+                runCatching { youtube.embedArtIfEmpty(path, bytes) }
+            }
+        } else {
+            // Pre-existing collection: sidecar next to the songs, file untouched.
+            val file = java.io.File(path)
+            file.parentFile?.let { dir ->
+                runCatching {
+                    putDirectorySidecarSong(
+                        dir,
+                        file.name,
+                        com.slotify.app.data.SidecarSong(
+                            title = meta.title,
+                            artist = meta.artist,
+                            album = meta.album,
+                            isrc = meta.isrc,
+                            genres = meta.genres,
+                            lyrics = meta.lyrics,
+                            artworkUrl = meta.artworkUrl,
+                            artworkJpegBase64 = bytes?.let {
+                                java.util.Base64.getEncoder().encodeToString(it)
+                            },
+                            fetchedAtEpochMs = meta.fetchedAtEpochMs,
+                        ),
+                    )
+                }
+            }
+        }
         return meta
+    }
+
+    /** True when [path] sits inside the Slotify-managed folder (or a subdir). */
+    private fun isUnderSlotifyDir(path: String): Boolean {
+        val raw = com.slotify.app.data.defaultSlotifyMusicDir()
+        val root = runCatching { java.io.File(raw).canonicalPath }.getOrDefault(raw)
+        val canon = runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
+        return canon == root || canon.startsWith("$root/")
     }
 
     /** Toggle a playlist-wide metadata backfill (info panel button, T23). */
@@ -2017,12 +2055,21 @@ class AppState(
     fun beginFixSongNames() {
         // Clear broken links first so they're never proposed as renames.
         healMissingMatches()
+        // Only the Slotify-managed folder (and subdirs) — pre-existing music
+        // collections are never renamed (non-destructive, user rule).
+        val slotifyRoot = runCatching {
+            java.io.File(com.slotify.app.data.defaultSlotifyMusicDir()).canonicalPath
+        }.getOrDefault(com.slotify.app.data.defaultSlotifyMusicDir())
         val cases = _library.value.mapNotNull { t ->
             val artist = t.artist?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val title = t.title?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             if (t.filePath.startsWith("content://")) return@mapNotNull null
             val file = java.io.File(t.filePath)
             if (!file.isFile) return@mapNotNull null
+            val canon = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+            if (canon != slotifyRoot && !canon.startsWith("$slotifyRoot/")) {
+                return@mapNotNull null
+            }
             if (!isSongFileNameMisnamed(file.nameWithoutExtension, artist)) return@mapNotNull null
             val proposed = proposeSongFileName(artist, title, file.extension)
             if (proposed == file.name) return@mapNotNull null
