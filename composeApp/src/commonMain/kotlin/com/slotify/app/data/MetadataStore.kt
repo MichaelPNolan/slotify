@@ -24,6 +24,8 @@ data class TrackMetadata(
     val artworkUrl: String? = null,
     /** Provider that supplied [artworkUrl] (e.g. "coverartarchive", "itunes"). */
     val artworkProvider: String? = null,
+    /** User rejected the album name — never display or query with it again. */
+    val albumRejected: Boolean = false,
     /** User rejected the fetched artwork — never fetch or cache art again. */
     val artworkRejected: Boolean = false,
     val lyrics: String? = null,

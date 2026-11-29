@@ -326,10 +326,17 @@ class AppState(
     private val compilationAlbum =
         Regex("(?i)\\b(best of|greatest|hits|collection|anthology|compilation|the hits)\\d*\\b")
 
-    /** Query album: file tags → Spotify → stored album unless it looks like a compilation. */
-    private fun queryAlbumContext(row: ResolvedPlaylistTrack, stored: String): String? =
-        albumContextFor(row)
-            ?: stored.takeIf { it.isNotBlank() && !compilationAlbum.containsMatchIn(it) }
+    /**
+     * Query album: file tags → Spotify → stored album unless it looks like a
+     * compilation. A rejected album name suppresses every source.
+     */
+    private fun queryAlbumContext(row: ResolvedPlaylistTrack, meta: TrackMetadata): String? {
+        if (meta.albumRejected) return null
+        return albumContextFor(row)
+            ?: meta.album.takeIf {
+                it.isNotBlank() && !compilationAlbum.containsMatchIn(it)
+            }
+    }
 
     suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
         val meta = musicMeta.enrichTrack(
@@ -353,18 +360,21 @@ class AppState(
         var meta = metadataStore.get(key) ?: return
         // Album is key metadata: the file's own tags win (and correct a
         // wrong provider guess); otherwise backfill provider-confirmed title.
-        val localAlbum = albumContextFor(row)
-        if (localAlbum != null && localAlbum != meta.album) {
-            metadataStore.put(meta.copy(album = localAlbum))
-            meta = metadataStore.get(key) ?: meta
-        } else if (meta.album.isBlank()) {
-            musicMeta.backfillAlbum(
-                trackKey = key,
-                title = row.remote.name,
-                artist = row.remote.artistNames,
-                isrc = isrcContextFor(row) ?: "",
-            )
-            meta = metadataStore.get(key) ?: meta
+        // A rejected album name suppresses all of that.
+        if (!meta.albumRejected) {
+            val localAlbum = albumContextFor(row)
+            if (localAlbum != null && localAlbum != meta.album) {
+                metadataStore.put(meta.copy(album = localAlbum))
+                meta = metadataStore.get(key) ?: meta
+            } else if (meta.album.isBlank()) {
+                musicMeta.backfillAlbum(
+                    trackKey = key,
+                    title = meta.title.ifBlank { row.remote.name },
+                    artist = row.remote.artistNames,
+                    isrc = isrcContextFor(row) ?: "",
+                )
+                meta = metadataStore.get(key) ?: meta
+            }
         }
         persistArtworkForRow(row, meta)
     }
@@ -379,9 +389,9 @@ class AppState(
             val meta = metadataStore.get(key) ?: return@launch
             if (meta.artworkUrl != null || meta.artworkRejected) return@launch
             val result = musicMeta.searchArtworkAnywhere(
-                title = row.remote.name,
+                title = meta.title.ifBlank { row.remote.name },
                 artist = row.remote.artistNames,
-                album = queryAlbumContext(row, meta.album),
+                album = queryAlbumContext(row, meta),
                 isrc = isrcContextFor(row) ?: meta.isrc,
             ) ?: run {
                 emit("No artwork found on any source")
@@ -413,9 +423,9 @@ class AppState(
                 ?: com.slotify.app.metadata.artworkProviderOf(meta.artworkUrl)
                 ?: "coverartarchive"
             val result = musicMeta.refetchArtworkDifferentSource(
-                title = row.remote.name,
+                title = meta.title.ifBlank { row.remote.name },
                 artist = row.remote.artistNames,
-                album = queryAlbumContext(row, meta.album),
+                album = queryAlbumContext(row, meta),
                 isrc = isrcContextFor(row) ?: meta.isrc,
                 triedProvider = tried,
             )
@@ -559,6 +569,25 @@ class AppState(
             }
         }
         refreshCoverArtIfCurrent(resolved)
+    }
+
+    /**
+     * Reject the stored album name (T31): cleared and flagged — never shown
+     * in rows/panel again and never used to anchor a metadata search.
+     */
+    fun rejectAlbumName(row: ResolvedPlaylistTrack) {
+        val key = Matcher.trackKey(row.remote)
+        val meta = metadataStore.get(key) ?: return
+        metadataStore.put(meta.copy(album = "", albumRejected = true))
+    }
+
+    /** Save an edited title — future metadata searches use it. */
+    fun setMetadataTitle(row: ResolvedPlaylistTrack, title: String) {
+        val key = Matcher.trackKey(row.remote)
+        val meta = metadataStore.get(key) ?: return
+        val cleaned = title.trim()
+        if (cleaned.isEmpty() || cleaned == meta.title) return
+        metadataStore.put(meta.copy(title = cleaned))
     }
 
     /** Re-read cover art for [path] when it is the current track (post-fetch). */

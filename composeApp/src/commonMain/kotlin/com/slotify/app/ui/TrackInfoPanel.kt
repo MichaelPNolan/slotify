@@ -17,11 +17,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +45,7 @@ import com.slotify.app.data.resolveSymlinkTarget
 import com.slotify.app.net.createHttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
+import com.slotify.app.metadata.searchTitle
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.state.AppState
@@ -67,6 +70,7 @@ fun TrackInfoPanel(
     var failed by remember(key) { mutableStateOf(false) }
     var retryTick by remember(key) { mutableStateOf(0) }
     var artBitmap by remember(key) { mutableStateOf<ImageBitmap?>(null) }
+    var showTitleEdit by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key, retryTick) {
         if (state.metadataStore.get(key) != null) {
@@ -174,6 +178,26 @@ fun TrackInfoPanel(
                 TextButton(onClick = { retryTick++ }) { Text("Retry") }
             }
         }
+        if (meta != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showTitleEdit = true }) {
+                    Text("Edit title")
+                }
+                if (meta.album.isNotBlank() && !meta.albumRejected) {
+                    TextButton(onClick = { state.rejectAlbumName(row) }) {
+                        Text("Reject album")
+                    }
+                }
+                if (meta.albumRejected) {
+                    Text(
+                        text = "Album rejected — won't be searched or shown",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+            }
+        }
         if (meta != null && meta.artworkUrl == null && !meta.artworkRejected) {
             TextButton(
                 onClick = { state.searchArtworkAnywhere(row) },
@@ -205,7 +229,47 @@ fun TrackInfoPanel(
                 }
             }
         }
+        if (showTitleEdit && meta != null) {
+            TitleEditDialog(
+                row = row,
+                state = state,
+                currentTitle = meta.title.ifBlank { row.remote.name },
+                onDismiss = { showTitleEdit = false },
+            )
+        }
     }
+}
+
+@Composable
+private fun TitleEditDialog(
+    row: ResolvedPlaylistTrack,
+    state: AppState,
+    currentTitle: String,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(currentTitle) { mutableStateOf(searchTitle(currentTitle)) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit song title") },
+        text = {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                label = { Text("Title used for metadata search") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                state.setMetadataTitle(row, draft)
+                onDismiss()
+            }) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable
