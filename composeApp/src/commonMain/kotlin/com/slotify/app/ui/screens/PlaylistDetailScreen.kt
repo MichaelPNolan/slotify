@@ -705,6 +705,12 @@ private fun MatchedRow(
     val loudness = remember(loudnessRevision, showChips, localPath) {
         if (showChips) state.loudnessStore.track(localPath) else null
     }
+    // Album from stored metadata — key context, shown in the row description.
+    val metadataRevision by state.metadataStore.revision.collectAsState()
+    val storedAlbum = remember(metadataRevision, row) {
+        state.metadataStore.get(Matcher.trackKey(row.remote))
+            ?.album?.takeIf { it.isNotBlank() }
+    }
 
     var showLoudnessSheet by remember { mutableStateOf(false) }
     if (showLoudnessSheet && loudness != null) {
@@ -908,6 +914,7 @@ private fun MatchedRow(
                 Text(
                     text = buildString {
                         append(row.remote.artistNames.ifBlank { "Unknown artist" })
+                        storedAlbum?.let { append(" · Album: ").append(it) }
                         row.remote.durationMs?.let { append(" · ").append(formatMs(it)) }
                         append(" · ").append(match.local.displayTitle)
                         if (row.mark == RowMark.SKIP) append(" · skipped in play")
