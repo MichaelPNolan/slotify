@@ -36,8 +36,13 @@ class VlcAudioPlayer : AudioPlayer {
     private val _reductionMeter = MutableStateFlow(0f)
     override val reductionMeter: StateFlow<Float> = _reductionMeter.asStateFlow()
 
-    /** Desktop has no session dynamics — status stays explicit. */
-    private val _dynamicsStatus = MutableStateFlow("Desktop: dynamics n/a (VLC)")
+    /**
+     * Desktop loudness correction is staged: LUFS analysis + chip scores +
+     * correction choices all work; audio DSP is an explicit placeholder until
+     * a VLC filter stack matching Android DynamicsProcessing is chosen
+     * (user, 2026-11-29). Status says which half is live.
+     */
+    private val _dynamicsStatus = MutableStateFlow("Desktop: analysis only — DSP pending")
     override val dynamicsStatus: StateFlow<String> = _dynamicsStatus.asStateFlow()
 
     init {
@@ -101,6 +106,42 @@ class VlcAudioPlayer : AudioPlayer {
 
     override fun setVolume(volume: Float) {
         player.audio().setVolume((volume.coerceIn(0f, 1f) * 100).toInt())
+    }
+
+    private var pendingBoostDb = 0f
+    private var pendingLimiter = false
+    private var pendingThresholdDb = 0f
+
+    /**
+     * Loudness correction contract (mirrors AndroidAudioPlayer). Desktop
+     * intentionally does NOT process audio yet — values are held and the
+     * status line reports the pending DSP so the feature's analysis half
+     * (LUFS chips + correction choices in loudness.json) remains testable.
+     */
+    override fun setLoudnessCorrection(
+        boostDb: Float,
+        enableLimiter: Boolean,
+        limiterThresholdDb: Float,
+    ) {
+        pendingBoostDb = boostDb
+        pendingLimiter = enableLimiter
+        pendingThresholdDb = limiterThresholdDb
+        applyCorrectionPlaceholder()
+    }
+
+    /**
+     * TODO(desktop-dsp): apply [pendingBoostDb] as VLC audio gain and
+     * [pendingLimiter]/[pendingThresholdDb] as a limiter stage — chosen to
+     * mirror Android DynamicsProcessing (input gain + limiter, 1.5:1 ratio,
+     * 5 ms attack) so both platforms sound alike. Until then: no-op on audio.
+     */
+    private fun applyCorrectionPlaceholder() {
+        _dynamicsStatus.value = if (pendingBoostDb == 0f && !pendingLimiter) {
+            "Desktop: correction neutral — DSP pending"
+        } else {
+            "Desktop: analysis only — boost=${pendingBoostDb}dB " +
+                "limiter=$pendingLimiter thr=${pendingThresholdDb}dB (DSP pending)"
+        }
     }
 
     override fun stop() {
