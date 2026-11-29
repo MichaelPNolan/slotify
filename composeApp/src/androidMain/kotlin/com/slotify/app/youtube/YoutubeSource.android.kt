@@ -325,6 +325,11 @@ object ChaquopyYoutubeSource : YoutubeSource {
     override suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean {
         val audio = File(path)
         if (!audio.isFile) return false
+        // Staged soft links point at files we do not own — never write through.
+        if (runCatching {
+                java.nio.file.Files.isSymbolicLink(audio.toPath())
+            }.getOrDefault(false)
+        ) return false
         if (runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
         val dir = audio.parentFile ?: return false
         val thumb = File(dir, "${audio.name}.fetch.tmp.jpg")

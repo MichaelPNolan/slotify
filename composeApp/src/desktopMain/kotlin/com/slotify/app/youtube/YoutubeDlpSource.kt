@@ -202,6 +202,11 @@ class YoutubeDlpSource(
     override suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean {
         val file = File(path)
         if (!file.isFile) return false
+        // Staged soft links point at files we do not own — never write through.
+        if (runCatching {
+                java.nio.file.Files.isSymbolicLink(file.toPath())
+            }.getOrDefault(false)
+        ) return false
         if (runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
         return runCatching {
             val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
