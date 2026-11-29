@@ -60,3 +60,16 @@ android {
 dependencies {
     implementation(project(":composeApp"))
 }
+
+// Convenience: copy the debug APK to `slotify.apk` at the repo root so
+// APK-sharing repos always publish the same filename.
+tasks.register("slotifyApk") {
+    dependsOn("assembleDebug")
+    doLast {
+        val apk = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk").get().asFile
+        val out = rootProject.layout.projectDirectory.file("slotify.apk").asFile
+        check(apk.isFile) { "missing ${apk.absolutePath}" }
+        apk.copyTo(out, overwrite = true)
+        println("slotify.apk → ${out.absolutePath} (${out.length()} bytes)")
+    }
+}

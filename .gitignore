@@ -16,3 +16,6 @@ spotify-app.txt
 # MiMoCode: commit package manifests only — rebuild node_modules with npm install
 .mimocode/node_modules/
 .mimocode/.cron-lock
+
+# APK-share artifact (built by :androidApp:slotifyApk)
+/slotify.apk
