@@ -46,6 +46,13 @@ interface YoutubeSource {
         onProgress: (String) -> Unit,
         baseName: String? = null,
     ): String
+
+    /**
+     * Embed [imageBytes] as cover art into [path] — only when the file has no
+     * image already (never overwrites existing art, per metadata policy).
+     * Returns true when art was embedded.
+     */
+    suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean
 }
 
 expect fun createYoutubeSource(): YoutubeSource

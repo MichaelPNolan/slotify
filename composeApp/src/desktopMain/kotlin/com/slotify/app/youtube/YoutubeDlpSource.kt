@@ -1,5 +1,6 @@
 package com.slotify.app.youtube
 
+import com.slotify.app.library.createCoverArtReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -191,6 +192,29 @@ class YoutubeDlpSource(
             return -1
         }
         return process.exitValue()
+    }
+
+    /**
+     * Metadata-policy embed: only when the file has no image at all.
+     * Existing art is never overwritten (T24). Desktop writes tags with
+     * jaudiotagger — downloads already embed via yt-dlp `--embed-thumbnail`.
+     */
+    override suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean {
+        val file = File(path)
+        if (!file.isFile) return false
+        if (runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
+        return runCatching {
+            val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
+            val tag = audioFile.getTagOrCreateAndSetDefault()
+            val artwork = org.jaudiotagger.tag.images.ArtworkFactory.getNew()
+            artwork.binaryData = imageBytes
+            artwork.mimeType = "image/jpeg"
+            artwork.description = ""
+            artwork.pictureType = 3
+            tag.setField(artwork)
+            audioFile.commit()
+            true
+        }.getOrDefault(false)
     }
 
     companion object {

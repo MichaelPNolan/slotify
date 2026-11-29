@@ -6,6 +6,7 @@ import android.util.Base64
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.slotify.app.data.androidAppContext
+import com.slotify.app.library.createCoverArtReader
 import com.slotify.app.library.AUDIO_EXTENSIONS
 import com.slotify.app.library.buildFlacPictureBlock
 import com.chaquo.python.PyObject
@@ -315,6 +316,29 @@ object ChaquopyYoutubeSource : YoutubeSource {
             android.util.Log.w("SlotifyYtDlp", "cover embed failed for ${audio.name}: $e")
         }
         thumb.delete()
+    }
+
+    /**
+     * Metadata-policy embed: only when the file has no image at all.
+     * Existing art is never overwritten (T24).
+     */
+    override suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean {
+        val audio = File(path)
+        if (!audio.isFile) return false
+        if (runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
+        val dir = audio.parentFile ?: return false
+        val thumb = File(dir, "${audio.name}.fetch.tmp.jpg")
+        val written = runCatching { thumb.writeBytes(imageBytes) }.isSuccess
+        if (!written) return false
+        return try {
+            when (audio.extension.lowercase()) {
+                "mp4" -> runCatching { injectCoverMp4(audio, thumb); true }.getOrDefault(false)
+                "opus" -> runCatching { injectCoverOpus(audio, thumb, dir); true }.getOrDefault(false)
+                else -> false
+            }
+        } finally {
+            thumb.delete()
+        }
     }
 
     /** mp4 cover: audio + JPEG cover as attached_pic (video is never rendered by the app). */
