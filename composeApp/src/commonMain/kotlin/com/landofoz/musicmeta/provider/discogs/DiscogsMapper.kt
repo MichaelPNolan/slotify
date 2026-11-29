@@ -3,6 +3,7 @@ package com.landofoz.musicmeta.provider.discogs
 import com.landofoz.musicmeta.ArtworkSize
 import com.landofoz.musicmeta.BandMember
 import com.landofoz.musicmeta.Credit
+import com.landofoz.musicmeta.DiscographyAlbum
 import com.landofoz.musicmeta.EnrichmentData
 import com.landofoz.musicmeta.EnrichmentIdentifiers
 import com.landofoz.musicmeta.GenreTag
@@ -36,6 +37,27 @@ internal object DiscogsMapper {
     fun toArtwork(release: DiscogsRelease): EnrichmentData.Artwork? {
         val url = release.coverImage ?: return null
         return EnrichmentData.Artwork(url = url)
+    }
+
+    /**
+     * Album-like entries only: Discogs `role` of Main Album / Album (case-insensitive).
+     * Compilations, singles, live packs and unattributed roles are dropped.
+     */
+    fun toDiscography(releases: List<DiscogsArtistRelease>): EnrichmentData.Discography {
+        val albums = releases
+            .filter { r ->
+                val role = r.role?.lowercase() ?: return@filter false
+                role == "main album" || role == "album"
+            }
+            .map { r ->
+                DiscographyAlbum(
+                    title = r.title,
+                    year = r.year,
+                    type = r.role,
+                    identifiers = EnrichmentIdentifiers(),
+                )
+            }
+        return EnrichmentData.Discography(albums = albums)
     }
 
     fun toLabelMetadata(release: DiscogsRelease): EnrichmentData.Metadata? {

@@ -165,6 +165,12 @@ internal object MusicBrainzParser {
     ): MusicBrainzRecording {
         val tagCounts = extractTagsWithCounts(obj)
         val artReleaseGroup = findArtReleaseGroup(obj, albumHint)
+        // Album *name* only from a hint match or a studio Official Album —
+        // never from Live/Compilation release-groups MB likes to embed first.
+        val albumNameGroup = findAlbumHintReleaseGroup(
+            obj.optJSONArray("releases") ?: JSONArray(),
+            albumHint,
+        ) ?: findStudioOfficialAlbumReleaseGroup(obj)
         return MusicBrainzRecording(
             id = obj.getString("id"),
             title = obj.getString("title"),
@@ -179,34 +185,51 @@ internal object MusicBrainzParser {
             artistCredit = extractArtistCredit(obj),
             artistCredits = extractArtistCreditNames(obj),
             artistCreditIds = extractArtistCreditIds(obj),
-            hasOfficialAlbumRelease = findStrictOfficialAlbumReleaseGroup(obj) != null,
+            hasOfficialAlbumRelease = findStudioOfficialAlbumReleaseGroup(obj) != null,
             artReleaseGroupId = artReleaseGroup?.optString("id")?.takeIf { it.isNotBlank() },
-            artReleaseGroupTitle = artReleaseGroup?.optString("title")?.takeIf { it.isNotBlank() },
+            artReleaseGroupTitle = albumNameGroup?.optString("title")?.takeIf { it.isNotBlank() },
             lengthMs = obj.optLong("length", 0L).takeIf { it > 0 },
             isVideo = obj.optBoolean("video", false),
         )
     }
 
     /**
-     * The release-group object of a recording search hit's first Official release whose
-     * release-group primary-type is Album (MB embeds a handful of `releases` per recording hit).
-     * Strict on purpose — backs [MusicBrainzRecording.hasOfficialAlbumRelease], which prefers the
-     * studio-album cut when ranking a recording search pool.
+     * Official release on an Album release-group whose secondary types are
+     * empty or at least not Live/Compilation — the studio-album cut. MB's
+     * recording search routinely embeds greatest-hits and live albums first
+     * (verified: Deep Purple "When a Blind Man Cries" → Purple Chronicle /
+     * Celebrating Jon Lord), so first-Official-Album is not enough for an
+     * album *name*. Backs [MusicBrainzRecording.hasOfficialAlbumRelease]
+     * and the album-title half of [findArtReleaseGroup].
      */
-    private fun findStrictOfficialAlbumReleaseGroup(recording: JSONObject): JSONObject? {
+    private fun findStudioOfficialAlbumReleaseGroup(recording: JSONObject): JSONObject? {
         val releases = recording.optJSONArray("releases") ?: return null
         for (i in 0 until releases.length()) {
             val release = releases.getJSONObject(i)
             if (release.optString("status") != "Official") continue
             val group = release.optJSONObject("release-group") ?: continue
-            if (group.optString("primary-type") == "Album") return group
+            if (group.optString("primary-type") != "Album") continue
+            if (groupIsLiveOrCompilation(group)) continue
+            return group
         }
         return null
     }
 
+    /** True when the release-group's `secondary-types` include Live or Compilation. */
+    private fun groupIsLiveOrCompilation(group: JSONObject): Boolean {
+        val secondary = group.optJSONArray("secondary-types") ?: return false
+        for (i in 0 until secondary.length()) {
+            val t = secondary.optString(i)
+            if (t.equals("Live", ignoreCase = true) || t.equals("Compilation", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
     /**
      * The release-group object to try CAA art against, from the same `releases` MB embeds on a
-     * recording search hit. Looser than [findStrictOfficialAlbumReleaseGroup] on purpose: MB embeds
+     * recording search hit. Looser than [findStudioOfficialAlbumReleaseGroup] on purpose: MB embeds
      * only the releases matching the search query's own `release:` hint, so the "right" Album-type
      * release is often simply not in the payload at all — verified live for "Enter Sandman" under
      * the "Metallica" album hint, whose embedded release is Official on an "Other" (box-set)
@@ -220,8 +243,8 @@ internal object MusicBrainzParser {
      * 0. (only with [albumHint]) any release whose release-group title matches [albumHint]
      *    case-insensitively, regardless of status — an explicit album request outranks the
      *    Official/Album-type heuristic below, since it's a stronger, user-supplied signal.
-     * 1. Official release, release-group primary-type Album (delegates to
-     *    [findStrictOfficialAlbumReleaseGroup] — the same shape [hasOfficialAlbumRelease] requires).
+     * 1. Official release, release-group primary-type Album, not Live/Compilation
+     *    ([findStudioOfficialAlbumReleaseGroup]).
      * 2. release status exactly `"Official"`, any release-group primary-type — e.g. a box set,
      *    single, or compilation MB status-marks Official. Deliberately status-exact, not
      *    status-exclusion: MB's other statuses (`Promotion`, `Bootleg`, `Pseudo-Release`,
@@ -230,11 +253,13 @@ internal object MusicBrainzParser {
      *    `Bootleg`/unofficial releases, accepted deliberately as a last resort: some art (or a cheap
      *    CAA NotFound when the group has no images) beats none, and a bootleg's release-group is
      *    frequently the *only* release-group MB's search embeds for a bootleg-only recording.
+     *
+     * Album *titles* never use tiers 2–3 (see [parseRecordingObject]) — only art ids do.
      */
     private fun findArtReleaseGroup(recording: JSONObject, albumHint: String? = null): JSONObject? {
         val releases = recording.optJSONArray("releases") ?: return null
         findAlbumHintReleaseGroup(releases, albumHint)?.let { return it }
-        findStrictOfficialAlbumReleaseGroup(recording)?.let { return it }
+        findStudioOfficialAlbumReleaseGroup(recording)?.let { return it }
         for (i in 0 until releases.length()) {
             val release = releases.getJSONObject(i)
             if (release.optString("status") != "Official") continue

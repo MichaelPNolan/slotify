@@ -15,8 +15,10 @@ import com.slotify.app.data.readDirectorySidecar
 import com.slotify.app.data.putDirectorySidecarSong
 import com.slotify.app.data.readArtworkCache
 import com.slotify.app.data.writeArtworkCache
+import com.slotify.app.data.resolveSongArtwork
 import com.slotify.app.data.appMetadataStore
 import com.slotify.app.metadata.MusicMetaService
+import com.slotify.app.metadata.isCompilationAlbumName
 import com.slotify.app.net.createHttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
@@ -244,6 +246,13 @@ class AppState(
     /** Playback-failed files held out of the index — see [quarantineFailedPlayback]. */
     private val quarantine = Quarantine(repository.loadQuarantine())
 
+    /** Consecutive open/play failures — cap so a fully-broken queue cannot thrash. */
+    private var consecutivePlayFailures = 0
+
+    private companion object {
+        const val MAX_CONSECUTIVE_PLAY_FAILURES = 5
+    }
+
     private val _library = MutableStateFlow(
         repository.loadLibrary().filterNot { quarantine.contains(it.filePath) },
     )
@@ -294,12 +303,18 @@ class AppState(
     val fingerprintsStore = appFingerprintsStore()
     /** Non-mandatory track metadata sidecar (metadata.json, keyless providers). */
     val metadataStore = appMetadataStore()
-    val musicMeta = MusicMetaService(metadataStore)
+    // Token read live from settings — blank skips Discogs (isAvailable=false).
+    val musicMeta = MusicMetaService(metadataStore) { _settings.value.discogsToken }
 
     private val _metadataBatchStatus = MutableStateFlow<String?>(null)
     /** In-flight playlist metadata backfill (info panel progress). */
     val metadataBatchStatus: StateFlow<String?> = _metadataBatchStatus.asStateFlow()
     private var metadataBatchJob: Job? = null
+
+    private val _albumSearchStatus = MutableStateFlow<String?>(null)
+    /** Phase line for “Search album again” (source names while the search runs). */
+    val albumSearchStatus: StateFlow<String?> = _albumSearchStatus.asStateFlow()
+    private var albumSearchJob: Job? = null
     private val artHttpClient by lazy { createHttpClient() }
 
     /**
@@ -313,7 +328,8 @@ class AppState(
      * Album context for lookups: the matched file's own tags are ground
      * truth — Spotify rows often carry none, and a stored provider guess
      * may itself be a compilation ("Best of …") that must not anchor a
-     * re-search.
+     * re-search. Compilation-looking names from *any* source are skipped
+     * here (query only); the raw name is still what we store.
      */
     private fun albumContextFor(row: ResolvedPlaylistTrack): String? =
         row.match?.local?.album?.takeIf { it.isNotBlank() }
@@ -323,27 +339,47 @@ class AppState(
         row.match?.local?.isrc?.takeIf { it.isNotBlank() }
             ?: row.remote.isrc?.takeIf { it.isNotBlank() }
 
-    private val compilationAlbum =
-        Regex("(?i)\\b(best of|greatest|hits|collection|anthology|compilation|the hits)\\d*\\b")
+    /**
+     * Artist for provider queries: stored/edited [TrackMetadata.artist] wins,
+     * then file tags, then Spotify/import. Same idea as [albumContextFor] —
+     * a manual Edit artist must steer every later art/metadata search.
+     */
+    private fun artistContextFor(row: ResolvedPlaylistTrack, meta: TrackMetadata?): String {
+        meta?.artist?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        row.match?.local?.displayArtist?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        return row.remote.artistNames
+    }
 
     /**
-     * Query album: file tags → Spotify → stored album unless it looks like a
-     * compilation. A rejected album name suppresses every source.
+     * Query album for provider lookups (artwork, alternate art, backfill).
+     * A locked album is the sole hint — tags/Spotify must not steer art
+     * searches away from the name the user pinned. Otherwise first
+     * non-compilation among file tags → Spotify → stored. Rejected → null.
+     * Used only as a provider hint — never written back over a known album.
      */
     private fun queryAlbumContext(row: ResolvedPlaylistTrack, meta: TrackMetadata): String? {
         if (meta.albumRejected) return null
-        return albumContextFor(row)
-            ?: meta.album.takeIf {
-                it.isNotBlank() && !compilationAlbum.containsMatchIn(it)
-            }
+        if (meta.albumLocked) {
+            return meta.album.trim().takeIf { it.isNotEmpty() }
+        }
+        return listOf(albumContextFor(row), meta.album)
+            .filterNotNull()
+            .map { it.trim() }
+            .firstOrNull { it.isNotEmpty() && !isCompilationAlbumName(it) }
     }
 
     suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
+        val stored = metadataStore.get(Matcher.trackKey(row.remote))
+        val preferredAlbum = if (stored?.albumLocked == true) {
+            stored.album.takeIf { it.isNotBlank() }
+        } else {
+            albumContextFor(row)
+        }
         val meta = musicMeta.enrichTrack(
             trackKey = Matcher.trackKey(row.remote),
             title = row.remote.name,
-            artist = row.remote.artistNames,
-            album = albumContextFor(row),
+            artist = artistContextFor(row, stored),
+            album = preferredAlbum,
             isrc = isrcContextFor(row) ?: "",
         ) ?: return null
         persistArtworkForRow(row, meta)
@@ -360,8 +396,8 @@ class AppState(
         var meta = metadataStore.get(key) ?: return
         // Album is key metadata: the file's own tags win (and correct a
         // wrong provider guess); otherwise backfill provider-confirmed title.
-        // A rejected album name suppresses all of that.
-        if (!meta.albumRejected) {
+        // A rejected or locked album name suppresses all of that.
+        if (!meta.albumRejected && !meta.albumLocked) {
             val localAlbum = albumContextFor(row)
             if (localAlbum != null && localAlbum != meta.album) {
                 metadataStore.put(meta.copy(album = localAlbum))
@@ -370,7 +406,7 @@ class AppState(
                 musicMeta.backfillAlbum(
                     trackKey = key,
                     title = meta.title.ifBlank { row.remote.name },
-                    artist = row.remote.artistNames,
+                    artist = artistContextFor(row, meta),
                     isrc = isrcContextFor(row) ?: "",
                 )
                 meta = metadataStore.get(key) ?: meta
@@ -381,31 +417,62 @@ class AppState(
 
     /**
      * forceRefresh across every art provider (Cover Art Archive, iTunes,
-     * Deezer) for a track that has no artwork URL at all.
+     * Deezer). When no artwork URL yet — or the album is locked (so the
+     * user can re-pull art against the pinned name after a wrong guess).
+     * [album] is always [queryAlbumContext]: locked album wins.
      */
     fun searchArtworkAnywhere(row: ResolvedPlaylistTrack) {
         scope.launch {
             val key = Matcher.trackKey(row.remote)
             val meta = metadataStore.get(key) ?: return@launch
-            if (meta.artworkUrl != null || meta.artworkRejected) return@launch
+            if (meta.artworkRejected) return@launch
+            // Unlocked + already has art → only Reject then Other art source.
+            // Locked → always re-search so the pinned album name drives the query.
+            if (meta.artworkUrl != null && !meta.albumLocked) return@launch
+            val albumHint = queryAlbumContext(row, meta)
+            val artistHint = artistContextFor(row, meta)
+            _albumSearchStatus.value = buildString {
+                append("Art search: ")
+                if (albumHint != null) append("“$albumHint”")
+                if (albumHint != null && artistHint.isNotBlank()) append(" · ")
+                if (artistHint.isNotBlank()) append(artistHint)
+                if (albumHint == null && artistHint.isBlank()) append("title…")
+                append("…")
+            }
             val result = musicMeta.searchArtworkAnywhere(
                 title = meta.title.ifBlank { row.remote.name },
-                artist = row.remote.artistNames,
-                album = queryAlbumContext(row, meta),
+                artist = artistHint,
+                album = albumHint,
                 isrc = isrcContextFor(row) ?: meta.isrc,
             ) ?: run {
+                _albumSearchStatus.value = null
                 emit("No artwork found on any source")
                 return@launch
             }
             val updated = meta.copy(
                 artworkUrl = result.artworkUrl,
                 artworkProvider = result.provider,
-                album = albumContextFor(row)
-                    ?: result.albumTitle?.takeIf { it.isNotBlank() }
-                    ?: meta.album,
+                // Locked album is never rewritten by an art pass.
+                album = when {
+                    meta.albumLocked -> meta.album
+                    meta.albumRejected -> ""
+                    else -> albumContextFor(row)
+                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(meta.albumRejectedName, ignoreCase = true) }
+                        ?: result.albumTitle?.takeIf {
+                            it.isNotBlank() &&
+                                !isCompilationAlbumName(it) &&
+                                !it.equals(meta.albumRejectedName, ignoreCase = true)
+                        }
+                        ?: meta.album
+                },
             )
             metadataStore.put(updated)
             persistArtworkForRow(row, updated)
+            _albumSearchStatus.value = if (meta.albumLocked) {
+                "Art from ${result.provider} · album “${updated.album}”"
+            } else {
+                null
+            }
             emit("Artwork from ${result.provider}")
         }
     }
@@ -424,7 +491,7 @@ class AppState(
                 ?: "coverartarchive"
             val result = musicMeta.refetchArtworkDifferentSource(
                 title = meta.title.ifBlank { row.remote.name },
-                artist = row.remote.artistNames,
+                artist = artistContextFor(row, meta),
                 album = queryAlbumContext(row, meta),
                 isrc = isrcContextFor(row) ?: meta.isrc,
                 triedProvider = tried,
@@ -441,9 +508,18 @@ class AppState(
                 artworkUrl = result.artworkUrl,
                 artworkProvider = result.provider,
                 artworkRejected = false,
-                album = albumContextFor(row)
-                    ?: result.albumTitle?.takeIf { it.isNotBlank() }
-                    ?: meta.album,
+                album = when {
+                    meta.albumLocked -> meta.album
+                    meta.albumRejected -> ""
+                    else -> albumContextFor(row)
+                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(meta.albumRejectedName, ignoreCase = true) }
+                        ?: result.albumTitle?.takeIf {
+                            it.isNotBlank() &&
+                                !isCompilationAlbumName(it) &&
+                                !it.equals(meta.albumRejectedName, ignoreCase = true)
+                        }
+                        ?: meta.album
+                },
             )
             metadataStore.put(updated)
             persistArtworkForRow(row, updated)
@@ -487,6 +563,74 @@ class AppState(
     }
 
     /**
+     * Apply the current metadata image to this song's file (Slotify folder)
+     * or its **per-song sidecar** (external collection — audio never written).
+     * Sidecar art is the explicit override and wins over embedded/cache on
+     * every later read. Symlinks are refused inside [YoutubeSource.embedArt].
+     */
+    fun forceEmbedArtwork(row: ResolvedPlaylistTrack) {
+        scope.launch {
+            val path = row.match?.local?.filePath ?: return@launch
+            val key = Matcher.trackKey(row.remote)
+            val meta = metadataStore.get(key) ?: return@launch
+            val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+            // Prefer the metadata URL (art the user chose) over a possibly
+            // stale sidecar cache left from an earlier image.
+            val bytes = meta.artworkUrl?.let { url ->
+                runCatching { artHttpClient.get(url).body<ByteArray>() }.getOrNull()
+            } ?: runCatching { com.slotify.app.data.readArtworkCache(resolved) }.getOrNull()
+                ?: runCatching { com.slotify.app.data.readSidecarSongArt(resolved) }.getOrNull()
+            if (bytes == null || bytes.isEmpty()) {
+                emit("No artwork available to write for this song")
+                return@launch
+            }
+
+            if (!isUnderSlotifyDir(path)) {
+                // External collection: store as this song's sidecar art only.
+                val file = java.io.File(path)
+                val dir = file.parentFile
+                if (dir == null) {
+                    emit("Couldn't locate folder for sidecar art")
+                    return@launch
+                }
+                val existing = com.slotify.app.data.readDirectorySidecar(dir)?.songs?.get(file.name)
+                com.slotify.app.data.putDirectorySidecarSong(
+                    dir,
+                    file.name,
+                    (existing ?: com.slotify.app.data.SidecarSong()).copy(
+                        artworkJpegBase64 = java.util.Base64.getEncoder().encodeToString(bytes),
+                        artworkUrl = meta.artworkUrl ?: existing?.artworkUrl,
+                        fetchedAtEpochMs = meta.fetchedAtEpochMs,
+                    ),
+                )
+                runCatching { writeArtworkCache(resolved, bytes, overwrite = true) }
+                coverArtCache.remove(resolved)
+                refreshCoverArtIfCurrent(resolved)
+                emit("Artwork saved for this song (sidecar — file untouched)")
+                return@launch
+            }
+
+            val before = runCatching { createCoverArtReader().readArt(resolved) }.getOrNull()
+            val ok = runCatching { youtube.embedArt(path, bytes, force = true) }.getOrDefault(false)
+            val after = runCatching { createCoverArtReader().readArt(resolved) }.getOrNull()
+            // Success only if the container now carries art (and, when there
+            // was art before, it is no longer the old bytes).
+            val changed = ok && after != null &&
+                (before == null || !after.contentEquals(before))
+            if (changed) {
+                runCatching { writeArtworkCache(resolved, bytes, overwrite = true) }
+                coverArtCache.remove(resolved)
+                refreshCoverArtIfCurrent(resolved)
+                emit("Album art written into the file")
+            } else if (ok) {
+                emit("Write reported OK but embedded art did not change")
+            } else {
+                emit("Couldn't write art into this file")
+            }
+        }
+    }
+
+    /**
      * Persist [meta]'s artwork for [row]'s file: sidecar entry for external
      * collections, mux for own artless files (symlink-safe), cache file beside
      * any file that still has no image — then refresh the backdrop when this
@@ -501,8 +645,16 @@ class AppState(
         }.getOrNull() != null
 
         // External collection: metadata sidecar beside the songs (audio untouched).
+        // Always record artworkUrl; also pull bytes into the sidecar so this
+        // song's explicit art wins over whatever is embedded in the file.
         if (!isUnderSlotifyDir(path)) {
             val file = java.io.File(path)
+            val artUrl = meta.artworkUrl
+            var artBytes: ByteArray? = null
+            if (artUrl != null) {
+                artBytes = runCatching { com.slotify.app.data.readSidecarSongArt(resolved) }.getOrNull()
+                    ?: runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
+            }
             file.parentFile?.let { dir ->
                 runCatching {
                     val existing = readDirectorySidecar(dir)?.songs?.get(file.name)
@@ -516,17 +668,24 @@ class AppState(
                             isrc = meta.isrc.ifBlank { existing?.isrc ?: "" },
                             genres = meta.genres.ifEmpty { existing?.genres ?: emptyList() },
                             lyrics = meta.lyrics ?: existing?.lyrics,
-                            artworkUrl = meta.artworkUrl ?: existing?.artworkUrl,
+                            artworkUrl = artUrl ?: existing?.artworkUrl,
+                            artworkJpegBase64 = artBytes?.let {
+                                java.util.Base64.getEncoder().encodeToString(it)
+                            } ?: existing?.artworkJpegBase64,
                             fetchedAtEpochMs = meta.fetchedAtEpochMs,
                         ),
                     )
                 }
             }
+            if (artBytes != null) {
+                runCatching { writeArtworkCache(resolved, artBytes, overwrite = true) }
+            }
+            refreshCoverArtIfCurrent(resolved)
+            return
         }
 
         if (hasEmbedded) {
-            // File carries its own image — nothing to persist; refresh anyway
-            // in case an earlier load missed it.
+            // Own-folder file already carries art — nothing to persist.
             refreshCoverArtIfCurrent(resolved)
             return
         }
@@ -541,7 +700,7 @@ class AppState(
         if (bytes != null) {
             if (isUnderSlotifyDir(path)) {
                 // Own folder: mux into the artless file (skips symlinks, T27).
-                runCatching { youtube.embedArtIfEmpty(path, bytes) }
+                runCatching { youtube.embedArt(path, bytes, force = false) }
             } else {
                 // Keep the artwork bytes in the sidecar entry too.
                 val file = java.io.File(path)
@@ -573,12 +732,89 @@ class AppState(
 
     /**
      * Reject the stored album name (T31): cleared and flagged — never shown
-     * in rows/panel again and never used to anchor a metadata search.
+     * in rows/panel again and never used to anchor a metadata search. The
+     * rejected title is kept in [TrackMetadata.albumRejectedName] so a
+     * refresh cannot accept the same name twice.
      */
     fun rejectAlbumName(row: ResolvedPlaylistTrack) {
         val key = Matcher.trackKey(row.remote)
         val meta = metadataStore.get(key) ?: return
-        metadataStore.put(meta.copy(album = "", albumRejected = true))
+        val rejected = meta.album.trim().takeIf { it.isNotEmpty() }
+            ?: meta.albumRejectedName
+        metadataStore.put(
+            meta.copy(
+                album = "",
+                albumRejected = true,
+                albumRejectedName = rejected,
+                // Reject clears the lock so Search album again can run.
+                albumLocked = false,
+            ),
+        )
+        _albumSearchStatus.value = null
+    }
+
+    /**
+     * Lock/unlock the stored album name. While locked, no metadata search,
+     * discography fallback, tag sync, or artwork-refetch path rewrites it.
+     * Requires a non-blank album to lock.
+     */
+    fun toggleAlbumLock(row: ResolvedPlaylistTrack) {
+        val key = Matcher.trackKey(row.remote)
+        val meta = metadataStore.get(key) ?: return
+        if (!meta.albumLocked && meta.album.isBlank()) {
+            emit("Set an album name before locking")
+            return
+        }
+        metadataStore.put(meta.copy(albumLocked = !meta.albumLocked))
+        // Drop any stale “Album: …” line from an earlier search — the lock
+        // (or unlock) is what the panel should show now, not a old result.
+        _albumSearchStatus.value = null
+        if (!meta.albumLocked) {
+            emit("Album locked — art searches use “${meta.album}”")
+        } else {
+            emit("Album unlocked")
+        }
+    }
+
+    /**
+     * Search providers for an album name with **no album hint** (a rejected
+     * name must not re-anchor). Runs after Reject, or whenever album is still
+     * blank. Clears reject only when a name sticks. Progress phases land on
+     * [albumSearchStatus] so the panel can show which sources are running.
+     */
+    fun refreshAlbumName(row: ResolvedPlaylistTrack) {
+        if (albumSearchJob?.isActive == true) return
+        albumSearchJob = scope.launch {
+            val key = Matcher.trackKey(row.remote)
+            val meta = metadataStore.get(key) ?: return@launch
+            if (meta.albumLocked) return@launch
+            // Need a search when rejected, or when no album name yet.
+            if (!meta.albumRejected && meta.album.isNotBlank()) return@launch
+            _albumSearchStatus.value = "Album search: starting…"
+            val found = runCatching {
+                musicMeta.backfillAlbum(
+                    trackKey = key,
+                    title = meta.title.ifBlank { row.remote.name },
+                    artist = artistContextFor(row, meta),
+                    isrc = isrcContextFor(row) ?: meta.isrc,
+                    onProgress = { _albumSearchStatus.value = it },
+                )
+            }.getOrNull()
+            if (found != null) {
+                _albumSearchStatus.value = "Album: $found"
+                emit("Album: $found")
+            } else {
+                _albumSearchStatus.value = null
+                emit(
+                    when {
+                        meta.albumRejected ->
+                            "No usable album from MusicBrainz · Deezer · LRCLIB — still rejected"
+                        else ->
+                            "No album from MusicBrainz · Deezer · LRCLIB — try Edit album"
+                    },
+                )
+            }
+        }
     }
 
     /** Save an edited title — future metadata searches use it. */
@@ -590,6 +826,34 @@ class AppState(
         metadataStore.put(meta.copy(title = cleaned))
     }
 
+    /**
+     * Manual artist override — stored artist wins over Spotify/import and
+     * file tags for every later metadata/art query ([artistContextFor]).
+     */
+    fun setMetadataArtist(row: ResolvedPlaylistTrack, artist: String) {
+        val key = Matcher.trackKey(row.remote)
+        val meta = metadataStore.get(key) ?: return
+        val cleaned = artist.trim()
+        if (cleaned.isEmpty() || cleaned == meta.artist) return
+        metadataStore.put(meta.copy(artist = cleaned))
+    }
+
+    /**
+     * Manual album override — wins over any provider guess and clears a
+     * reject flag so the name shows again. Future searches treat this as
+     * the known album (never overwritten unless the user edits again).
+     */
+    fun setMetadataAlbum(row: ResolvedPlaylistTrack, album: String) {
+        val key = Matcher.trackKey(row.remote)
+        val meta = metadataStore.get(key) ?: return
+        val cleaned = album.trim()
+        if (cleaned.isEmpty()) return
+        // Manual edit keeps an existing lock; a new name starts unlocked
+        // until the user presses Lock album.
+        metadataStore.put(meta.copy(album = cleaned, albumRejected = false))
+        _albumSearchStatus.value = null
+    }
+
     /** Re-read cover art for [path] when it is the current track (post-fetch). */
     private fun refreshCoverArtIfCurrent(path: String) {
         val current = _nowPlaying.value?.path ?: return
@@ -597,7 +861,7 @@ class AppState(
         scope.launch { reloadCoverArt(current) }
     }
 
-    /** Load embedded art, else the cached sidecar image, for the backdrop. */
+    /** Load art for the backdrop: per-song sidecar → embedded → cover.jpg. */
     private suspend fun reloadCoverArt(path: String?) {
         if (path == null) {
             _coverArt.value = null
@@ -607,11 +871,9 @@ class AppState(
             _coverArt.value = cached
             return
         }
-        val art = withContext(Dispatchers.IO) {
-            (coverArtReader.readArt(path) ?: readArtworkCache(path))
-                ?.let { bytes ->
-                    runCatching { bytes.decodeToImageBitmap() }.getOrNull()
-                }
+        val art: ImageBitmap? = withContext(Dispatchers.IO) {
+            val bytes = resolveSongArtwork(path) { p -> coverArtReader.readArt(p) }
+            bytes?.let { raw -> runCatching { raw.decodeToImageBitmap() }.getOrNull() }
         }
         if (art != null) coverArtCache.put(path, art)
         if (nowPlaying.value?.path == path) _coverArt.value = art
@@ -847,11 +1109,11 @@ class AppState(
         scope.launch {
             player.events.collect { event ->
                 when (event) {
-                    PlayerEvent.Completed -> advance(1, auto = true)
-                    is PlayerEvent.Failed -> {
-                        _messages.tryEmit(event.message)
-                        quarantineFailedPlayback()
+                    PlayerEvent.Completed -> {
+                        consecutivePlayFailures = 0
+                        advance(1, auto = true)
                     }
+                    is PlayerEvent.Failed -> handlePlaybackFailure(event)
                 }
             }
         }
@@ -1544,6 +1806,25 @@ class AppState(
         // fetched before loudness analysis existed.
         if (supportsLoudnessBalance() && loudnessStore.track(finalPath) == null) {
             analyseLoudnessAsync(finalPath)
+        }
+        // Replacement/heal download: fill the sidecar (art, genres, lyrics,
+        // provider album) for the Spotify identity we just pinned — the info
+        // panel would otherwise be the only fetch path.
+        if (remoteTrack != null) {
+            val key = Matcher.trackKey(remoteTrack)
+            val title = remoteTrack.name
+            val artist = remoteTrack.artistNames
+            val album = remoteTrack.albumName
+            val isrc = remoteTrack.isrc ?: ""
+            scope.launch {
+                musicMeta.enrichTrack(
+                    trackKey = key,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    isrc = isrc,
+                )
+            }
         }
         return true
     }
@@ -2552,16 +2833,50 @@ class AppState(
     }
 
     /**
-     * Playback failed (corrupt/unreadable file): quarantine the file, drop it
-     * from the library index, clear every playlist row matched to it, and HOLD
-     * those rows for manual sourcing — **no fuzzy rematch** until the user
-     * links or downloads a replacement (spec: reset to *To be sourced* so a
-     * different or better copy can be sourced). The audio file is never
-     * deleted.
+     * Playback failed (corrupt/unreadable file): heal off the hot path —
+     * quarantine + reset rows in the background — then skip to the next
+     * track immediately so playback never pauses on the bad file.
+     * A short consecutive-failure cap stops a fully-broken queue from
+     * thrashing (shuffle would otherwise reshuffle and retry forever).
      */
-    private suspend fun quarantineFailedPlayback() {
-        val path = _nowPlaying.value?.path ?: queue.getOrNull(queueIndex)?.path ?: return
-        val name = _nowPlaying.value?.title ?: path.substringAfterLast('/')
+    private fun handlePlaybackFailure(event: PlayerEvent.Failed) {
+        val failedPath = event.path
+            ?: _nowPlaying.value?.path
+            ?: queue.getOrNull(queueIndex)?.path
+        val failedName = _nowPlaying.value?.title
+            ?: failedPath?.substringAfterLast('/')
+            ?: "Track"
+        // Stale duplicate (Android can emit error + load-fail for one file):
+        // we already skipped past it — nowPlaying is a different path.
+        val currentPath = _nowPlaying.value?.path
+        if (event.path != null && currentPath != null && event.path != currentPath) return
+
+        consecutivePlayFailures++
+        _messages.tryEmit(event.message)
+
+        if (failedPath != null) {
+            // Heal does not block the skip — advance runs in this frame.
+            scope.launch { quarantineFailedPlayback(failedPath, failedName) }
+        }
+
+        if (consecutivePlayFailures >= MAX_CONSECUTIVE_PLAY_FAILURES) {
+            player.pause()
+            emit("Too many files failed to play — stopped")
+            return
+        }
+        advance(1, auto = true)
+    }
+
+    /**
+     * Playback failed (corrupt/unreadable file): drop it from the library
+     * index, clear every playlist row matched to it, and HOLD those rows for
+     * manual sourcing — **no fuzzy rematch** until the user links or
+     * downloads a replacement (spec: reset to *To be sourced*). The damaged
+     * file itself is deleted; if delete fails it is renamed with a `.corrupt`
+     * suffix so scanners ignore it. Called with the failed path captured
+     * before any skip.
+     */
+    private suspend fun quarantineFailedPlayback(path: String, name: String) {
         val isContentUri = path.startsWith("content://")
 
         var quarantineChanged = false
@@ -2574,6 +2889,7 @@ class AppState(
             if (!isContentUri) {
                 _library.value = _library.value.filterNot { pathsReferToSameFile(it.filePath, path) }
                 repository.saveLibrary(_library.value)
+                removeDamagedFile(path)
             }
         }
 
@@ -2616,6 +2932,23 @@ class AppState(
             emit("“$name” couldn't play — reset to To be sourced")
         } else if (!isContentUri) {
             emit("“$name” couldn't play — removed from the library index")
+        }
+    }
+
+    /**
+     * Delete a damaged audio file; if delete fails (lock/permissions), rename
+     * it to `*.corrupt` so the scanner's extension filter never picks it up
+     * again. Content URIs are skipped (no direct FS access). Best-effort —
+     * quarantine + index removal already ran either way.
+     */
+    private fun removeDamagedFile(path: String) {
+        val f = java.io.File(path)
+        if (!f.exists()) return
+        runCatching {
+            if (f.delete()) return
+            val renamed = java.io.File(f.parentFile, f.name + ".corrupt")
+            if (renamed.exists()) renamed.delete()
+            f.renameTo(renamed)
         }
     }
 

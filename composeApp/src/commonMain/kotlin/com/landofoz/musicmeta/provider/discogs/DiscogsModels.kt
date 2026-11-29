@@ -72,3 +72,11 @@ internal data class DiscogsMasterVersion(
     val year: Int?,
     val catno: String?,
 )
+
+/** One entry from `GET /artists/{id}/releases` — title/year/role only. */
+internal data class DiscogsArtistRelease(
+    val title: String,
+    val year: Int?,
+    /** Discogs role: `"Main Album"`, `"Compilation"`, `"Single"`, … */
+    val role: String?,
+)

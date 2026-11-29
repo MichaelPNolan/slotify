@@ -87,6 +87,26 @@ internal class DiscogsApi(
         return parseReleaseDetail(json)
     }
 
+    /**
+     * Artist release list (discography). Roles separate studio albums from
+     * compilations/singles so callers can keep only album-like entries.
+     */
+    suspend fun getArtistReleases(artistId: Long, limit: Int = 100): List<DiscogsArtistRelease> {
+        val url = "$ARTISTS_URL/$artistId/releases?per_page=$limit"
+        val json = rateLimiter.execute { fetch(url) } ?: return emptyList()
+        val arr = json.optJSONArray("releases") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val title = obj.optString("title", "").trim()
+            if (title.isEmpty()) return@mapNotNull null
+            DiscogsArtistRelease(
+                title = title,
+                year = obj.optInt("year", 0).takeIf { it > 0 },
+                role = obj.optString("role").takeIf { it.isNotBlank() },
+            )
+        }
+    }
+
     /** Discogs takes the token as a header; keeping it out of the URL keeps it out of access logs. */
     private suspend fun fetch(url: String): JSONObject? {
         val headers = mapOf("Authorization" to "Discogs token=${tokenProvider()}")

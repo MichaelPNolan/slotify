@@ -39,19 +39,27 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.slotify.app.data.currentLyricLine
+import com.slotify.app.data.parseSyncedLyrics
 import com.slotify.app.playback.PlaybackMode
 import com.slotify.app.playback.isArtistMode
 import com.slotify.app.state.AppState
+
+/** Soft purple-pink for the inline lyric — quiet against the dark scheme. */
+private val InlineLyricColor = Color(0xFFCE93D8)
 
 @Composable
 fun PlayerBar(state: AppState) {
     val nowPlaying by state.nowPlaying.collectAsState()
     val snapshot by state.player.snapshot.collectAsState()
     val playbackMode by state.playbackMode.collectAsState()
+    val queueView by state.queueView.collectAsState()
+    val metaRevision by state.metadataStore.revision.collectAsState()
     val now = nowPlaying ?: return
 
     var seekValue by remember { mutableStateOf<Float?>(null) }
@@ -59,6 +67,15 @@ fun PlayerBar(state: AppState) {
     val duration = snapshot.durationMs.coerceAtLeast(0L)
     val position = (seekValue?.let { (it * duration).toLong() } ?: snapshot.positionMs)
         .coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+
+    // Display-only: reads whatever the info panel already stored. Playback
+    // never triggers a fetch (user opens "i" for that).
+    val trackKey = queueView.items.getOrNull(queueView.currentIndex)?.trackKey
+    val lyricLines = remember(trackKey, metaRevision) {
+        trackKey?.let { key -> parseSyncedLyrics(state.metadataStore.get(key)?.lyrics) }
+            ?: emptyList()
+    }
+    val lyricLine = currentLyricLine(lyricLines, position)
 
     Column(
         modifier = Modifier
@@ -77,17 +94,35 @@ fun PlayerBar(state: AppState) {
             enabled = duration > 0,
             modifier = Modifier.fillMaxWidth(),
         )
-        Text(
-            text = now.title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { state.engageCurrentFollow() }
-                .semantics { contentDescription = "Show current song in playlist or library" },
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = now.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { state.engageCurrentFollow() }
+                    .semantics { contentDescription = "Show current song in playlist or library" },
+            )
+            if (lyricLine != null) {
+                Text(
+                    text = lyricLine,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontStyle = FontStyle.Italic,
+                    color = InlineLyricColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 12.dp),
+                )
+            }
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

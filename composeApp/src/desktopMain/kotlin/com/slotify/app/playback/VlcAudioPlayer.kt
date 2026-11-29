@@ -73,11 +73,12 @@ class VlcAudioPlayer : AudioPlayer {
             }
 
             override fun error(mp: MediaPlayer) {
+                val path = _snapshot.value.currentPath
                 _snapshot.value = _snapshot.value.copy(
                     isPlaying = false,
                     error = "VLC could not play this file",
                 )
-                _events.tryEmit(PlayerEvent.Failed("VLC could not play this file"))
+                _events.tryEmit(PlayerEvent.Failed("VLC could not play this file", path))
             }
         })
     }

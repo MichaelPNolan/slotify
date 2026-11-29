@@ -54,11 +54,12 @@ interface YoutubeSource {
     suspend fun fetchPlaylist(url: String, max: Int = 100): List<YoutubeSearchResult>
 
     /**
-     * Embed [imageBytes] as cover art into [path] — only when the file has no
-     * image already (never overwrites existing art, per metadata policy).
-     * Returns true when art was embedded.
+     * Embed [imageBytes] as cover art into [path]. When [force] is false,
+     * only writes if the file has no image already (T24 policy). When true,
+     * overwrites any existing embedded art — explicit user action only.
+     * Never writes through symlinks. Returns true when art was written.
      */
-    suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean
+    suspend fun embedArt(path: String, imageBytes: ByteArray, force: Boolean = false): Boolean
 }
 
 expect fun createYoutubeSource(): YoutubeSource

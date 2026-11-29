@@ -26,6 +26,17 @@ data class TrackMetadata(
     val artworkProvider: String? = null,
     /** User rejected the album name — never display or query with it again. */
     val albumRejected: Boolean = false,
+    /**
+     * The title the user rejected (kept after [albumRejected] clears the
+     * display name) so a later search cannot accept the same name twice.
+     */
+    val albumRejectedName: String? = null,
+    /**
+     * User locked the album name — every automated write (enrich, backfill,
+     * discography, tag sync, artwork-refetch album fill) leaves [album] alone.
+     * Manual edit and reject still work; reject clears the lock.
+     */
+    val albumLocked: Boolean = false,
     /** User rejected the fetched artwork — never fetch or cache art again. */
     val artworkRejected: Boolean = false,
     val lyrics: String? = null,

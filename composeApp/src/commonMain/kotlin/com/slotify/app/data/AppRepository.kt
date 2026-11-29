@@ -35,11 +35,16 @@ data class AppSettings(
     val loudnessDefaultThresholdDb: Float = 0f,
     /** Show 0–99 loudness chips on playlist rows once a track is analysed. */
     val showLoudnessChips: Boolean = true,
-    /**
-     * Absolute folder for Export playlists (playlists.json + manual_links.json).
+    /** Absolute folder for Export playlists (playlists.json + manual_links.json).
      * Blank = default ([portableJsonExportDir] — first Music library root).
      */
     val playlistExportDir: String = "",
+    /**
+     * Optional Discogs personal token (discogs.com/settings/developers).
+     * Unlocks Discogs discography as the album-name fallback when track
+     * metadata has no acceptable title. Blank = Discogs skipped.
+     */
+    val discogsToken: String = "",
 )
 
 /** Resume point for one playlist (survives app restart). */

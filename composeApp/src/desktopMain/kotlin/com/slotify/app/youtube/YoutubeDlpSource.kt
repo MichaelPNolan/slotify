@@ -219,11 +219,14 @@ class YoutubeDlpSource(
     }
 
     /**
-     * Metadata-policy embed: only when the file has no image at all.
-     * Existing art is never overwritten (T24). Desktop writes tags with
-     * jaudiotagger — downloads already embed via yt-dlp `--embed-thumbnail`.
+     * Embed cover art. Default is metadata-policy (only when empty, T24);
+     * [force] overwrites an existing image after an explicit user ask.
+     *
+     * Opus/mp4 use system ffmpeg (this jaudiotagger build cannot replace
+     * METADATA_BLOCK_PICTURE / attached_pic — force would report success
+     * while the old art stayed). Other containers use jaudiotagger.
      */
-    override suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean {
+    override suspend fun embedArt(path: String, imageBytes: ByteArray, force: Boolean): Boolean {
         val file = File(path)
         if (!file.isFile) return false
         // Staged soft links point at files we do not own — never write through.
@@ -231,19 +234,142 @@ class YoutubeDlpSource(
                 java.nio.file.Files.isSymbolicLink(file.toPath())
             }.getOrDefault(false)
         ) return false
-        if (runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
+        if (!force && runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
         return runCatching {
-            val audioFile = org.jaudiotagger.audio.AudioFileIO.read(file)
-            val tag = audioFile.getTagOrCreateAndSetDefault()
-            val artwork = org.jaudiotagger.tag.images.ArtworkFactory.getNew()
-            artwork.binaryData = imageBytes
-            artwork.mimeType = "image/jpeg"
-            artwork.description = ""
-            artwork.pictureType = 3
-            tag.setField(artwork)
-            audioFile.commit()
+            when (file.extension.lowercase()) {
+                "opus" -> injectCoverOpusFfmpeg(file, imageBytes)
+                "mp4", "m4a" -> injectCoverMp4Ffmpeg(file, imageBytes)
+                else -> embedArtViaTags(file, imageBytes, force)
+            }
+        }.getOrDefault(false)
+    }
+
+    /** jaudiotagger path — mp3/flac/ogg and similar taggable containers. */
+    private fun embedArtViaTags(file: File, imageBytes: ByteArray, force: Boolean): Boolean {
+        val audio = org.jaudiotagger.audio.AudioFileIO.read(file)
+        val tag = audio.getTagOrCreateAndSetDefault()
+        if (force) {
+            try {
+                tag.deleteArtworkField()
+            } catch (_: Exception) {
+                // No existing art — continue and write the new one.
+            }
+        }
+        val artwork = org.jaudiotagger.tag.images.ArtworkFactory.getNew()
+        artwork.binaryData = imageBytes
+        artwork.mimeType = "image/jpeg"
+        artwork.description = ""
+        artwork.pictureType = 3
+        tag.setField(artwork)
+        audio.commit()
+        return true
+    }
+
+    /** Opus cover via ffmpeg — same METADATA_BLOCK_PICTURE inject as Android. */
+    private fun injectCoverOpusFfmpeg(audio: File, imageBytes: ByteArray): Boolean {
+        val dir = audio.parentFile ?: return false
+        val thumb = File(dir, "${audio.name}.force.tmp.bin")
+        val jpg = File(dir, "${audio.name}.force.tmp.jpg")
+        val meta = File(dir, "${audio.name}.force.tmp.meta")
+        val tmp = File(dir, "${audio.name}.force.tmp.opus")
+        try {
+            listOf(thumb, jpg, meta, tmp).forEach { it.delete() }
+            thumb.writeBytes(imageBytes)
+            if (!runFfmpeg(listOf("-y", "-i", thumb.path, "-c:v", "mjpeg", jpg.path)) || !jpg.isFile) {
+                return false
+            }
+            val dims = jpegDimensions(jpg.readBytes()) ?: return false
+            val block = com.slotify.app.library.buildFlacPictureBlock(
+                jpg.readBytes(), "image/jpeg", dims.first, dims.second,
+            )
+            meta.writeText(
+                ";FFMETADATA1\nMETADATA_BLOCK_PICTURE=" +
+                    java.util.Base64.getEncoder().encodeToString(block) + "\n",
+            )
+            val ok = runFfmpeg(
+                listOf(
+                    "-y",
+                    "-f", "ffmetadata", "-i", meta.path,
+                    "-i", audio.path,
+                    "-map", "1:a", "-map_metadata", "0",
+                    "-c", "copy", "-f", "opus",
+                    tmp.path,
+                ),
+            )
+            if (!ok || !tmp.isFile || tmp.length() == 0L) return false
+            return replaceFile(tmp, audio)
+        } finally {
+            listOf(thumb, jpg, meta, tmp).forEach { it.delete() }
+        }
+    }
+
+    /** mp4/m4a cover as attached_pic stream (video never rendered). */
+    private fun injectCoverMp4Ffmpeg(audio: File, imageBytes: ByteArray): Boolean {
+        val dir = audio.parentFile ?: return false
+        val thumb = File(dir, "${audio.name}.force.tmp.bin")
+        val tmp = File(dir, "${audio.name}.force.tmp.mp4")
+        try {
+            listOf(thumb, tmp).forEach { it.delete() }
+            thumb.writeBytes(imageBytes)
+            val ok = runFfmpeg(
+                listOf(
+                    "-y",
+                    "-i", audio.path,
+                    "-i", thumb.path,
+                    "-map", "0:a", "-map", "1:v",
+                    "-c:a", "copy", "-c:v", "mjpeg",
+                    "-disposition:v:0", "attached_pic",
+                    tmp.path,
+                ),
+            )
+            if (!ok || !tmp.isFile || tmp.length() == 0L) return false
+            return replaceFile(tmp, audio)
+        } finally {
+            listOf(thumb, tmp).forEach { it.delete() }
+        }
+    }
+
+    private fun runFfmpeg(args: List<String>): Boolean = runCatching {
+        val process = ProcessBuilder("ffmpeg", *args.toTypedArray())
+            .redirectErrorStream(true)
+            .start()
+        process.inputStream.readBytes()
+        process.waitFor(60, TimeUnit.SECONDS)
+        process.exitValue() == 0
+    }.getOrDefault(false)
+
+    private fun replaceFile(tmp: File, dest: File): Boolean {
+        if (tmp.renameTo(dest)) return true
+        if (dest.exists()) dest.delete()
+        if (tmp.renameTo(dest)) return true
+        return runCatching {
+            tmp.copyTo(dest, overwrite = true)
+            tmp.delete()
             true
         }.getOrDefault(false)
+    }
+
+    /** JPEG SOF0/2 dimensions — no AWT/Bitmap dependency. */
+    private fun jpegDimensions(data: ByteArray): Pair<Int, Int>? {
+        if (data.size < 4 || data[0] != 0xFF.toByte() || data[1] != 0xD8.toByte()) return null
+        var i = 2
+        while (i + 9 < data.size) {
+            if (data[i] != 0xFF.toByte()) { i++; continue }
+            val marker = data[i + 1].toInt() and 0xFF
+            if (marker == 0xD8 || marker == 0x01 || marker in 0xD0..0xD9) {
+                i += 2
+                continue
+            }
+            val len = ((data[i + 2].toInt() and 0xFF) shl 8) or (data[i + 3].toInt() and 0xFF)
+            val isSof = marker in 0xC0..0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC
+            if (isSof && i + 9 <= data.size) {
+                val h = ((data[i + 5].toInt() and 0xFF) shl 8) or (data[i + 6].toInt() and 0xFF)
+                val w = ((data[i + 7].toInt() and 0xFF) shl 8) or (data[i + 8].toInt() and 0xFF)
+                if (w > 0 && h > 0) return w to h
+            }
+            i += 2 + len
+        }
+        return null
     }
 
     companion object {

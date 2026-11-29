@@ -355,6 +355,27 @@ fun SettingsScreen(state: AppState) {
 
                 HorizontalDivider()
 
+                // ── Discogs token — optional discography album-name fallback ──
+                SectionTitle("Discogs")
+                Text(
+                    text = "Optional personal access token (discogs.com/settings/developers → " +
+                        "Generate new token). Unlocks the Discogs discography when an album " +
+                        "name can't be found any other way. Stored in app-private settings only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = settings.discogsToken,
+                    onValueChange = { v ->
+                        state.updateSettings { it.copy(discogsToken = v.trim()) }
+                    },
+                    label = { Text("Personal access token") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                HorizontalDivider()
+
                 // ── Export playlists → chosen folder (symlink stage = desktop only)
                 SectionTitle("Export Playlists")
                 Text(

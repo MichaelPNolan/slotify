@@ -106,8 +106,9 @@ class AndroidAudioPlayer : AudioPlayer {
             stopPositionPolling()
             stopMeter()
             val message = "Playback failed (what=$what extra=$extra)"
+            val path = _snapshot.value.currentPath
             _snapshot.value = _snapshot.value.copy(isPlaying = false, error = message)
-            _events.tryEmit(PlayerEvent.Failed(message))
+            _events.tryEmit(PlayerEvent.Failed(message, path))
             true
         }
     }
@@ -137,7 +138,7 @@ class AndroidAudioPlayer : AudioPlayer {
             val message = e.message ?: "Cannot open file"
             dynLog("load FAILED: $message")
             _snapshot.value = _snapshot.value.copy(isPlaying = false, error = message)
-            _events.tryEmit(PlayerEvent.Failed(message))
+            _events.tryEmit(PlayerEvent.Failed(message, path))
         }
     }
 

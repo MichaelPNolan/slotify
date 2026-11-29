@@ -3,11 +3,13 @@ package com.slotify.app.metadata
 import com.landofoz.musicmeta.EnrichmentConfig
 import com.landofoz.musicmeta.EnrichmentEngine
 import com.landofoz.musicmeta.EnrichmentIdentifiers
+import com.landofoz.musicmeta.EnrichmentResult
 import com.landofoz.musicmeta.EnrichmentType
 import com.landofoz.musicmeta.http.DefaultHttpClient
 import com.landofoz.musicmeta.http.RateLimiter
 import com.landofoz.musicmeta.provider.coverartarchive.CoverArtArchiveProvider
 import com.landofoz.musicmeta.provider.deezer.DeezerProvider
+import com.landofoz.musicmeta.provider.discogs.DiscogsProvider
 import com.landofoz.musicmeta.provider.itunes.ITunesProvider
 import com.landofoz.musicmeta.provider.lrclib.LrcLibProvider
 import com.landofoz.musicmeta.provider.musicbrainz.MusicBrainzProvider
@@ -38,6 +40,19 @@ internal fun searchTitle(raw: String): String {
     }
 }
 
+private val compilationAlbum = Regex(
+    "(?i)\\b(best of|greatest|hits|collection|anthology|compilation|the hits)\\d*\\b",
+)
+
+/**
+ * True when [name] looks like a compilation / greatest-hits title.
+ * Those must not anchor a provider query — they resolve to various-artist
+ * packs instead of the studio album. Applied to every album source
+ * (file tags, Spotify import, stored) before a search.
+ */
+fun isCompilationAlbumName(name: String): Boolean =
+    compilationAlbum.containsMatchIn(name)
+
 /** Which art provider a URL came from (host-based), or null when unknown. */
 fun artworkProviderOf(url: String?): String? {
     if (url.isNullOrBlank()) return null
@@ -60,9 +75,14 @@ data class ArtworkRefetch(
 /**
  * Keyless metadata enrichment through the vendored musicmeta engine —
  * MusicBrainz (identity), Cover Art Archive (artwork), LRCLIB (lyrics),
- * iTunes (artwork fallback). Every failure is silent: callers get null.
+ * iTunes (artwork fallback), Deezer. Optional Discogs (discography
+ * fallback for album names) when [discogsToken] is non-blank.
+ * Every failure is silent: callers get null.
  */
-class MusicMetaService(private val store: MetadataStore) {
+class MusicMetaService(
+    private val store: MetadataStore,
+    private val discogsToken: () -> String = { "" },
+) {
 
     private fun buildEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
         val http = DefaultHttpClient(userAgent = "Slotify/0.2 (local music player)")
@@ -73,6 +93,9 @@ class MusicMetaService(private val store: MetadataStore) {
             .addProvider(ITunesProvider(http, RateLimiter(3_000)))
             // Keyless third art source (album covers; personal-use terms).
             .addProvider(DeezerProvider(http))
+            // Always registered: blank token → isAvailable=false → NotFound →
+            // MB/Deezer discography still answer. Token read live from settings.
+            .addProvider(DiscogsProvider(discogsToken, http, RateLimiter(1_100)))
             .config(config)
             .build()
     }
@@ -90,6 +113,12 @@ class MusicMetaService(private val store: MetadataStore) {
     /**
      * Fetch metadata for a track and persist it to [store].
      * Returns the stored entry, or null when enrichment fails entirely.
+     *
+     * [album] is a *preferred* name from tags/import/sourcing — it wins over
+     * any provider guess and is never replaced by one. The provider album is
+     * used only when no known name exists, and compilation-looking titles
+     * are dropped on both the query and the store path. An existing entry is
+     * merged (rejection flags, art, lyrics, genres survive a re-fetch).
      */
     suspend fun enrichTrack(
         trackKey: String,
@@ -98,32 +127,68 @@ class MusicMetaService(private val store: MetadataStore) {
         album: String? = null,
         isrc: String = "",
     ): TrackMetadata? = try {
+        val existing = store.get(trackKey)
+        val banned = existing?.albumRejectedName?.trim()?.takeIf { it.isNotEmpty() }
+        fun allowed(name: String?): String? {
+            val t = name?.trim() ?: return null
+            if (t.isEmpty()) return null
+            if (isCompilationAlbumName(t)) return null
+            if (banned != null && t.equals(banned, ignoreCase = true)) return null
+            return t
+        }
+        val preferred = allowed(album)
+        val queryAlbum = when {
+            existing?.albumLocked == true -> existing.album.takeIf { it.isNotBlank() }
+            else -> preferred ?: allowed(existing?.album)
+        }
+        // Manual/edited artist wins over a later provider pass.
+        val storedArtist = existing?.artist?.trim()?.takeIf { it.isNotEmpty() }
+            ?: artist.trim().takeIf { it.isNotEmpty() }
+            ?: artist
         val profile = engine.trackProfile(
             title = searchTitle(title),
-            artist = artist,
-            album = album,
+            artist = storedArtist,
+            album = queryAlbum,
             // ISRC pins MusicBrainz to the exact recording — without it the
             // search lands on various-artists compilations and their covers.
             identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
             types = wanted,
         )
         val lyrics = profile.lyrics
-        // Caller context is the matched file's tags (ground truth when we
-        // have them); the provider-confirmed title fills the gaps — Spotify
-        // rows often carry no album at all.
-        val albumTitle = album?.takeIf { it.isNotBlank() }
-            ?: profile.trackMetadata?.albumTitle?.takeIf { it.isNotBlank() }
+        val providerAlbum = allowed(profile.trackMetadata?.albumTitle)
+        val storedAlbum = when {
+            existing?.albumLocked == true -> existing.album
+            existing?.albumRejected == true -> existing.album
+            preferred != null -> preferred
+            !existing?.album.isNullOrBlank() && allowed(existing.album) != null -> existing.album
+            else -> providerAlbum ?: ""
+        }
+        val newLyrics = lyrics?.syncedLyrics ?: lyrics?.plainLyrics
+        val newGenres = profile.genres.map { it.name }
+        val artUrl = if (existing?.artworkRejected == true) {
+            null
+        } else {
+            profile.artwork?.url ?: existing?.artworkUrl
+        }
         store.put(
             TrackMetadata(
                 trackKey = trackKey,
-                isrc = isrc,
+                isrc = isrc.ifBlank { existing?.isrc ?: "" },
                 title = title,
-                artist = artist,
-                album = albumTitle ?: "",
-                artworkUrl = profile.artwork?.url,
-                artworkProvider = artworkProviderOf(profile.artwork?.url),
-                lyrics = lyrics?.syncedLyrics ?: lyrics?.plainLyrics,
-                genres = profile.genres.map { it.name },
+                artist = storedArtist,
+                album = storedAlbum,
+                artworkUrl = artUrl,
+                artworkProvider = if (artUrl == null) {
+                    if (existing?.artworkRejected == true) null else existing?.artworkProvider
+                } else {
+                    artworkProviderOf(artUrl)
+                },
+                albumRejected = existing?.albumRejected ?: false,
+                albumRejectedName = existing?.albumRejectedName,
+                albumLocked = existing?.albumLocked ?: false,
+                artworkRejected = existing?.artworkRejected ?: false,
+                lyrics = newLyrics ?: existing?.lyrics,
+                genres = newGenres.ifEmpty { existing?.genres ?: emptyList() },
             ),
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -210,27 +275,96 @@ class MusicMetaService(private val store: MetadataStore) {
     /**
      * Fetch only the provider-confirmed album name (TRACK_METADATA — no
      * artwork) and merge it into the stored entry. Null when nothing found.
+     *
+     * The engine answers TRACK_METADATA from the highest-priority provider
+     * that succeeds (MusicBrainz → Deezer → LRCLIB). If that name is a
+     * compilation, the previously rejected title, or blank, it is discarded
+     * and **that provider is demoted** so the next one is asked — otherwise
+     * a single bad MusicBrainz hit would end the search with nothing.
+     *
+     * Compilation titles and [TrackMetadata.albumRejectedName] are never
+     * accepted. Clears [TrackMetadata.albumRejected] when a name sticks.
+     * No album hint is sent. A locked album is returned as-is and not rewritten.
+     * Deliberately **no discography fallback** (an artist album list cannot
+     * say which album this recording is on).
+     *
+     * [onProgress] names the sources in play for the info panel.
      */
     suspend fun backfillAlbum(
         trackKey: String,
         title: String,
         artist: String,
         isrc: String,
+        onProgress: (String) -> Unit = {},
     ): String? = try {
-        val profile = engine.trackProfile(
-            title = searchTitle(title),
-            artist = artist,
-            identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
-            types = setOf(EnrichmentType.TRACK_METADATA),
-            forceRefresh = true,
-        )
-        val albumTitle = profile.trackMetadata?.albumTitle?.takeIf { it.isNotBlank() }
-            ?: return null
-        store.get(trackKey)?.let { store.put(it.copy(album = albumTitle)) }
-        albumTitle
+        val existing = store.get(trackKey)
+        if (existing?.albumLocked == true) {
+            return existing.album.takeIf { it.isNotBlank() }
+        }
+        val banned = existing?.albumRejectedName?.trim()?.takeIf { it.isNotEmpty() }
+        fun acceptable(name: String?): String? {
+            val t = name?.trim() ?: return null
+            if (t.isEmpty()) return null
+            if (isCompilationAlbumName(t)) return null
+            if (banned != null && t.equals(banned, ignoreCase = true)) return null
+            return t
+        }
+
+        // Provider id → demoted priority for TRACK_METADATA (0 = last).
+        var demoted: Map<String, Map<EnrichmentType, Int>> = emptyMap()
+        var found: String? = null
+        for (attempt in 0 until 4) {
+            val active = trackMetadataSources().split(" · ")
+                .filter { it.isNotBlank() && it !in demoted.keys }
+            onProgress(
+                if (demoted.isEmpty()) {
+                    "Album search: ${active.joinToString(" · ")}…"
+                } else {
+                    "Album search: next after ${demoted.keys.joinToString(" · ")} " +
+                        "(${active.joinToString(" · ")})…"
+                },
+            )
+            val eng = if (demoted.isEmpty()) {
+                engine
+            } else {
+                buildEngine(EnrichmentConfig(priorityOverrides = demoted))
+            }
+            val profile = eng.trackProfile(
+                title = searchTitle(title),
+                artist = artist,
+                identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
+                types = setOf(EnrichmentType.TRACK_METADATA),
+                forceRefresh = true,
+            )
+            val hit = acceptable(profile.trackMetadata?.albumTitle)
+            if (hit != null) {
+                found = hit
+                break
+            }
+            // Usable name missing (blank / compilation / banned) — demote the
+            // provider that answered and ask the next one.
+            val provider = (profile.results.result(EnrichmentType.TRACK_METADATA)
+                as? EnrichmentResult.Success)?.provider
+                ?: break
+            if (provider in demoted) break
+            demoted = demoted + (provider to mapOf(EnrichmentType.TRACK_METADATA to 0))
+        }
+        if (found == null) return null
+        val albumName = found
+        existing?.let {
+            store.put(it.copy(album = albumName, albumRejected = false))
+        }
+        albumName
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
         null
     }
+
+    /** TRACK_METADATA sources on this engine, best priority first. */
+    private fun trackMetadataSources(): String = buildList {
+        add("MusicBrainz")
+        add("Deezer")
+        add("LRCLIB")
+    }.joinToString(" · ")
 }

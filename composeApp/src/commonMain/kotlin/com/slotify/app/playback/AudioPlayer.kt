@@ -16,8 +16,8 @@ sealed interface PlayerEvent {
     /** Current file finished playing naturally. */
     data object Completed : PlayerEvent
 
-    /** Playback failed (bad file, missing codec, audio device…). */
-    data class Failed(val message: String) : PlayerEvent
+    /** Playback failed (bad file, missing codec, audio device…). [path] is the file that failed. */
+    data class Failed(val message: String, val path: String? = null) : PlayerEvent
 }
 
 /**

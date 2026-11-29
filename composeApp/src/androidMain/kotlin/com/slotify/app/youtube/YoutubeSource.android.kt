@@ -338,10 +338,10 @@ object ChaquopyYoutubeSource : YoutubeSource {
     }
 
     /**
-     * Metadata-policy embed: only when the file has no image at all.
-     * Existing art is never overwritten (T24).
+     * Embed cover art. Default only when empty (T24); [force] overwrites
+     * after an explicit user ask. Never writes through symlinks.
      */
-    override suspend fun embedArtIfEmpty(path: String, imageBytes: ByteArray): Boolean {
+    override suspend fun embedArt(path: String, imageBytes: ByteArray, force: Boolean): Boolean {
         val audio = File(path)
         if (!audio.isFile) return false
         // Staged soft links point at files we do not own — never write through.
@@ -349,7 +349,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
                 java.nio.file.Files.isSymbolicLink(audio.toPath())
             }.getOrDefault(false)
         ) return false
-        if (runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
+        if (!force && runCatching { createCoverArtReader().readArt(path) }.getOrNull() != null) return false
         val dir = audio.parentFile ?: return false
         val thumb = File(dir, "${audio.name}.fetch.tmp.jpg")
         val written = runCatching { thumb.writeBytes(imageBytes) }.isSuccess

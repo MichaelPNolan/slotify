@@ -60,6 +60,9 @@ public class DiscogsProvider(
         ProviderCapability(EnrichmentType.ALBUM_METADATA, priority = 40),
         ProviderCapability(EnrichmentType.CREDITS, priority = 50),
         ProviderCapability(EnrichmentType.RELEASE_EDITIONS, priority = 50),
+        // Above MusicBrainz (100) so a configured Discogs token wins the
+        // discography slot; absent token → NotFound → MB/Deezer still answer.
+        ProviderCapability(EnrichmentType.ARTIST_DISCOGRAPHY, priority = 110),
     )
 
     override suspend fun enrich(
@@ -72,6 +75,16 @@ public class DiscogsProvider(
             val artistRequest = request as? EnrichmentRequest.ForArtist
                 ?: return EnrichmentResult.NotFound(type, id)
             return enrichArtistType(artistRequest, type)
+        }
+
+        if (type == EnrichmentType.ARTIST_DISCOGRAPHY) {
+            val artistRequest = request as? EnrichmentRequest.ForArtist
+                ?: return EnrichmentResult.NotFound(type, id)
+            return try {
+                enrichDiscography(artistRequest, type)
+            } catch (e: Exception) {
+                mapError(type, e)
+            }
         }
 
         if (type == EnrichmentType.CREDITS) {
@@ -234,6 +247,31 @@ public class DiscogsProvider(
         } catch (e: Exception) {
             mapError(type, e)
         }
+    }
+
+    /**
+     * Artist discography for album-name fallback: search the artist, browse
+     * `/artists/{id}/releases`, keep Main Album / Album roles only.
+     */
+    private suspend fun enrichDiscography(
+        request: EnrichmentRequest.ForArtist,
+        type: EnrichmentType,
+    ): EnrichmentResult {
+        val match = api.searchArtist(request.name)
+            ?: return EnrichmentResult.NotFound(type, id)
+        val releases = api.getArtistReleases(match.value)
+        if (releases.isEmpty()) return EnrichmentResult.NotFound(type, id)
+        val discography = DiscogsMapper.toDiscography(releases)
+        if (discography.albums.isEmpty()) return EnrichmentResult.NotFound(type, id)
+        return EnrichmentResult.Success(
+            type = type,
+            data = discography,
+            provider = id,
+            confidence = ConfidenceCalculator.fuzzyMatch(hasArtistMatch = true) *
+                match.tier.confidenceFactor,
+            resolvedIdentifiers = EnrichmentIdentifiers()
+                .with(IdentifierNamespace.DISCOGS_ARTIST, match.value.toString()),
+        )
     }
 
     private fun enrichFromRelease(
