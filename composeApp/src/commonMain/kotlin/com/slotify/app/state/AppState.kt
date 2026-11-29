@@ -10,6 +10,8 @@ import com.slotify.app.data.readPlaylistBackup
 import com.slotify.app.data.sanitizeBackupName
 import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
+import com.slotify.app.data.appMetadataStore
+import com.slotify.app.metadata.MusicMetaService
 import com.slotify.app.data.AppRepository
 import com.slotify.app.data.AppSettings
 import com.slotify.app.data.ManualLinks
@@ -282,6 +284,9 @@ class AppState(
     val loudnessStore = appLoudnessStore()
     /** Content identity + tags per file — rebind (rename/move) and re-source. */
     val fingerprintsStore = appFingerprintsStore()
+    /** Non-mandatory track metadata sidecar (metadata.json, keyless providers). */
+    val metadataStore = appMetadataStore()
+    val musicMeta = MusicMetaService(metadataStore)
 
     private val _loudnessStatus = MutableStateFlow<String?>(null)
     /** Backfill progress (Playlist detail line). Terminal statuses start with “Loudness”. */
