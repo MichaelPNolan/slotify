@@ -12,6 +12,8 @@ import com.slotify.app.data.sanitizeBackupName
 import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
 import com.slotify.app.data.putDirectorySidecarSong
+import com.slotify.app.data.readArtworkCache
+import com.slotify.app.data.writeArtworkCache
 import com.slotify.app.data.appMetadataStore
 import com.slotify.app.metadata.MusicMetaService
 import com.slotify.app.net.createHttpClient
@@ -319,6 +321,7 @@ class AppState(
             runCatching { artHttpClient.get(url).body<ByteArray>() }.getOrNull()
         }
         if (isUnderSlotifyDir(path)) {
+            // Own folder: mux into artless files (embed skips symlinks, T27).
             if (bytes != null) {
                 runCatching { youtube.embedArtIfEmpty(path, bytes) }
             }
@@ -345,6 +348,17 @@ class AppState(
                         ),
                     )
                 }
+            }
+        }
+        // Artwork cache beside the file for the backdrop — only while the
+        // file has no image of its own (embedded, muxed, or symlink target).
+        if (bytes != null) {
+            val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+            val hasArt = runCatching {
+                createCoverArtReader().readArt(resolved)
+            }.getOrNull() != null
+            if (!hasArt) {
+                runCatching { writeArtworkCache(resolved, bytes) }
             }
         }
         return meta
@@ -631,9 +645,12 @@ class AppState(
                         return@collect
                     }
                     val art = withContext(Dispatchers.IO) {
-                        coverArtReader.readArt(path)?.let { bytes ->
-                            runCatching { bytes.decodeToImageBitmap() }.getOrNull()
-                        }
+                        // Embedded image first; cached sidecar art for tracks
+                        // that have none (fetched with metadata).
+                        (coverArtReader.readArt(path) ?: readArtworkCache(path))
+                            ?.let { bytes ->
+                                runCatching { bytes.decodeToImageBitmap() }.getOrNull()
+                            }
                     }
                     if (art != null) coverArtCache.put(path, art)
                     // Stale-result guard: only publish if this is still the current track.

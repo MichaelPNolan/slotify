@@ -1,11 +1,15 @@
 package com.slotify.app.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -32,6 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import com.slotify.app.data.readArtworkCache
+import com.slotify.app.data.resolveSymlinkTarget
+import com.slotify.app.net.createHttpClient
+import io.ktor.client.call.body
+import io.ktor.client.request.get
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.state.AppState
@@ -55,6 +66,7 @@ fun TrackInfoPanel(
     var fetching by remember(key) { mutableStateOf(false) }
     var failed by remember(key) { mutableStateOf(false) }
     var retryTick by remember(key) { mutableStateOf(0) }
+    var artBitmap by remember(key) { mutableStateOf<ImageBitmap?>(null) }
 
     LaunchedEffect(key, retryTick) {
         if (state.metadataStore.get(key) != null) return@LaunchedEffect
@@ -63,6 +75,21 @@ fun TrackInfoPanel(
         state.enrichRow(row)
         fetching = false
         failed = state.metadataStore.get(key) == null
+    }
+
+    // Artwork image: cached beside the file first, else fetch the URL (the
+    // file may already carry its own image — this copy is display-only).
+    LaunchedEffect(key, meta?.artworkUrl, metaRevision) {
+        val resolved = row.match?.local?.filePath?.let {
+            resolveSymlinkTarget(it)
+        }
+        val bytes = resolved?.let { readArtworkCache(it) }
+            ?: meta?.artworkUrl?.let { url ->
+                runCatching {
+                    createHttpClient().get(url).body<ByteArray>()
+                }.getOrNull()
+            }
+        artBitmap = bytes?.let { runCatching { it.decodeToImageBitmap() }.getOrNull() }
     }
 
     Column(
@@ -101,7 +128,28 @@ fun TrackInfoPanel(
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
         when {
-            meta != null -> MetadataFields(meta.title.ifBlank { row.remote.name }, meta.artist.ifBlank { row.remote.artistNames }, meta)
+            meta != null -> Row(verticalAlignment = Alignment.Top) {
+                if (artBitmap != null) {
+                    Box(
+                        Modifier
+                            .size(88.dp)
+                            .padding(end = 10.dp),
+                    ) {
+                        Image(
+                            bitmap = artBitmap!!,
+                            contentDescription = "Artwork",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                MetadataFields(
+                    meta.title.ifBlank { row.remote.name },
+                    meta.artist.ifBlank { row.remote.artistNames },
+                    meta,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             fetching -> Text(
                 text = "Fetching metadata…",
                 style = MaterialTheme.typography.bodySmall,
@@ -121,9 +169,14 @@ fun TrackInfoPanel(
 }
 
 @Composable
-private fun MetadataFields(title: String, artist: String, meta: com.slotify.app.data.TrackMetadata) {
+private fun MetadataFields(
+    title: String,
+    artist: String,
+    meta: com.slotify.app.data.TrackMetadata,
+    modifier: Modifier = Modifier,
+) {
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(max = 240.dp)
             .verticalScroll(rememberScrollState()),
