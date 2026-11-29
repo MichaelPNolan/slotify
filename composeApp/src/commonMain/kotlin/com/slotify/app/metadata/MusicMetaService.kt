@@ -47,7 +47,7 @@ class MusicMetaService(private val store: MetadataStore) {
         artist: String,
         album: String? = null,
         isrc: String = "",
-    ): TrackMetadata? = runCatching {
+    ): TrackMetadata? = try {
         val profile = engine.trackProfile(
             title = title,
             artist = artist,
@@ -67,5 +67,9 @@ class MusicMetaService(private val store: MetadataStore) {
                 genres = profile.genres.map { it.name },
             ),
         )
-    }.getOrNull()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
 }

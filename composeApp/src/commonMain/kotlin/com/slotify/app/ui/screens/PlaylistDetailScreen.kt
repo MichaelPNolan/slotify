@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
@@ -74,6 +75,7 @@ import com.slotify.app.model.RowMark
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
+import com.slotify.app.ui.TrackInfoPanel
 import com.slotify.app.ui.formatMs
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -93,6 +95,8 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
     var linkTarget by remember { mutableStateOf<RemoteTrack?>(null) }
     var filter by remember(playlistId) { mutableStateOf("") }
     var searchOpen by remember(playlistId) { mutableStateOf(false) }
+    var infoRow by remember(playlistId) { mutableStateOf<ResolvedPlaylistTrack?>(null) }
+    val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
     // Bumped by any field interaction (focus/typing) to reset the idle timer.
     var searchTouch by remember(playlistId) { mutableStateOf(0) }
     val searchFocus = remember(playlistId) { FocusRequester() }
@@ -233,6 +237,23 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             if (nowPlaying?.path != null && searchOpen) {
                 searchOpen = false
                 filter = ""
+            }
+        }
+
+        // Track info panel — above the list; ✕ or swipe-down to collapse.
+        AnimatedVisibility(
+            visible = infoRow != null,
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+        ) {
+            infoRow?.let { row ->
+                TrackInfoPanel(
+                    state = state,
+                    row = row,
+                    batchStatus = metadataBatchStatus,
+                    onBatch = { state.togglePlaylistMetadataBackfill(playlist.id) },
+                    onClose = { infoRow = null },
+                )
             }
         }
 
@@ -472,6 +493,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                         playlistId = playlist.id,
                         row = row,
                         originalIndex = index,
+                        onShowInfo = { infoRow = it },
                         onRedoYoutube = {
                             scope.launch {
                                 state.prepareRedoYoutubeMatch(
@@ -640,6 +662,7 @@ private fun MatchedRow(
     row: ResolvedPlaylistTrack,
     originalIndex: Int,
     onRedoYoutube: () -> Unit,
+    onShowInfo: (ResolvedPlaylistTrack) -> Unit,
 ) {
     val match = row.match ?: return
     val scope = rememberCoroutineScope()
@@ -655,13 +678,6 @@ private fun MatchedRow(
     val localPath = remember(match.local.filePath) {
         com.slotify.app.data.resolveSymlinkTarget(match.local.filePath).replace('\\', '/')
     }
-    // Same track currently loaded in the player (for play/stop icon).
-    val isCurrentTrack = activePlaylistId == playlistId &&
-        nowPlaying != null &&
-        (nowPlaying!!.path == localPath ||
-            (nowPlaying!!.title == row.remote.name &&
-                nowPlaying!!.artist == row.remote.artistNames.ifBlank { match.local.displayArtist }))
-    val isPlayingThis = isCurrentTrack && playerSnap.isPlaying
     val matchedViaSlotifyLink = remember(match.local.filePath, localPath) {
         val raw = match.local.filePath.replace('\\', '/')
         val rawUnder = raw == slotifyRoot || raw.startsWith("$slotifyRoot/")
@@ -945,16 +961,13 @@ private fun MatchedRow(
                 )
             }
         }
-        // Same pattern as the playlist list: Stop while this row is playing.
-        IconButton(onClick = { state.requestPlaylistPick(playlistId, originalIndex) }) {
+        // Track metadata (info) — play/pause lives on the row text click.
+        IconButton(onClick = { onShowInfo(row) }) {
             Icon(
-                imageVector = if (isPlayingThis) Icons.Default.Stop else Icons.Default.PlayArrow,
-                contentDescription = if (isPlayingThis) "Stop" else "Play",
-                tint = if (isPlayingThis) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
+                imageVector = Icons.Default.Info,
+                contentDescription = "Track info",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
             )
         }
     }

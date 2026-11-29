@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.decodeToImageBitmap
 import com.slotify.app.data.AppFiles
 import com.slotify.app.data.PlaylistBackup
 import com.slotify.app.data.TrackTags
+import com.slotify.app.data.TrackMetadata
 import com.slotify.app.data.extractBackupFiles
 import com.slotify.app.data.readPlaylistBackup
 import com.slotify.app.data.sanitizeBackupName
@@ -12,6 +13,9 @@ import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
 import com.slotify.app.data.appMetadataStore
 import com.slotify.app.metadata.MusicMetaService
+import com.slotify.app.net.createHttpClient
+import io.ktor.client.call.body
+import io.ktor.client.request.get
 import com.slotify.app.data.AppRepository
 import com.slotify.app.data.AppSettings
 import com.slotify.app.data.ManualLinks
@@ -287,6 +291,60 @@ class AppState(
     /** Non-mandatory track metadata sidecar (metadata.json, keyless providers). */
     val metadataStore = appMetadataStore()
     val musicMeta = MusicMetaService(metadataStore)
+
+    private val _metadataBatchStatus = MutableStateFlow<String?>(null)
+    /** In-flight playlist metadata backfill (info panel progress). */
+    val metadataBatchStatus: StateFlow<String?> = _metadataBatchStatus.asStateFlow()
+    private var metadataBatchJob: Job? = null
+    private val artHttpClient by lazy { createHttpClient() }
+
+    /**
+     * Fetch metadata for one row and persist it (T22). When metadata brought
+     * artwork and the row's file has no image, embed it — only-if-empty
+     * policy (T24); existing art is never overwritten. Returns stored meta.
+     */
+    suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
+        val meta = musicMeta.enrichTrack(
+            trackKey = Matcher.trackKey(row.remote),
+            title = row.remote.name,
+            artist = row.remote.artistNames,
+            album = row.remote.albumName,
+            isrc = row.remote.isrc ?: "",
+        )
+        val artUrl = meta?.artworkUrl ?: return meta
+        val path = row.match?.local?.filePath ?: return meta
+        val bytes = runCatching {
+            artHttpClient.get(artUrl).body<ByteArray>()
+        }.getOrNull() ?: return meta
+        runCatching { youtube.embedArtIfEmpty(path, bytes) }
+        return meta
+    }
+
+    /** Toggle a playlist-wide metadata backfill (info panel button, T23). */
+    fun togglePlaylistMetadataBackfill(playlistId: String) {
+        val running = metadataBatchJob
+        if (running?.isActive == true) {
+            running.cancel()
+            _metadataBatchStatus.value = null
+            return
+        }
+        metadataBatchJob = scope.launch {
+            val playlist = _playlists.value.find { it.id == playlistId } ?: return@launch
+            val missing = playlist.resolvedTracks.filter { row ->
+                metadataStore.get(Matcher.trackKey(row.remote)) == null
+            }
+            if (missing.isEmpty()) {
+                emit("Metadata already fetched for every track")
+                return@launch
+            }
+            missing.forEachIndexed { i, row ->
+                _metadataBatchStatus.value = "Metadata ${i + 1}/${missing.size}…"
+                enrichRow(row)
+            }
+            _metadataBatchStatus.value = null
+            emit("Metadata: fetched ${missing.size} track(s)")
+        }
+    }
 
     private val _loudnessStatus = MutableStateFlow<String?>(null)
     /** Backfill progress (Playlist detail line). Terminal statuses start with “Loudness”. */
