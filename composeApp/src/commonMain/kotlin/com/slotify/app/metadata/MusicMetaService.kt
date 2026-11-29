@@ -1,6 +1,7 @@
 package com.slotify.app.metadata
 
 import com.landofoz.musicmeta.EnrichmentEngine
+import com.landofoz.musicmeta.EnrichmentIdentifiers
 import com.landofoz.musicmeta.EnrichmentType
 import com.landofoz.musicmeta.http.DefaultHttpClient
 import com.landofoz.musicmeta.http.RateLimiter
@@ -52,16 +53,23 @@ class MusicMetaService(private val store: MetadataStore) {
             title = title,
             artist = artist,
             album = album,
+            // ISRC pins MusicBrainz to the exact recording — without it the
+            // search lands on various-artists compilations and their covers.
+            identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
             types = wanted,
         )
         val lyrics = profile.lyrics
+        // Provider-confirmed album (TRACK_METADATA: LRCLIB/iTunes/MusicBrainz)
+        // beats the caller's guess; our Spotify rows often carry none at all.
+        val albumTitle = profile.trackMetadata?.albumTitle?.takeIf { it.isNotBlank() }
+            ?: album?.takeIf { it.isNotBlank() }
         store.put(
             TrackMetadata(
                 trackKey = trackKey,
                 isrc = isrc,
                 title = title,
                 artist = artist,
-                album = album ?: "",
+                album = albumTitle ?: "",
                 artworkUrl = profile.artwork?.url,
                 lyrics = lyrics?.syncedLyrics ?: lyrics?.plainLyrics,
                 genres = profile.genres.map { it.name },
