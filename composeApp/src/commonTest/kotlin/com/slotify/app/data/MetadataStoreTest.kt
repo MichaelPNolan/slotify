@@ -33,6 +33,19 @@ class MetadataStoreTest {
     }
 
     @Test
+    fun rejectFlagRoundTripsAndClearsUrl() {
+        var stored: String? = null
+        val store = MetadataStore(read = { stored }, write = { stored = it }, now = { 4L })
+        store.put(TrackMetadata(trackKey = "k9", artworkUrl = "http://x/a.jpg"))
+        val rejected = store.get("k9")!!
+            .copy(artworkUrl = null, artworkRejected = true)
+        store.put(rejected)
+        val loaded = store.get("k9")!!
+        assertEquals(true, loaded.artworkRejected)
+        assertNull(loaded.artworkUrl)
+    }
+
+    @Test
     fun laterPutOverwritesSameKey() {
         var stored: String? = null
         val store = MetadataStore(read = { stored }, write = { stored = it }, now = { 3L })

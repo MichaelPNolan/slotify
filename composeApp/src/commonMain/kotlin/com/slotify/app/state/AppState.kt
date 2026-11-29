@@ -332,12 +332,48 @@ class AppState(
     }
 
     /**
+     * Reject the fetched artwork for a track (T29): flag no-fetch, erase the
+     * URL, delete the cached image file, clear sidecar art, refresh backdrop.
+     * The audio file itself is never touched.
+     */
+    fun rejectArtwork(row: ResolvedPlaylistTrack) {
+        val key = Matcher.trackKey(row.remote)
+        val meta = metadataStore.get(key) ?: return
+        metadataStore.put(
+            meta.copy(artworkUrl = null, artworkRejected = true, fetchedAtEpochMs = meta.fetchedAtEpochMs),
+        )
+        val path = row.match?.local?.filePath ?: return
+        val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+        // Delete the cached image beside the file, if present.
+        runCatching { com.slotify.app.data.artworkCacheFileFor(resolved).delete() }
+        // Clear artwork from the directory sidecar (external collections).
+        if (!isUnderSlotifyDir(path)) {
+            val file = java.io.File(path)
+            file.parentFile?.let { dir ->
+                runCatching {
+                    val existing = com.slotify.app.data.readDirectorySidecar(dir)
+                        ?.songs?.get(file.name) ?: return@runCatching
+                    putDirectorySidecarSong(
+                        dir,
+                        file.name,
+                        existing.copy(artworkUrl = null, artworkJpegBase64 = null),
+                    )
+                }
+            }
+        }
+        // Drop the decoded backdrop and re-read (embedded art still wins).
+        coverArtCache.remove(resolved)
+        refreshCoverArtIfCurrent(resolved)
+    }
+
+    /**
      * Persist [meta]'s artwork for [row]'s file: sidecar entry for external
      * collections, mux for own artless files (symlink-safe), cache file beside
      * any file that still has no image — then refresh the backdrop when this
      * file is what's playing.
      */
     private suspend fun persistArtworkForRow(row: ResolvedPlaylistTrack, meta: TrackMetadata) {
+        if (meta.artworkRejected) return
         val path = row.match?.local?.filePath ?: return
         val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
         val hasEmbedded = runCatching {

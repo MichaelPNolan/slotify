@@ -16,6 +16,11 @@ class CoverArtCache(private val maxEntries: Int = 6) {
 
     operator fun get(path: String): ImageBitmap? = entries[path]
 
+    /** Drop a cached bitmap (e.g. after the user rejects the artwork). */
+    fun remove(path: String) {
+        entries.remove(path)
+    }
+
     fun put(path: String, art: ImageBitmap) {
         entries[path] = art
     }

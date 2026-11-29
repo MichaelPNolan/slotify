@@ -22,6 +22,8 @@ data class TrackMetadata(
     val artist: String = "",
     val album: String = "",
     val artworkUrl: String? = null,
+    /** User rejected the fetched artwork — never fetch or cache art again. */
+    val artworkRejected: Boolean = false,
     val lyrics: String? = null,
     val genres: List<String> = emptyList(),
     val fetchedAtEpochMs: Long = 0L,

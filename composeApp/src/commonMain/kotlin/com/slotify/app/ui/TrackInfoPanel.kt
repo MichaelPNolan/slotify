@@ -174,6 +174,23 @@ fun TrackInfoPanel(
                 TextButton(onClick = { retryTick++ }) { Text("Retry") }
             }
         }
+        if (meta != null && !meta.artworkRejected &&
+            (meta.artworkUrl != null || artBitmap != null)
+        ) {
+            TextButton(
+                onClick = { state.rejectArtwork(row) },
+                modifier = Modifier.align(Alignment.End),
+            ) {
+                Text("Reject artwork")
+            }
+        }
+        if (meta?.artworkRejected == true) {
+            Text(
+                text = "Artwork rejected — it won't be fetched again",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 
