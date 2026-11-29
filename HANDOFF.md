@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory `MEMORY.md` under MiMoCode’s data dir; this file is the **in-repo** distilled copy so a fresh clone is enough.
 
-**Branch / release line:** **`0.2.0`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.2.0`). Older lines: `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.2.1`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.2.1`). Older lines: `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.2.0` — keep it in step with the branch when cutting a new line.
+**`VERSION` file:** `0.2.1` — keep it in step with the branch when cutting a new line.
 
 ---
 
-## Catch-up on this station (branch `0.2.0`)
+## Catch-up on this station (branch `0.2.1`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.2.0...origin/0.2.0  (in sync; dirty .mimocode/* is normal)
+git status -sb          # expect: ## 0.2.1...origin/0.2.1  (in sync; dirty .mimocode/* is normal)
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -30,7 +30,8 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.2.0`** — this line: cut from the 0.1.5 tip after the dynamics work landed (attach fixed + proven audible, shared debug signing, download auto-analysis, custom-chip glow, collapsible search, Settings round-trip nav). Post-cut: library row tap = play/pause (per-row play icon removed), Android **MediaSession lock-screen controls + BT-disconnect pause** (player untouched), **Up Next queue sheet** (tap-to-jump, reorder arrows, remove), player-bar layout (title own line, tight control cluster). Soulseek evaluated → rejected; Butler (DGuckert/Butler) studied for queue/UX tricks.
+- **`0.2.1`** — this line: cut from the 0.2.0 tip after fingerprint identity + single-playlist zip backup/import landed (T18). Open: T19 play-failure self-heal, re-source-from-stored-tags UX, backlog T15/T16/T17 (lyrics, Daily Mix, auto-download).
+- **`0.2.0`** — cut from the 0.1.5 tip after the dynamics work landed (attach fixed + proven audible, shared debug signing, download auto-analysis, custom-chip glow, collapsible search, Settings round-trip nav). Post-cut: library row tap = play/pause (per-row play icon removed), Android **MediaSession lock-screen controls + BT-disconnect pause** (player untouched), **Up Next queue sheet** (tap-to-jump, reorder arrows, remove), player-bar layout (title own line, tight control cluster). Soulseek evaluated → rejected; Butler (DGuckert/Butler) studied for queue/UX tricks.
 - **`0.1.5`** — **loudness balance** (EBU R128 + DynamicsProcessing), volume-row remedy/Analyse slot, playlist title-follow, batch-stop + reset-dialog fixes; ended with dynamics attach fix + portable signing.
 
 ### What landed since the old `0.0.3` handoff (`5d08e0b` → tip, ~50 commits)
