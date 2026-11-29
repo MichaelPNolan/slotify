@@ -241,10 +241,12 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
         }
 
         // Track info panel — above the list; ✕ or swipe-down to collapse.
+        // Weighted with the list so the panel never grows past half of it.
         AnimatedVisibility(
             visible = infoRow != null,
             enter = expandVertically(),
             exit = shrinkVertically(),
+            modifier = Modifier.weight(1f),
         ) {
             infoRow?.let { row ->
                 TrackInfoPanel(

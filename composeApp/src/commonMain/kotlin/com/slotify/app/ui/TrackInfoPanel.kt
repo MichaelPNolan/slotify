@@ -100,6 +100,7 @@ fun TrackInfoPanel(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .fillMaxHeight()
             .background(
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 MaterialTheme.shapes.medium,
@@ -133,9 +134,9 @@ fun TrackInfoPanel(
         }
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
         when {
-            meta != null -> Box(Modifier.fillMaxWidth()) {
-                // Artwork on the right, full height of the metadata area;
-                // the fields draw over it where they overlap.
+            meta != null -> Box(Modifier.fillMaxWidth().weight(1f)) {
+                // Image fills the right half (left edge at the middle) and
+                // the full height of the metadata area.
                 if (artBitmap != null) {
                     Image(
                         bitmap = artBitmap!!,
@@ -143,16 +144,19 @@ fun TrackInfoPanel(
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
-                            .width(150.dp)
+                            .fillMaxWidth(0.5f)
                             .fillMaxHeight(),
                     )
                 }
+                // Text is limited to the left half of the metadata area.
                 MetadataFields(
                     meta.title.ifBlank { row.remote.name },
                     meta.artist.ifBlank { row.remote.artistNames },
                     meta,
                     showArtworkUrl = artBitmap == null,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth(if (artBitmap != null) 0.5f else 1f)
+                        .fillMaxHeight(),
                 )
             }
             fetching -> Text(
@@ -184,7 +188,7 @@ private fun MetadataFields(
     Column(
         modifier
             .fillMaxWidth()
-            .heightIn(max = 240.dp)
+            .fillMaxHeight()
             .verticalScroll(rememberScrollState()),
     ) {
         InfoLine("Title", title)
