@@ -15,6 +15,29 @@ import com.landofoz.musicmeta.trackProfile
 import com.slotify.app.data.MetadataStore
 import com.slotify.app.data.TrackMetadata
 
+/**
+ * Remaster/version suffixes that wreck provider search — "Smoke On The
+ * Water - 2024 Remaster" must query as "Smoke On The Water". Applied to
+ * queries only; stored titles stay verbatim.
+ */
+private val versionJunk = Regex(
+    """\s*[\[(]\s*(?:\d{4}\s*)?remaster(?:ed)?(?:\s*\d{4})?\s*[)\]]""" +
+        """|\s*[-–—]\s*(?:\d{4}\s*)?(?:remaster(?:ed)?(?:\s*\d{4})?(?:\s*mix)?|quadrophonic(?:\s*version)?|album version|radio edit|mono mix|stereo mix)\s*$""" +
+        """|\s*[-–—]\s*(?:19|20)\d{2}\s*$""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** [raw] with remaster/version suffixes stripped for querying (stable loop). */
+internal fun searchTitle(raw: String): String {
+    var t = raw.trim()
+    while (true) {
+        val next = versionJunk.replace(t, "")
+            .trim().trimEnd('-', '–', '(', '[').trim()
+        if (next == t) return t.ifBlank { raw }
+        t = next
+    }
+}
+
 /** Which art provider a URL came from (host-based), or null when unknown. */
 fun artworkProviderOf(url: String?): String? {
     if (url.isNullOrBlank()) return null
@@ -76,7 +99,7 @@ class MusicMetaService(private val store: MetadataStore) {
         isrc: String = "",
     ): TrackMetadata? = try {
         val profile = engine.trackProfile(
-            title = title,
+            title = searchTitle(title),
             artist = artist,
             album = album,
             // ISRC pins MusicBrainz to the exact recording — without it the
@@ -126,6 +149,7 @@ class MusicMetaService(private val store: MetadataStore) {
         val other = artProviders[(idx + 1) % artProviders.size]
         val alternate = buildEngine(
             EnrichmentConfig(
+                minConfidence = 0.35f,
                 priorityOverrides = mapOf(
                     other to mapOf(EnrichmentType.ALBUM_ART to 0),
                     triedProvider to mapOf(EnrichmentType.ALBUM_ART to 100),
@@ -133,7 +157,7 @@ class MusicMetaService(private val store: MetadataStore) {
             ),
         )
         val profile = alternate.trackProfile(
-            title = title,
+            title = searchTitle(title),
             artist = artist,
             album = album,
             identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
@@ -162,8 +186,9 @@ class MusicMetaService(private val store: MetadataStore) {
         album: String?,
         isrc: String,
     ): ArtworkRefetch? = try {
-        val profile = engine.trackProfile(
-            title = title,
+        // Manual exhaustive pass: accept weaker matches (reject button exists).
+        val profile = buildEngine(EnrichmentConfig(minConfidence = 0.35f)).trackProfile(
+            title = searchTitle(title),
             artist = artist,
             album = album,
             identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
@@ -193,7 +218,7 @@ class MusicMetaService(private val store: MetadataStore) {
         isrc: String,
     ): String? = try {
         val profile = engine.trackProfile(
-            title = title,
+            title = searchTitle(title),
             artist = artist,
             identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
             types = setOf(EnrichmentType.TRACK_METADATA),
