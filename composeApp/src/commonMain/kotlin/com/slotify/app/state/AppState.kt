@@ -3,6 +3,13 @@ package com.slotify.app.state
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import com.slotify.app.data.AppFiles
+import com.slotify.app.data.PlaylistBackup
+import com.slotify.app.data.TrackTags
+import com.slotify.app.data.extractBackupFiles
+import com.slotify.app.data.readPlaylistBackup
+import com.slotify.app.data.sanitizeBackupName
+import com.slotify.app.data.writePlaylistBackupZip
+import com.slotify.app.data.appFingerprintsStore
 import com.slotify.app.data.AppRepository
 import com.slotify.app.data.AppSettings
 import com.slotify.app.data.ManualLinks
@@ -273,6 +280,8 @@ class AppState(
 
     /** App-private loudness analysis + playlist mean profiles. */
     val loudnessStore = appLoudnessStore()
+    /** Content identity + tags per file — rebind (rename/move) and re-source. */
+    val fingerprintsStore = appFingerprintsStore()
 
     private val _loudnessStatus = MutableStateFlow<String?>(null)
     /** Backfill progress (Playlist detail line). Terminal statuses start with “Loudness”. */
@@ -285,7 +294,10 @@ class AppState(
         if (!supportsLoudnessBalance()) return
         scope.launch(Dispatchers.Default) {
             val r = analyseFileLoudness(path) ?: return@launch
-            withContext(Dispatchers.IO) { loudnessStore.putTrack(path, r) }
+            withContext(Dispatchers.IO) {
+                loudnessStore.putTrack(path, r)
+                fingerprintsStore.ensure(path)
+            }
             // The playlist mean drives per-track boost — recompute every
             // playlist holding this path so a fresh analysis cannot leave a
             // fully-analysed list working against a stale mean.
@@ -654,6 +666,15 @@ class AppState(
             val marked = scannable.map { t -> priorMarks[t.filePath]?.let { m -> t.copy(mark = m) } ?: t }
             _library.value = marked
             repository.saveLibrary(marked)
+            // Fingerprint every file (content identity + tags) before rematch
+            // so playlist rows can embed them; existing entries are skipped.
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    marked.forEach { t ->
+                        fingerprintsStore.ensure(t.filePath, TrackTags.from(t))
+                    }
+                }
+            }
             _scanStatus.value = "Indexed ${marked.size} file(s)"
             if (_playlists.value.isNotEmpty()) {
                 _scanStatus.value = "Matching ${_playlists.value.size} playlist(s)…"
@@ -986,6 +1007,11 @@ class AppState(
             retitleDownloadedFile(path, remoteTrack, preferredBase)
         }
         val local = withContext(Dispatchers.IO) { scanner.readTrack(finalPath) }
+        if (local != null) {
+            withContext(Dispatchers.IO) {
+                fingerprintsStore.ensure(finalPath, TrackTags.from(local))
+            }
+        }
         if (local != null && _library.value.none { it.filePath == local.filePath }) {
             _library.value = _library.value + local
             withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
@@ -1420,6 +1446,59 @@ class AppState(
      * Re-read portable `playlists.json` (Music root first, then Slotify) and
      * merge into the app — used after copying files to a phone.
      */
+    /**
+     * Import a single-playlist backup zip (T18.6): parse playlist.json,
+     * copy the zip's audio entries into the music root, then rematch — rows rebind to the
+     * copied files by content fingerprint.
+     */
+    fun importPlaylistZip(path: String) {
+        scope.launch {
+            val backup = withContext(Dispatchers.IO) { readPlaylistBackup(path) }
+            if (backup == null) {
+                emit("Not a Slotify playlist zip")
+                return@launch
+            }
+            val playlist = backup.playlist
+            var copied = 0
+            val root = _settings.value.libraryRoots.firstOrNull()
+            if (root != null) {
+                val extracted = withContext(Dispatchers.IO) {
+                    runCatching { extractBackupFiles(path, java.io.File(root)) }
+                        .getOrDefault(emptyList())
+                }
+                copied = extracted.size
+                if (extracted.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        extracted.forEach { p ->
+                            val t = runCatching { scanner.readTrack(p) }.getOrNull()
+                            fingerprintsStore.ensure(p, t?.let { TrackTags.from(it) })
+                        }
+                    }
+                }
+            }
+            _playlists.value = mergePlaylists(_playlists.value, listOf(playlist))
+            withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
+            matchPlaylist(playlist.id)
+            val suffix = if (copied > 0) " · $copied file(s) copied" else ""
+            emit("Imported \"${playlist.name}\" (${playlist.resolvedTracks.size} tracks)$suffix")
+            openPlaylist(playlist.id)
+        }
+    }
+
+    /** System picker → import a playlist backup zip. */
+    fun pickAndImportPlaylistZip() {
+        scope.launch {
+            val picked = withContext(Dispatchers.IO) {
+                runCatching { com.slotify.app.platform.pickPlaylistZipFile() }.getOrNull()
+            }
+            if (picked.isNullOrBlank()) {
+                emit("No file selected")
+                return@launch
+            }
+            importPlaylistZip(picked)
+        }
+    }
+
     fun importPlaylistsFromMusicDir() {
         scope.launch {
             val incoming = withContext(Dispatchers.IO) {
@@ -1468,6 +1547,35 @@ class AppState(
                 _importStatus.value = "Exported $count playlist(s) + manual_links.json → $exportDir"
             }.onFailure { e ->
                 emit("Export failed: ${e.message}")
+            }
+        }
+    }
+
+    /** Write a single-playlist backup zip into the export folder (T18.5). */
+    fun exportPlaylistZip(playlistId: String, withFiles: Boolean) {
+        scope.launch {
+            val playlist = _playlists.value.find { it.id == playlistId }
+            if (playlist == null) {
+                emit("Playlist not found")
+                return@launch
+            }
+            val exportDir = playlistExportDir()
+            val stamp = runCatching {
+                java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                    .format(java.util.Date())
+            }.getOrDefault("backup")
+            val dest = java.io.File(
+                exportDir,
+                "Slotify-${sanitizeBackupName(playlist.name)}-$stamp.zip",
+            )
+            val written = withContext(Dispatchers.IO) {
+                runCatching { writePlaylistBackupZip(playlist, dest, withFiles, nowEpochMs()) }
+            }
+            written.onSuccess { file ->
+                val kb = file.length() / 1024
+                emit("Exported \"${playlist.name}\" → ${file.name} (${kb} KB)")
+            }.onFailure { e ->
+                emit("Zip export failed: ${e.message}")
             }
         }
     }
@@ -1643,6 +1751,50 @@ class AppState(
         return existing.filterNot { it.id in incomingIds } + incoming
     }
 
+    /**
+     * Attach the matched file's content fingerprint to each row (export
+     * rebind). [prior] carries fingerprints imported with the playlist JSON —
+     * they survive the Matcher rebuild and anchor rebind.
+     */
+    private fun withRowFingerprints(
+        rows: List<ResolvedPlaylistTrack>,
+        prior: Map<String, com.slotify.app.data.TrackFingerprint> = emptyMap(),
+    ): List<ResolvedPlaylistTrack> = rows.map { row ->
+        val key = Matcher.trackKey(row.remote)
+        val inherited = row.fingerprint ?: prior[key]
+        if (inherited != null) return@map row.copy(fingerprint = inherited)
+        val path = row.match?.local?.filePath ?: return@map row
+        val fp = runCatching { fingerprintsStore.ensure(path) }
+            .getOrNull()?.fingerprint ?: return@map row
+        row.copy(fingerprint = fp)
+    }
+
+    /**
+     * Rebind rows whose recorded content lives at a different path — renames,
+     * moves, or an import on another machine (T18.4). Exact content match wins
+     * over fuzzy metadata matching.
+     */
+    private suspend fun rebindFingerprints(
+        rows: List<ResolvedPlaylistTrack>,
+    ): List<ResolvedPlaylistTrack> = rows.map { row ->
+        val fp = row.fingerprint ?: return@map row
+        val current = row.match?.local?.filePath
+        val currentHasContent = current != null && runCatching {
+            fingerprintsStore.ensure(current)
+        }.getOrNull()?.fingerprint?.sameContent(fp) == true
+        if (currentHasContent) return@map row
+        val found = runCatching { fingerprintsStore.findByFingerprint(fp) }
+            .getOrNull() ?: return@map row
+        if (found.path == current) return@map row
+        if (!java.io.File(found.path).isFile) return@map row
+        val local = runCatching { scanner.readTrack(found.path) }.getOrNull()
+            ?: return@map row
+        row.copy(
+            match = TrackMatch(local, confidence = 1.0, isManual = false),
+            fingerprint = fp,
+        )
+    }
+
     private suspend fun matchPlaylist(id: String) {
         val playlist = _playlists.value.firstOrNull { it.id == id } ?: return
         var locals = _library.value
@@ -1705,10 +1857,28 @@ class AppState(
                 ) else it
             }
         } else {
-            val resolved = Matcher.applyHolds(
-                applyMarks(Matcher.matchPlaylist(playlist.remote, locals, threshold, links)),
-                playlist.heldTrackKeys,
+            // Imported rows carry fingerprints — keep them across the Matcher
+            // rebuild, rebind by content, then fill any remaining gaps.
+            val priorFingerprints = playlist.resolvedTracks
+                .mapNotNull { row -> row.fingerprint?.let { Matcher.trackKey(row.remote) to it } }
+                .toMap()
+            val resolved = withRowFingerprints(
+                rebindFingerprints(
+                    Matcher.applyHolds(
+                        applyMarks(Matcher.matchPlaylist(playlist.remote, locals, threshold, links)),
+                        playlist.heldTrackKeys,
+                    ),
+                ),
+                priorFingerprints,
             )
+            // Rebound files may live outside the scan roots — index them.
+            val rebound = resolved.mapNotNull { it.match?.local }
+                .filter { t -> locals.none { it.filePath == t.filePath } }
+            if (rebound.isNotEmpty()) {
+                locals = locals + rebound
+                _library.value = locals
+                withContext(Dispatchers.IO) { repository.saveLibrary(locals) }
+            }
             _playlists.value = _playlists.value.map {
                 if (it.id == id) it.copy(resolvedTracks = resolved) else it
             }
@@ -2109,10 +2279,12 @@ class AppState(
                 trackCount = 1,
                 tracks = listOf(remoteTrack),
             ),
-            resolvedTracks = listOf(
-                ResolvedPlaylistTrack(
-                    remoteTrack,
-                    TrackMatch(track, confidence = 1.0, isManual = true),
+            resolvedTracks = withRowFingerprints(
+                listOf(
+                    ResolvedPlaylistTrack(
+                        remoteTrack,
+                        TrackMatch(track, confidence = 1.0, isManual = true),
+                    ),
                 ),
             ),
             importedAtEpochMs = nowEpochMs(),
@@ -2138,10 +2310,14 @@ class AppState(
         _playlists.value = _playlists.value.map { pl ->
             if (pl.id != playlistId) pl else pl.copy(
                 remote = pl.remote.copy(tracks = newTracks, trackCount = newTracks.size),
-                resolvedTracks = pl.resolvedTracks + ResolvedPlaylistTrack(
-                    remoteTrack,
-                    TrackMatch(track, confidence = 1.0, isManual = true),
-                ),
+                resolvedTracks = pl.resolvedTracks + withRowFingerprints(
+                    listOf(
+                        ResolvedPlaylistTrack(
+                            remoteTrack,
+                            TrackMatch(track, confidence = 1.0, isManual = true),
+                        ),
+                    ),
+                ).single(),
             )
         }
         updateSettings { it.copy(lastAddedPlaylistId = playlistId) }

@@ -29,6 +29,9 @@ internal var jsonFilePicker: (() -> String?)? = null
 
 actual fun pickPlaylistJsonFile(): String? = jsonFilePicker?.invoke()
 
+/** Same SAF picker — its mime list has a wildcard so .zip is selectable. */
+actual fun pickPlaylistZipFile(): String? = jsonFilePicker?.invoke()
+
 /**
  * Set by MainActivity — SAF folder picker for Export playlists.
  * Returns a real filesystem path when resolvable, else null.

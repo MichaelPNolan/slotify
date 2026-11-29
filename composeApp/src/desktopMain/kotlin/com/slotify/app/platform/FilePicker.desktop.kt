@@ -55,6 +55,27 @@ actual fun pickPlaylistJsonFile(): String? {
     return chosen
 }
 
+actual fun pickPlaylistZipFile(): String? {
+    var chosen: String? = null
+    val runnable = Runnable {
+        val dialog = FileDialog(null as Frame?, "Import playlist backup zip", FileDialog.LOAD)
+        dialog.isMultipleMode = false
+        dialog.setFilenameFilter { _, name ->
+            name.endsWith(".zip", ignoreCase = true)
+        }
+        dialog.isVisible = true
+        val file = dialog.file ?: return@Runnable
+        val dir = dialog.directory ?: return@Runnable
+        chosen = File(dir, file).absolutePath
+    }
+    if (SwingUtilities.isEventDispatchThread()) {
+        runnable.run()
+    } else {
+        SwingUtilities.invokeAndWait(runnable)
+    }
+    return chosen
+}
+
 /** Directory-only chooser for Export playlists destination. */
 actual fun pickDirectory(initialDir: String?): String? {
     var chosen: String? = null

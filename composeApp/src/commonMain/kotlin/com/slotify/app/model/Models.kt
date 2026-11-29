@@ -1,5 +1,6 @@
 package com.slotify.app.model
 
+import com.slotify.app.data.TrackFingerprint
 import kotlinx.serialization.Serializable
 
 // ── Remote (Spotify) metadata ───────────────────────────────────────
@@ -118,6 +119,11 @@ data class ResolvedPlaylistTrack(
     val match: TrackMatch? = null,
     /** Null = unmarked. Survives rematch (AppState re-applies by track key). */
     val mark: RowMark? = null,
+    /**
+     * Content identity of the matched file — travels with playlist exports so
+     * import can rebind rows even when paths or metadata matching fail.
+     */
+    val fingerprint: TrackFingerprint? = null,
 ) {
     val isMatched: Boolean get() = match != null
 }

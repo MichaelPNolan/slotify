@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -28,6 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -37,6 +40,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -403,6 +407,74 @@ fun SettingsScreen(state: AppState) {
                     Text("Export playlists")
                 }
 
+                // Single-playlist backup zip — playlist.json (with fingerprints)
+                // and optionally the matched audio files (T18.5).
+                Text(
+                    text = "Single playlist backup (zip)",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                val zipPlaylists by state.playlists.collectAsState()
+                var zipPlaylistId by remember { mutableStateOf<String?>(null) }
+                var zipWithFiles by remember { mutableStateOf(false) }
+                var showZipMenu by remember { mutableStateOf(false) }
+                if (zipPlaylists.isNotEmpty()) {
+                    val selectedZip = zipPlaylists.find { it.id == zipPlaylistId }
+                        ?: zipPlaylists.first()
+                    Box {
+                        OutlinedButton(onClick = { showZipMenu = true }) {
+                            Text(
+                                text = selectedZip.name,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                        }
+                        DropdownMenu(
+                            expanded = showZipMenu,
+                            onDismissRequest = { showZipMenu = false },
+                        ) {
+                            zipPlaylists.forEach { pl ->
+                                DropdownMenuItem(
+                                    text = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                    onClick = {
+                                        zipPlaylistId = pl.id
+                                        showZipMenu = false
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Include audio files",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = zipWithFiles,
+                            onCheckedChange = { zipWithFiles = it },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { state.exportPlaylistZip(selectedZip.id, zipWithFiles) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Export playlist zip")
+                    }
+                    Text(
+                        text = if (zipWithFiles) {
+                            "playlist.json (with fingerprints) + matched audio files — " +
+                                "import rematches by content."
+                        } else {
+                            "playlist.json with fingerprints — small, for transferring; " +
+                                "import rematches against files already present."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 HorizontalDivider()
 
                 // ── JSON import — system file picker only ────────────────────
@@ -421,6 +493,21 @@ fun SettingsScreen(state: AppState) {
                     Spacer(Modifier.width(8.dp))
                     Text("Pick file…")
                 }
+                OutlinedButton(
+                    onClick = { state.pickAndImportPlaylistZip() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Import playlist zip…")
+                }
+                Text(
+                    text = "A backup zip holds playlist.json (with fingerprints) and, " +
+                        "optionally, the audio files — files are copied into the music " +
+                        "root and rows rebind by content.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
                 HorizontalDivider()
                 SectionTitle("About")
