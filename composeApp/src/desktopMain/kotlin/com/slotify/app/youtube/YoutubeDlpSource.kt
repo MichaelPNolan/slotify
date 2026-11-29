@@ -66,6 +66,30 @@ class YoutubeDlpSource(
             lines.mapNotNull { YoutubeRanking.parseSearchLine(it) }
         }
 
+    override suspend fun fetchPlaylist(url: String, max: Int): List<YoutubeSearchResult> =
+        withContext(Dispatchers.IO) {
+            require(isSupported) { "yt-dlp not found on this machine" }
+            val process = ProcessBuilder(
+                binary,
+                "--skip-download",
+                "--dump-json",
+                "--flat-playlist",
+                "--playlist-end", max.toString(),
+                "--no-warnings",
+                *com.slotify.app.platform.youtubeCookiesPathOrNull()
+                    ?.let { arrayOf("--cookies", it) }.orEmpty(),
+                url,
+            ).redirectErrorStream(false).start()
+
+            val lines = process.inputStream.bufferedReader().readLines()
+            val err = process.errorStream.bufferedReader().readText()
+            val exit = waitOrKill(process, 120_000)
+            if (exit != 0 && lines.isEmpty()) {
+                throw IllegalStateException("yt-dlp playlist failed (exit $exit): ${err.take(300)}")
+            }
+            lines.mapNotNull { YoutubeRanking.parseSearchLine(it) }
+        }
+
     override suspend fun download(
         result: YoutubeSearchResult,
         targetDir: String,

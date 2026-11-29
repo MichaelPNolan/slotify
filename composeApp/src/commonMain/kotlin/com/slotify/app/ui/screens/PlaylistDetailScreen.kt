@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
@@ -96,6 +98,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
     var filter by remember(playlistId) { mutableStateOf("") }
     var searchOpen by remember(playlistId) { mutableStateOf(false) }
     var infoRow by remember(playlistId) { mutableStateOf<ResolvedPlaylistTrack?>(null) }
+    var ytAddOpen by remember(playlistId) { mutableStateOf(false) }
     val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
     // Bumped by any field interaction (focus/typing) to reset the idle timer.
     var searchTouch by remember(playlistId) { mutableStateOf(0) }
@@ -174,6 +177,12 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             // not as a one-click trash icon here. Play/rematch live in the
             // bottom bar + per-row controls — no header duplicates.
             IconButton(onClick = {
+                ytAddOpen = !ytAddOpen
+                if (!ytAddOpen) state.clearYoutubeAddResults()
+            }) {
+                Icon(Icons.Default.Add, contentDescription = "Add tracks from YouTube")
+            }
+            IconButton(onClick = {
                 if (searchOpen) {
                     searchOpen = false
                     filter = ""
@@ -183,6 +192,74 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                 }
             }) {
                 Icon(Icons.Default.Search, contentDescription = "Search in playlist")
+            }
+        }
+
+        // + field: YouTube search (tap a hit to add+download) or a playlist
+        // URL (pulls every track in).
+        AnimatedVisibility(
+            visible = ytAddOpen,
+            enter = expandVertically(),
+            exit = shrinkVertically(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                var ytQuery by remember(playlistId) { mutableStateOf("") }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = ytQuery,
+                        onValueChange = { ytQuery = it },
+                        label = { Text("YouTube search or playlist URL") },
+                        placeholder = { Text("Song name, or a youtube.com/playlist link") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = {
+                        val q = ytQuery.trim()
+                        if (q.isEmpty()) return@IconButton
+                        if (q.contains("list=") || q.contains("/playlist")) {
+                            state.importYoutubePlaylistInto(playlist.id, q)
+                        } else {
+                            state.searchYoutubeForPlaylistAdd(q)
+                        }
+                    }) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowForward,
+                            contentDescription = "Run YouTube search or import",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+                val addResults by state.youtubeAddResults.collectAsState()
+                addResults.forEach { r ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { state.addYoutubeResultToPlaylist(playlist.id, r) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = r.title,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = r.durationMs?.let { formatMs(it) } ?: "—",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = "Add to playlist",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
         }
 
@@ -354,7 +431,8 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             }
             youtubeStatus?.let { s ->
                 if (s.startsWith("Batch") || s.startsWith("Search") ||
-                    s.startsWith("Stopping") || s.contains("download")
+                    s.startsWith("Stopping") || s.startsWith("Import") ||
+                    s.contains("download")
                 ) {
                     Text(
                         text = s,

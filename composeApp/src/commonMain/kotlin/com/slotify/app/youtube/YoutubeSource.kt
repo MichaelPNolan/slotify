@@ -48,6 +48,12 @@ interface YoutubeSource {
     ): String
 
     /**
+     * Fetch every entry of a YouTube **playlist URL** (flat, metadata only —
+     * nothing downloaded). Returns at most [max] results.
+     */
+    suspend fun fetchPlaylist(url: String, max: Int = 100): List<YoutubeSearchResult>
+
+    /**
      * Embed [imageBytes] as cover art into [path] — only when the file has no
      * image already (never overwrites existing art, per metadata policy).
      * Returns true when art was embedded.

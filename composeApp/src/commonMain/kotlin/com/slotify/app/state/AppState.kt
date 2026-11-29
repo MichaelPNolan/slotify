@@ -1288,6 +1288,140 @@ class AppState(
         job.cancel()
     }
 
+    // ── Add tracks from YouTube (+ in the playlist header) ────────────
+
+    private val _youtubeAddResults = MutableStateFlow<List<YoutubeSearchResult>>(emptyList())
+    /** Search hits waiting to be added to the open playlist. */
+    val youtubeAddResults: StateFlow<List<YoutubeSearchResult>> =
+        _youtubeAddResults.asStateFlow()
+
+    private fun remoteTrackFromYoutube(r: YoutubeSearchResult) = RemoteTrack(
+        id = r.videoId,
+        name = r.title,
+        artists = r.channel?.let { listOf(RemoteArtist(name = it)) } ?: emptyList(),
+        durationMs = r.durationMs,
+    )
+
+    /** YouTube search for the + field; results wait in [youtubeAddResults]. */
+    fun searchYoutubeForPlaylistAdd(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        scope.launch {
+            _youtubeStatus.value = "Search: $q"
+            runCatching { youtube.search(q, 8) }.fold(
+                onSuccess = { results ->
+                    _youtubeAddResults.value = results
+                    _youtubeStatus.value = if (results.isEmpty()) {
+                        "Search: no results for “$q”"
+                    } else {
+                        null
+                    }
+                },
+                onFailure = { e ->
+                    _youtubeStatus.value =
+                        "Search failed: ${e.message?.take(140) ?: "unknown"}"
+                },
+            )
+        }
+    }
+
+    fun clearYoutubeAddResults() {
+        _youtubeAddResults.value = emptyList()
+    }
+
+    /**
+     * Add one YouTube hit as a new playlist row, then download + pin it to
+     * that row (same pipeline as Find-on-YouTube, inverted source).
+     */
+    fun addYoutubeResultToPlaylist(playlistId: String, result: YoutubeSearchResult) {
+        scope.launch {
+            val rt = remoteTrackFromYoutube(result)
+            val key = Matcher.trackKey(rt)
+            val playlist = _playlists.value.find { it.id == playlistId } ?: return@launch
+            if (playlist.resolvedTracks.any { Matcher.trackKey(it.remote) == key }) {
+                emit("“${result.title.take(40)}” is already in this playlist")
+                _youtubeAddResults.value =
+                    _youtubeAddResults.value.filterNot { it.videoId == result.videoId }
+                return@launch
+            }
+            appendPlaylistRow(playlistId, rt)
+            _youtubeAddResults.value =
+                _youtubeAddResults.value.filterNot { it.videoId == result.videoId }
+            val ok = downloadIndexAndPin(result, playlistId, rt)
+            if (!ok) {
+                emit("Added row — download failed, use Find to retry")
+            }
+        }
+    }
+
+    /** Append an unmatched row built from a YouTube result (no file yet). */
+    private fun appendPlaylistRow(playlistId: String, rt: RemoteTrack) {
+        _playlists.value = _playlists.value.map { p ->
+            if (p.id != playlistId) p else p.copy(
+                remote = p.remote.copy(
+                    tracks = p.remote.tracks + rt,
+                    trackCount = p.remote.tracks.size + 1,
+                ),
+                resolvedTracks = p.resolvedTracks + ResolvedPlaylistTrack(rt, null),
+            )
+        }
+        scope.launch {
+            withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
+        }
+    }
+
+    /**
+     * Pull every track of a YouTube playlist URL into this playlist: rows
+     * first (visible as To be sourced), then sequential download + pin.
+     * Shares the batch job slot so the existing Stop button cancels it.
+     */
+    fun importYoutubePlaylistInto(playlistId: String, url: String) {
+        if (youtubeBatchJob?.isActive == true) {
+            emit("A YouTube batch is already running — stop it first")
+            return
+        }
+        val job = scope.launch {
+            _youtubeStatus.value = "Import: reading playlist…"
+            val entries = runCatching { youtube.fetchPlaylist(url, 100) }
+                .getOrElse { e ->
+                    _youtubeStatus.value =
+                        "Import failed: ${e.message?.take(160) ?: "unknown"}"
+                    return@launch
+                }
+            if (entries.isEmpty()) {
+                _youtubeStatus.value = "Import failed: no tracks found"
+                return@launch
+            }
+            _youtubeBatchRunning.value = true
+            var added = 0
+            try {
+                entries.forEachIndexed { i, r ->
+                    ensureActive()
+                    val rt = remoteTrackFromYoutube(r)
+                    val key = Matcher.trackKey(rt)
+                    val pl = _playlists.value.find { it.id == playlistId }
+                        ?: return@forEachIndexed
+                    if (pl.resolvedTracks.none { Matcher.trackKey(it.remote) == key }) {
+                        appendPlaylistRow(playlistId, rt)
+                        added++
+                    }
+                    _youtubeStatus.value =
+                        "Import ${i + 1}/${entries.size}: ${r.title.take(36)}…"
+                    downloadIndexAndPin(r, playlistId, rt)
+                }
+                _youtubeStatus.value = null
+                emit("Imported $added track(s) from playlist (${entries.size} entries)")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _youtubeStatus.value = "Import stopped"
+                throw e
+            } finally {
+                _youtubeBatchRunning.value = false
+                youtubeBatchJob = null
+            }
+        }
+        youtubeBatchJob = job
+    }
+
     /**
      * Stream-copy download → promote out of staging → index **one** file →
      * optional manual pin → rematch that playlist only.

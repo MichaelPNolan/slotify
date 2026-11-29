@@ -87,6 +87,25 @@ object ChaquopyYoutubeSource : YoutubeSource {
         return "YouTube search failed for “$query”: $cause"
     }
 
+    override suspend fun fetchPlaylist(url: String, max: Int): List<YoutubeSearchResult> =
+        withContext(Dispatchers.IO) {
+            require(isSupported) { "yt-dlp runtime not available" }
+            val mod = loadHelper()
+            val cookiePath = com.slotify.app.platform.youtubeCookiesPathOrNull()
+            val raw = runCatching { mod.callAttr("playlist", url, max, cookiePath) }
+                .getOrElse { e ->
+                    throw IllegalStateException("YouTube playlist failed: ${e.message}", e)
+                }
+            val json = raw.toString()
+            if (json.isBlank()) return@withContext emptyList()
+            if (json.trimStart().startsWith("{") && "\"error\"" in json) {
+                throw IllegalStateException(
+                    json.substringAfter("\"error\":\"").substringBefore("\"").take(200),
+                )
+            }
+            parseSearchResults(json)
+        }
+
     override suspend fun download(
         result: YoutubeSearchResult,
         targetDir: String,
@@ -525,6 +544,40 @@ def search(query, max_n=8, cookiefile=None):
         if not e:
             continue
         # flat entries may nest under 'url'/'id' only — keep defensive gets.
+        vid = e.get("id") or e.get("url") or ""
+        if isinstance(vid, str) and "watch?v=" in vid:
+            vid = vid.split("watch?v=")[-1].split("&")[0]
+        out.append({
+            "id": str(vid or ""),
+            "title": e.get("title") or "",
+            "duration": e.get("duration"),
+            "channel": e.get("channel") or e.get("uploader"),
+        })
+    return json.dumps(out)
+
+
+def playlist(url, max_n=100, cookiefile=None):
+    # Flat entries of a playlist URL — JSON string for Chaquopy callAttr.
+    import yt_dlp
+    n = max(1, min(int(max_n), 500))
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": "in_playlist",
+        "skip_download": True,
+        "playlistend": n,
+    }
+    _apply_cookie(opts, cookiefile)
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(str(url), download=False)
+    except Exception as e:
+        return json.dumps({"error": "%s: %s" % (type(e).__name__, e)})
+    entries = (info or {}).get("entries") or []
+    out = []
+    for e in entries:
+        if not e:
+            continue
         vid = e.get("id") or e.get("url") or ""
         if isinstance(vid, str) and "watch?v=" in vid:
             vid = vid.split("watch?v=")[-1].split("&")[0]
