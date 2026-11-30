@@ -4,9 +4,13 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import com.slotify.app.data.AppFiles
 import com.slotify.app.data.PlaylistBackup
+import com.slotify.app.data.PlaylistTrackExtra
 import com.slotify.app.data.TrackTags
 import com.slotify.app.data.TrackMetadata
+import com.slotify.app.data.applyPlaylistTrackExtraArtwork
+import com.slotify.app.data.applyPlaylistTrackExtraIdentity
 import com.slotify.app.data.extractBackupFiles
+import com.slotify.app.data.openExternalInputStream
 import com.slotify.app.data.readPlaylistBackup
 import com.slotify.app.data.sanitizeBackupName
 import com.slotify.app.data.writePlaylistBackupZip
@@ -341,14 +345,16 @@ class AppState(
 
     /**
      * Artist for provider queries: stored/edited [TrackMetadata.artist] wins,
-     * then file tags, then Spotify/import. Same idea as [albumContextFor] —
-     * a manual Edit artist must steer every later art/metadata search.
+     * then the **playlist row** (almost always known before any fetch), then
+     * file tags. `"Unknown artist"` is never used as a query — it would send
+     * providers a useless hint and store a dead placeholder.
      */
-    private fun artistContextFor(row: ResolvedPlaylistTrack, meta: TrackMetadata?): String {
-        meta?.artist?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        row.match?.local?.displayArtist?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
-        return row.remote.artistNames
-    }
+    private fun artistContextFor(row: ResolvedPlaylistTrack, meta: TrackMetadata?): String =
+        com.slotify.app.metadata.resolveArtistContext(
+            storedArtist = meta?.artist,
+            remoteArtistNames = row.remote.artistNames,
+            fileArtist = row.match?.local?.artist,
+        )
 
     /**
      * Query album for provider lookups (artwork, alternate art, backfill).
@@ -949,6 +955,22 @@ class AppState(
 
     private val _importStatus = MutableStateFlow<String?>(null)
     val importStatus: StateFlow<String?> = _importStatus.asStateFlow()
+
+    private val _zipExportStatus = MutableStateFlow<String?>(null)
+    /**
+     * In-place line under the Settings “Export playlist zip” button:
+     * “Compiling…” while writing, then the confirmation or failure.
+     * Starts with `Compiling` while the export is running.
+     */
+    val zipExportStatus: StateFlow<String?> = _zipExportStatus.asStateFlow()
+
+    private val _zipImportStatus = MutableStateFlow<String?>(null)
+    /**
+     * In-place line under Settings “Import playlist zip…”:
+     * “Reading…” → “Accepted…” → stage progress → “Imported…” / error.
+     * Progress bar shows while the status is an in-flight stage.
+     */
+    val zipImportStatus: StateFlow<String?> = _zipImportStatus.asStateFlow()
 
     private val _playlistSearchResults = MutableStateFlow<List<PublicPlaylistHit>>(emptyList())
     /** Public Spotify playlist hits for the current search query. */
@@ -2229,26 +2251,73 @@ class AppState(
      */
     /**
      * Import a single-playlist backup zip (T18.6): parse playlist.json,
-     * copy the zip's audio entries into the music root, then rematch — rows rebind to the
-     * copied files by content fingerprint.
+     * restore track extras (metadata / fingerprints / loudness / sidecar art),
+     * copy the zip's audio entries into the music root, then rematch — rows
+     * rebind to the copied files by content fingerprint and extras re-apply
+     * to the rebound paths.
      */
     fun importPlaylistZip(path: String) {
         scope.launch {
+            _zipImportStatus.value = "Reading playlist zip…"
             val backup = withContext(Dispatchers.IO) { readPlaylistBackup(path) }
             if (backup == null) {
-                emit("Not a Slotify playlist zip")
+                // Android SAF returns content:// — ZipFile used to reject it.
+                val kind = if (path.startsWith("content://")) "SAF document" else "file"
+                val fail = "Not a Slotify playlist zip ($kind; could not read playlist.json)"
+                _zipImportStatus.value = fail
+                emit(fail)
                 return@launch
             }
             val playlist = backup.playlist
+            val trackCount = playlist.resolvedTracks.size
+            // Confirmation as soon as playlist.json parses — then stage lines.
+            _zipImportStatus.value =
+                "Accepted Slotify playlist zip — “${playlist.name}” ($trackCount tracks) · restoring metadata…"
+            withContext(Dispatchers.IO) {
+                backup.trackExtras.values.forEach { extra ->
+                    extra.metadata?.let { metadataStore.put(it) }
+                }
+                // Seed fingerprint identity for files still at their export path.
+                backup.trackExtras.values.forEach { extra ->
+                    val fp = extra.fingerprint ?: return@forEach
+                    if (extra.sourcePath.isEmpty()) return@forEach
+                    if (!java.io.File(extra.sourcePath).isFile) return@forEach
+                    runCatching {
+                        fingerprintsStore.put(extra.sourcePath, fp, extra.tags ?: TrackTags())
+                    }
+                }
+            }
+            backup.playlistLoudness?.let { profile ->
+                loudnessStore.putPlaylist(
+                    playlist.id,
+                    profile.meanLufs,
+                    profile.analysedCount,
+                    profile.totalMembers,
+                )
+            }
             var copied = 0
             val root = _settings.value.libraryRoots.firstOrNull()
-            if (root != null) {
+            val hasAudioEntries = runCatching {
+                java.util.zip.ZipInputStream(
+                    openExternalInputStream(path) ?: return@runCatching false,
+                ).use { zip ->
+                    var e = zip.nextEntry
+                    while (e != null) {
+                        if (!e.isDirectory && e.name.startsWith("files/")) return@use true
+                        e = zip.nextEntry
+                    }
+                    false
+                }
+            }.getOrDefault(false)
+            if (root != null && hasAudioEntries) {
+                _zipImportStatus.value = "Copying audio files…"
                 val extracted = withContext(Dispatchers.IO) {
                     runCatching { extractBackupFiles(path, java.io.File(root)) }
                         .getOrDefault(emptyList())
                 }
                 copied = extracted.size
                 if (extracted.isNotEmpty()) {
+                    _zipImportStatus.value = "Indexing $copied file(s)…"
                     withContext(Dispatchers.IO) {
                         extracted.forEach { p ->
                             val t = runCatching { scanner.readTrack(p) }.getOrNull()
@@ -2257,11 +2326,32 @@ class AppState(
                     }
                 }
             }
+            _zipImportStatus.value = "Matching tracks…"
             _playlists.value = mergePlaylists(_playlists.value, listOf(playlist))
             withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
             matchPlaylist(playlist.id)
+            _zipImportStatus.value = "Applying art and loudness…"
+            // Rebind may have moved rows to new paths — re-apply identity + art.
+            withContext(Dispatchers.IO) {
+                val matched = _playlists.value.find { it.id == playlist.id } ?: return@withContext
+                matched.resolvedTracks.forEach { row ->
+                    val key = Matcher.trackKey(row.remote)
+                    val extra = backup.trackExtras[key] ?: return@forEach
+                    val audioPath = row.match?.local?.filePath ?: return@forEach
+                    if (!java.io.File(audioPath).isFile) return@forEach
+                    applyPlaylistTrackExtraIdentity(
+                        audioPath,
+                        extra,
+                        fingerprintsStore,
+                        loudnessStore,
+                    )
+                    applyPlaylistTrackExtraArtwork(audioPath, extra)
+                }
+            }
             val suffix = if (copied > 0) " · $copied file(s) copied" else ""
-            emit("Imported \"${playlist.name}\" (${playlist.resolvedTracks.size} tracks)$suffix")
+            val done = "Imported “${playlist.name}” ($trackCount tracks)$suffix"
+            _zipImportStatus.value = done
+            emit(done)
             openPlaylist(playlist.id)
         }
     }
@@ -2337,6 +2427,7 @@ class AppState(
         scope.launch {
             val playlist = _playlists.value.find { it.id == playlistId }
             if (playlist == null) {
+                _zipExportStatus.value = "Playlist not found"
                 emit("Playlist not found")
                 return@launch
             }
@@ -2349,16 +2440,76 @@ class AppState(
                 exportDir,
                 "Slotify-${sanitizeBackupName(playlist.name)}-$stamp.zip",
             )
+            _zipExportStatus.value = "Compiling “${playlist.name}”…"
             val written = withContext(Dispatchers.IO) {
-                runCatching { writePlaylistBackupZip(playlist, dest, withFiles, nowEpochMs()) }
+                runCatching {
+                    writePlaylistBackupZip(
+                        buildPlaylistBackup(playlist),
+                        dest,
+                        withFiles,
+                    )
+                }
             }
             written.onSuccess { file ->
                 val kb = file.length() / 1024
-                emit("Exported \"${playlist.name}\" → ${file.name} (${kb} KB)")
+                val done = "Exported “${playlist.name}” → ${file.name} (${kb} KB)"
+                _zipExportStatus.value = done
+                emit(done)
             }.onFailure { e ->
-                emit("Zip export failed: ${e.message}")
+                val fail = "Zip export failed: ${e.message}"
+                _zipExportStatus.value = fail
+                emit(fail)
             }
         }
+    }
+
+    /**
+     * Snapshot a playlist for zip export: row fingerprints attached for rebind,
+     * plus per-track metadata, sidecar/cover art, fingerprint entries, and
+     * loudness (dynamic) analysis under [PlaylistBackup.trackExtras].
+     */
+    private fun buildPlaylistBackup(playlist: AppPlaylist): PlaylistBackup {
+        val rows = withRowFingerprints(playlist.resolvedTracks)
+        val extras = LinkedHashMap<String, PlaylistTrackExtra>()
+        rows.forEach { row ->
+            val key = Matcher.trackKey(row.remote)
+            val path = row.match?.local?.filePath
+            val meta = metadataStore.get(key)
+            val fpEntry = path?.let { runCatching { fingerprintsStore.entry(it) }.getOrNull() }
+            val fingerprint = row.fingerprint ?: fpEntry?.fingerprint
+            val loudness = path?.let { runCatching { loudnessStore.track(it) }.getOrNull() }
+            val sidecarSong = path?.let { p ->
+                val file = java.io.File(p)
+                file.parentFile?.let { dir ->
+                    runCatching { readDirectorySidecar(dir)?.songs?.get(file.name) }.getOrNull()
+                }
+            }
+            val coverB64 = path?.let { p ->
+                runCatching { readArtworkCache(p) }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    ?.let { bytes -> java.util.Base64.getEncoder().encodeToString(bytes) }
+            }
+            if (meta == null && fingerprint == null && loudness == null &&
+                sidecarSong == null && coverB64 == null
+            ) {
+                return@forEach
+            }
+            extras[key] = PlaylistTrackExtra(
+                trackKey = key,
+                sourcePath = path ?: "",
+                metadata = meta,
+                fingerprint = fingerprint,
+                tags = fpEntry?.tags,
+                loudness = loudness,
+                sidecarSong = sidecarSong,
+                coverJpegBase64 = coverB64,
+            )
+        }
+        return PlaylistBackup(
+            exportedAtEpochMs = nowEpochMs(),
+            playlist = playlist.copy(resolvedTracks = rows),
+            trackExtras = extras,
+            playlistLoudness = runCatching { loudnessStore.playlist(playlist.id) }.getOrNull(),
+        )
     }
 
     /** Effective Export-playlists folder (settings override or portable default). */
@@ -4274,8 +4425,10 @@ class AppState(
         publishQueue()
         markPlayed(entry)
         _nowPlaying.value = NowPlaying(entry.title, entry.artist, entry.path)
-        player.load(entry.path, startPaused = seekToMs > 0)
+        // Correction before load so VLC can attach media filters on start;
+        // Android stores pending* and applies on prepare (unchanged).
         applyLoudnessToPlayer(entry.path)
+        player.load(entry.path, startPaused = seekToMs > 0)
         if (seekToMs > 0) {
             scope.launch {
                 repeat(40) {
@@ -4299,7 +4452,7 @@ class AppState(
     /**
      * S6: balance toward playlist mean when enabled.
      * Recommended → boost-only clamp; Bypass → no correction; Custom → user dB.
-     * Limiter only when the track sits above the playlist mean (loud side).
+     * Limiter when loud vs mean **or** when boosting (makeup needs a ceiling).
      * Updates [loudnessBar] for the volume-row status.
      */
     private fun applyLoudnessToPlayer(path: String) {
@@ -4339,15 +4492,22 @@ class AppState(
         }
         // Loud side: integrated above the playlist mean → arm the limiter (no cut).
         // Custom always arms it so the user’s threshold (below full scale) applies.
+        // Boost also arms it (user, 2026-11-30): quiet-track makeup toward 0 dBFS
+        // needs a ceiling so single peaks do not clip after gain.
         val loud = mean != null && track.integratedLufs > mean
         val limiting = when (track.correction) {
             CorrectionMode.CUSTOM -> true
             CorrectionMode.BYPASS -> false
-            CorrectionMode.RECOMMENDED -> loud
+            CorrectionMode.RECOMMENDED -> loud || boost > 0.01f
         }
+        // Boost path defaults to −1 dBFS ceiling when the Settings default is
+        // still full-scale (0): one dB of peak headroom under makeup gain.
         val threshold = when (track.correction) {
             CorrectionMode.CUSTOM -> track.customLimitThresholdDb.toFloat()
-            else -> s.loudnessDefaultThresholdDb.coerceIn(-24f, 0f)
+            else -> {
+                val configured = s.loudnessDefaultThresholdDb.coerceIn(-24f, 0f)
+                if (boost > 0.01f && configured >= -0.01f) -1f else configured
+            }
         }
         player.setLoudnessCorrection(
             boost,
@@ -4365,6 +4525,7 @@ class AppState(
     fun refreshLoudnessForCurrentTrack() {
         val path = _nowPlaying.value?.path ?: return
         applyLoudnessToPlayer(path)
+        player.reapplyPendingCorrection()
     }
 
     /**

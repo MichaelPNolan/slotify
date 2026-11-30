@@ -625,10 +625,12 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                                     pendingPlayMark = null
                                     state.requestPlaylistPick(playlist.id, index)
                                 }
-                                // Another track playing → select only (no info panel,
-                                // no play); arm double-tap so a second tap can play.
+                                // Another track playing → select only (no play);
+                                // if the info panel is already open, switch it to
+                                // this row. Arm double-tap so a second tap can play.
                                 np != null -> {
                                     selectedIndex = index
+                                    if (infoRow != null) infoRow = row
                                     pendingPlayIndex = index
                                     pendingPlayMark = mark
                                 }

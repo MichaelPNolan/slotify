@@ -250,13 +250,21 @@ object Matcher {
     }
 
     /**
-     * Stable key for manual file links across rematches / re-imports.
-     * Prefers Spotify id, then URI, then title|artists.
+     * Stable identity for a remote row across rematches / re-imports.
+     * **Never** keys by Spotify URI/id — Slotify does not source from Spotify
+     * (legacy JSON may still carry `spotify:track:…`; those fields are ignored).
+     * Non-Spotify URIs (e.g. YouTube) still win when present; otherwise a bare
+     * `id` (YouTube video id — `uri` left null) is kept. File identity is
+     * content [com.slotify.app.data.TrackFingerprint], not this key.
      */
-    fun trackKey(track: RemoteTrack): String =
-        track.id?.takeIf { it.isNotBlank() }
-            ?: track.uri?.takeIf { it.isNotBlank() }
-            ?: "${track.name}|${track.artistNames}"
+    fun trackKey(track: RemoteTrack): String {
+        val uri = track.uri?.trim().orEmpty()
+        if (uri.startsWith("spotify:")) return "${track.name}|${track.artistNames}"
+        if (uri.isNotEmpty()) return uri
+        val id = track.id?.trim().orEmpty()
+        if (id.isNotEmpty()) return id
+        return "${track.name}|${track.artistNames}"
+    }
 
     /**
      * Match every track of a playlist. Each row is scored independently

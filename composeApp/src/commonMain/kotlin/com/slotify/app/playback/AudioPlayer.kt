@@ -46,9 +46,11 @@ interface AudioPlayer {
 
     /**
      * Per-track loudness correction (Android DynamicsProcessing: makeup boost +
-     * limiter). Desktop default: no-op. Applied on prepare when possible.
-     * [boostDb] ≥ 0 for Recommended; may be negative only for Custom mode.
-     * [enableLimiter] true when balance is on (control loud tracks).
+     * limiter; desktop VLC: `gain` + `compressor` media filters with the same
+     * constants — see [com.slotify.app.state.vlcDynamicsMediaOptions]).
+     * Applied before/with load when possible. [boostDb] ≥ 0 for Recommended;
+     * may be negative only for Custom mode.
+     * [enableLimiter] true when balance is on or makeup boost would clip.
      * [limiterThresholdDb] — dBFS where the limiter starts cutting (0 = full scale;
      * negative = earlier). Custom mode sets this below max volume.
      */
@@ -59,6 +61,13 @@ interface AudioPlayer {
     ) {}
 
     /**
+     * Re-attach the last [setLoudnessCorrection] values to the already-loaded
+     * media (desktop VLC reloads filters in place). Android DynamicsProcessing
+     * already applies live in [setLoudnessCorrection] — default no-op.
+     */
+    fun reapplyPendingCorrection() {}
+
+    /**
      * Last dynamics attach/update line for Settings (non-silent diagnostics).
      * Never contains file paths or secrets.
      */
@@ -67,7 +76,8 @@ interface AudioPlayer {
     /**
      * Live gain reduction 0f..1f for the volume-row bar — how far the monitored
      * peak sits past the limiter threshold, converted to attenuation at the
-     * limiter ratio (REDUCTION_METER_FULL_DB = full bar). Desktop stays 0f.
+     * limiter ratio (REDUCTION_METER_FULL_DB = full bar). Desktop: 0f (no peak
+     * meter on VLC compressor).
      */
     val reductionMeter: StateFlow<Float>
 

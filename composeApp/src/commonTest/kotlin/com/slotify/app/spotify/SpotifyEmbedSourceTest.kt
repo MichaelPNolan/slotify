@@ -85,10 +85,12 @@ class SpotifyEmbedSourceTest {
 
         val first = playlist.remote.tracks[0]
         assertEquals("Peace Somehow", first.name)
-        assertEquals("2SLJSg5MvfoHdHPPoHQDTx", first.id)
+        // Spotify track identity is discarded at import — never stored.
+        assertNull(first.id)
+        assertNull(first.uri)
         assertEquals(211800L, first.durationMs)
         assertEquals(listOf("Avi Kaplan"), first.artists.map { it.name })
-        assertTrue(first.uri!!.startsWith("spotify:track:"))
+        assertTrue(first.artists.all { it.id == null })
 
         val second = playlist.remote.tracks[1]
         assertEquals(listOf("Foo Bar", "Baz Qux"), second.artists.map { it.name })

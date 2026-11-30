@@ -97,6 +97,14 @@ class LoudnessStore(
         bumpRevision()
     }
 
+    /** Import path: restore a stored entry (correction mode + chip included). */
+    fun putStored(path: String, entry: TrackLoudness) {
+        val d = load()
+        doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
+        persist()
+        bumpRevision()
+    }
+
     fun setCorrection(
         path: String,
         mode: CorrectionMode,

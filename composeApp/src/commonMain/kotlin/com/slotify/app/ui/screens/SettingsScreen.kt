@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,6 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.slotify.app.loudness.supportsLoudnessBalance
+import com.slotify.app.loudness.usesAndroidDynamicsEngine
 import com.slotify.app.model.RowMark
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
@@ -291,19 +294,22 @@ fun SettingsScreen(state: AppState) {
                         )
                     }
 
-                    HorizontalDivider()
-                    SectionTitle("Dynamics engine (Android)")
-                    Text(
-                        text = "Built-in Android DynamicsProcessing (boost + limiter).",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    val dynStatus by state.dynamicsStatus.collectAsState()
-                    Text(
-                        text = dynStatus,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    // Android DynamicsProcessing diagnostics — not on desktop VLC.
+                    if (usesAndroidDynamicsEngine()) {
+                        HorizontalDivider()
+                        SectionTitle("Dynamics engine (Android)")
+                        Text(
+                            text = "Built-in Android DynamicsProcessing (boost + limiter).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        val dynStatus by state.dynamicsStatus.collectAsState()
+                        Text(
+                            text = dynStatus,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
 
                 HorizontalDivider()
@@ -431,21 +437,29 @@ fun SettingsScreen(state: AppState) {
                     Text("Export playlists")
                 }
 
-                // Single-playlist backup zip — playlist.json (with fingerprints)
-                // and optionally the matched audio files (T18.5).
+                // Single-playlist backup zip — playlist.json (metadata, art,
+                // fingerprints, loudness) + optional audio (T18.5).
                 Text(
                     text = "Single playlist backup (zip)",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 val zipPlaylists by state.playlists.collectAsState()
+                val zipExportStatus by state.zipExportStatus.collectAsState()
+                val zipImportStatusRaw by state.zipImportStatus.collectAsState()
+                val zipImportStatus = zipImportStatusRaw
                 var zipPlaylistId by remember { mutableStateOf<String?>(null) }
                 var zipWithFiles by remember { mutableStateOf(false) }
                 var showZipMenu by remember { mutableStateOf(false) }
+                val zipExporting = zipExportStatus?.startsWith("Compiling") == true
+                val zipImporting = zipImportStatus != null &&
+                    !zipImportStatus.startsWith("Imported") &&
+                    !zipImportStatus.startsWith("Not a") &&
+                    !zipImportStatus.startsWith("No file")
                 if (zipPlaylists.isNotEmpty()) {
                     val selectedZip = zipPlaylists.find { it.id == zipPlaylistId }
                         ?: zipPlaylists.first()
                     Box {
-                        OutlinedButton(onClick = { showZipMenu = true }) {
+                        OutlinedButton(onClick = { showZipMenu = true }, enabled = !zipExporting) {
                             Text(
                                 text = selectedZip.name,
                                 maxLines = 1,
@@ -477,22 +491,46 @@ fun SettingsScreen(state: AppState) {
                         )
                         Switch(
                             checked = zipWithFiles,
+                            enabled = !zipExporting,
                             onCheckedChange = { zipWithFiles = it },
                         )
                     }
                     OutlinedButton(
                         onClick = { state.exportPlaylistZip(selectedZip.id, zipWithFiles) },
+                        enabled = !zipExporting,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Export playlist zip")
+                        Text(if (zipExporting) "Exporting…" else "Export playlist zip")
+                    }
+                    // In-place compiling line → confirmation (same export block).
+                    zipExportStatus?.let { status ->
+                        val compiling = status.startsWith("Compiling")
+                        val failed = status.startsWith("Zip export failed") ||
+                            status == "Playlist not found"
+                        Text(
+                            text = status,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                compiling -> MaterialTheme.colorScheme.primary
+                                failed -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.padding(top = 6.dp),
+                        )
+                        if (compiling) {
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
                     }
                     Text(
                         text = if (zipWithFiles) {
-                            "playlist.json (with fingerprints) + matched audio files — " +
-                                "import rematches by content."
+                            "playlist.json (metadata, sidecar art, fingerprints, " +
+                                "loudness) + matched audio files — import rematches by " +
+                                "content and restores enrichment."
                         } else {
-                            "playlist.json with fingerprints — small, for transferring; " +
-                                "import rematches against files already present."
+                            "playlist.json with metadata, sidecar art, fingerprints, " +
+                                "and loudness — small transfer; import rematches " +
+                                "against files already present."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -519,16 +557,40 @@ fun SettingsScreen(state: AppState) {
                 }
                 OutlinedButton(
                     onClick = { state.pickAndImportPlaylistZip() },
+                    enabled = !zipImporting,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("Import playlist zip…")
+                    Text(if (zipImporting) "Importing…" else "Import playlist zip…")
+                }
+                // In-place accepted / stage progress / confirmation (same block).
+                zipImportStatus?.let { status ->
+                    val failed = status.startsWith("Not a") || status.startsWith("No file")
+                    val doneOk = status.startsWith("Imported")
+                    val running = !failed && !doneOk
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = when {
+                            failed -> MaterialTheme.colorScheme.error
+                            doneOk || status.startsWith("Accepted") ->
+                                MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                    if (running) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
                 Text(
-                    text = "A backup zip holds playlist.json (with fingerprints) and, " +
+                    text = "A backup zip holds playlist.json (fingerprint rebind + " +
+                        "metadata + sidecar/cover art + loudness analysis) and, " +
                         "optionally, the audio files — files are copied into the music " +
-                        "root and rows rebind by content.",
+                        "root, rows rebind by content, and extras re-apply to the " +
+                        "matched paths.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

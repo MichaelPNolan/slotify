@@ -141,8 +141,10 @@ class MusicMetaService(
             existing?.albumLocked == true -> existing.album.takeIf { it.isNotBlank() }
             else -> preferred ?: allowed(existing?.album)
         }
-        // Manual/edited artist wins over a later provider pass.
-        val storedArtist = existing?.artist?.trim()?.takeIf { it.isNotEmpty() }
+        // Manual/edited artist wins; a stored "Unknown artist" never does —
+        // prefer the known query artist so providers are not sent a placeholder.
+        val storedArtist = knownArtistName(existing?.artist)
+            ?: knownArtistName(artist)
             ?: artist.trim().takeIf { it.isNotEmpty() }
             ?: artist
         val profile = engine.trackProfile(

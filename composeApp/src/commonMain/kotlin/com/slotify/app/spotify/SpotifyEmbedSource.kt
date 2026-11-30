@@ -118,7 +118,6 @@ fun parseEmbedPlaylistJson(nextDataJson: String, expectedId: String? = null): Ap
         val obj = element as? JsonObject ?: return@mapNotNull null
         val kind = obj["entityType"]?.jsonPrimitive?.contentOrNull
         if (kind != null && kind != "track") return@mapNotNull null
-        val uri = obj.string("uri")
         val title = obj.string("title") ?: return@mapNotNull null
         if (title.isBlank()) return@mapNotNull null
         val artists = (obj.string("subtitle") ?: "")
@@ -126,9 +125,10 @@ fun parseEmbedPlaylistJson(nextDataJson: String, expectedId: String? = null): Ap
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .map { RemoteArtist(name = it) }
+        // Discard Spotify track URI/id — Slotify never sources from Spotify.
         RemoteTrack(
-            id = uri?.substringAfterLast(':'),
-            uri = uri,
+            id = null,
+            uri = null,
             name = title,
             artists = artists,
             durationMs = obj["duration"]?.jsonPrimitive?.longOrNull,

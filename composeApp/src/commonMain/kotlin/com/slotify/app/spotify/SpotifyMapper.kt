@@ -22,12 +22,14 @@ import com.slotify.app.model.ResolvedPlaylistTrack
 fun SpPlaylistTrackItem.toRemoteTrackOrNull(): RemoteTrack? {
     val track = track ?: return null
     if (isLocal) return null
+    // Never store Spotify track/artist ids or URIs — Slotify does not source
+    // from Spotify (legacy JSON may still carry them; trackKey ignores those).
     return RemoteTrack(
-        id = track.id,
-        uri = track.uri ?: track.id?.let { "spotify:track:$it" },
+        id = null,
+        uri = null,
         name = track.name ?: "",
         artists = track.artists.mapNotNull { artist ->
-            artist.name?.let { RemoteArtist(id = artist.id, name = it) }
+            artist.name?.let { RemoteArtist(id = null, name = it) }
         },
         albumName = track.album?.name,
         durationMs = track.durationMs,

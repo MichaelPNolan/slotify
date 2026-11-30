@@ -15,7 +15,8 @@ import kotlin.test.assertTrue
 class ManualLinkMatchTest {
 
     private val remote = RemoteTrack(
-        id = "spotify-id-1",
+        id = null,
+        uri = null,
         name = "Peace Somehow",
         artists = listOf(RemoteArtist(name = "Avi Kaplan")),
         durationMs = 211800,
@@ -33,11 +34,27 @@ class ManualLinkMatchTest {
     )
 
     @Test
-    fun trackKeyPrefersSpotifyId() {
-        assertEquals("spotify-id-1", Matcher.trackKey(remote))
+    fun trackKeyIgnoresSpotifyUriAndId() {
+        // Legacy JSON may still carry Spotify identity — it must not become the key.
         assertEquals(
-            "spotify:track:abc",
+            "x|Artist",
+            Matcher.trackKey(
+                RemoteTrack(
+                    id = "68yfD1wTkhcogpxjrQ7cAh",
+                    uri = "spotify:track:68yfD1wTkhcogpxjrQ7cAh",
+                    name = "x",
+                    artists = listOf(RemoteArtist(name = "Artist")),
+                ),
+            ),
+        )
+        assertEquals(
+            "x|",
             Matcher.trackKey(RemoteTrack(id = null, uri = "spotify:track:abc", name = "x")),
+        )
+        // YouTube-style: bare video id, no uri — still the key.
+        assertEquals(
+            "vid123",
+            Matcher.trackKey(RemoteTrack(id = "vid123", name = "x")),
         )
         assertEquals(
             "x|Artist",

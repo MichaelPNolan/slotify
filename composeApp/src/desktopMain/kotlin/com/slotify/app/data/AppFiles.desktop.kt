@@ -35,6 +35,11 @@ actual fun readExternalTextOrNull(path: String): String? {
     return if (f.isFile) runCatching { f.readText() }.getOrNull() else null
 }
 
+actual fun openExternalInputStream(path: String): java.io.InputStream? {
+    val f = File(path.removePrefix("file://"))
+    return if (f.isFile) runCatching { f.inputStream() }.getOrNull() else null
+}
+
 actual fun defaultLibraryRoots(): List<String> =
     listOf(File(System.getProperty("user.home"), "Music").absolutePath)
 

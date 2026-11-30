@@ -9,6 +9,8 @@ import java.io.RandomAccessFile
 
 actual fun supportsLoudnessBalance(): Boolean = Build.VERSION.SDK_INT >= 28
 
+actual fun usesAndroidDynamicsEngine(): Boolean = true
+
 actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
     val src = File(path)
     if (!src.isFile || src.length() == 0L) return null

@@ -73,9 +73,11 @@ class PlaylistMappingTest {
         val tracks = page.items.toRemoteTracks()
         assertEquals(1, tracks.size, "null track + is_local track must be skipped")
         val track = tracks.single()
-        assertEquals("t1", track.id)
+        // Spotify track/artist ids and URIs are never stored.
+        assertNull(track.id)
+        assertNull(track.uri)
+        assertNull(track.artists.first().id)
         assertEquals("Bohemian Rhapsody", track.name)
-        assertEquals("spotify:track:t1", track.uri)
         assertEquals("Queen; David Bowie", track.artistNames, "artist join uses the RemoteTrack separator")
         assertEquals(listOf("Queen", "David Bowie"), track.artists.map { it.name })
         assertEquals("A Night at the Opera", track.albumName)
@@ -127,11 +129,13 @@ class PlaylistMappingTest {
     }
 
     @Test
-    fun trackUriFallsBackToBuiltSpotifyUri() {
+    fun trackUriIsNeverBuiltFromSpotifyId() {
         val item = SpPlaylistTrackItem(
             track = SpTrack(id = "t9", name = "No Uri", artists = listOf(SpArtistRef(name = "Y"))),
         )
-        assertEquals("spotify:track:t9", item.toRemoteTrackOrNull()?.uri)
+        val mapped = item.toRemoteTrackOrNull()
+        assertNull(mapped?.id)
+        assertNull(mapped?.uri)
     }
 
     @Test

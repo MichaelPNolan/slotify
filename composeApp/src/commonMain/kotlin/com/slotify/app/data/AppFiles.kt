@@ -10,6 +10,13 @@ expect object AppFiles {
 /** Read an arbitrary filesystem path (e.g. a pasted playlist JSON file). */
 expect fun readExternalTextOrNull(path: String): String?
 
+/**
+ * Open an arbitrary binary stream for reading (playlist zip).
+ * Android: SAF `content://` via ContentResolver, or a real path.
+ * Desktop: absolute filesystem path. Null when unreadable.
+ */
+expect fun openExternalInputStream(path: String): java.io.InputStream?
+
 /** Suggested music library roots for this platform. */
 expect fun defaultLibraryRoots(): List<String>
 

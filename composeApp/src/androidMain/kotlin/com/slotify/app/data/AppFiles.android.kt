@@ -53,6 +53,21 @@ actual fun readExternalTextOrNull(path: String): String? {
     return runCatching { f.readText() }.getOrNull()
 }
 
+actual fun openExternalInputStream(path: String): java.io.InputStream? {
+    val p = path.trim()
+    if (p.isEmpty()) return null
+    if (p.startsWith("content://")) {
+        val ctx = androidAppContext ?: return null
+        return runCatching {
+            ctx.contentResolver.openInputStream(Uri.parse(p))
+        }.getOrNull()
+    }
+    val cleaned = p.removePrefix("file://")
+    val f = File(cleaned)
+    if (!f.isFile) return null
+    return runCatching { f.inputStream() }.getOrNull()
+}
+
 actual fun defaultLibraryRoots(): List<String> =
     // /sdcard is what this device’s permissions actually allow for Music.
     // Single path only — listing both /sdcard and /storage/emulated/0 double-counts.

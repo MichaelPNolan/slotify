@@ -7,10 +7,12 @@ import java.util.concurrent.TimeUnit
 /**
  * Desktop analysis is live: system ffmpeg decodes to f32le PCM and the shared
  * pure-Kotlin EBU R128 meter does the rest (same pipeline as Android, which
- * uses ffmpeg-kit). DSP application is a separate, still-pending concern —
- * see VlcAudioPlayer's placeholder correction.
+ * uses ffmpeg-kit). DSP is live via VLC `gain` + `compressor` media filters
+ * (see VlcAudioPlayer / DynamicsMapping).
  */
 actual fun supportsLoudnessBalance(): Boolean = true
+
+actual fun usesAndroidDynamicsEngine(): Boolean = false
 
 actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
     val src = File(path)
