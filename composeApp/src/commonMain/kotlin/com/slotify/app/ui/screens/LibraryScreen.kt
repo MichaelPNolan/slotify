@@ -1,6 +1,5 @@
 package com.slotify.app.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -39,7 +38,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +48,7 @@ import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.AddToPlaylistDialog
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.formatMs
+import com.slotify.app.ui.playingRowCrystal
 import kotlinx.coroutines.launch
 
 @Composable
@@ -203,15 +202,15 @@ fun LibraryScreen(state: AppState) {
                             )
                         val isPlayed = track.filePath in playedKeys
                         val markDimmed = track.mark != null
+                        // Playing row keeps normal text colors — crystal sheen
+                        // under it replaces the old full invert.
                         val titleColor = when {
-                            isCurrent -> MaterialTheme.colorScheme.surface
                             track.mark == RowMark.DELETE -> MaterialTheme.colorScheme.error
                             isPlayed || markDimmed ->
                                 MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         val subColor = when {
-                            isCurrent -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
                             track.mark == RowMark.DELETE ->
                                 MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
                             isPlayed || markDimmed ->
@@ -221,9 +220,9 @@ fun LibraryScreen(state: AppState) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(
-                                    if (isCurrent) MaterialTheme.colorScheme.onSurface
-                                    else Color.Transparent,
+                                .then(
+                                    if (isCurrent) Modifier.playingRowCrystal()
+                                    else Modifier,
                                 )
                                 .clickable {
                                     if (isCurrent) state.togglePlay()

@@ -79,6 +79,7 @@ import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
+import com.slotify.app.ui.playingRowCrystal
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 import com.slotify.app.ui.formatMs
@@ -965,19 +966,16 @@ private fun MatchedRow(
         }
 
     val dimmed = row.mark == RowMark.DELETE || row.mark == RowMark.SKIP
-    // Same inverted paint as Library: the playing row is obvious after a
-    // title/lyric tap (scroll alone is easy to miss on a long playlist).
+    // Playing row: crystal sheen + normal theme text (no full invert).
     val np = nowPlaying
     val isCurrent = np != null && rowMatchesNowPlaying(row, np.path, np.title, np.artist)
     // Selection is a lighter mark than now-playing — info still opens via “i”.
     val selectedTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     val titleColor = when {
-        isCurrent -> MaterialTheme.colorScheme.surface
         dimmed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
         else -> MaterialTheme.colorScheme.onSurface
     }
     val subColor = when {
-        isCurrent -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
         row.mark == RowMark.DELETE -> MaterialTheme.colorScheme.error
         isExistingLibrary -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.onSurfaceVariant
@@ -987,11 +985,11 @@ private fun MatchedRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(gestureModifier)
-            .background(
+            .then(
                 when {
-                    isCurrent -> MaterialTheme.colorScheme.onSurface
-                    isSelected -> selectedTint
-                    else -> Color.Transparent
+                    isCurrent -> Modifier.playingRowCrystal()
+                    isSelected -> Modifier.background(selectedTint)
+                    else -> Modifier.background(Color.Transparent)
                 },
             )
             .padding(vertical = 8.dp),
@@ -1012,11 +1010,7 @@ private fun MatchedRow(
             Text(
                 text = "${originalIndex + 1}",
                 style = MaterialTheme.typography.bodySmall,
-                color = if (isCurrent) {
-                    MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.width(28.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -1100,11 +1094,7 @@ private fun MatchedRow(
                     Text(
                         text = relPath.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isCurrent) {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
-                        } else {
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)
-                        },
+                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1113,11 +1103,7 @@ private fun MatchedRow(
                     Text(
                         text = "→ " + (match.local.relativeToRoots(roots) ?: match.local.filePath),
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isCurrent) {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
-                        } else {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-                        },
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1126,11 +1112,7 @@ private fun MatchedRow(
                     Text(
                         text = if (under.isEmpty()) "Slotify" else "Slotify/$under",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (isCurrent) {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
-                        } else {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
-                        },
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
