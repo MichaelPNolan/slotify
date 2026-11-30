@@ -65,6 +65,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusEvent
+import androidx.compose.ui.graphics.Color
 import com.slotify.app.loudness.CorrectionMode
 import kotlinx.coroutines.delay
 import com.slotify.app.loudness.TrackLoudness
@@ -78,6 +79,8 @@ import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import com.slotify.app.ui.formatMs
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -99,6 +102,14 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
     var searchOpen by remember(playlistId) { mutableStateOf(false) }
     var infoRow by remember(playlistId) { mutableStateOf<ResolvedPlaylistTrack?>(null) }
     var ytAddOpen by remember(playlistId) { mutableStateOf(false) }
+    // Row index marked by a select-only tap (metadata still opens via “i” only).
+    var selectedIndex by remember(playlistId) { mutableStateOf<Int?>(null) }
+    // Armed by a select-only tap while another track plays: a second tap on
+    // the same row within 1s forces playback (single tap never interrupts).
+    var pendingPlayIndex by remember(playlistId) { mutableStateOf<Int?>(null) }
+    var pendingPlayMark by remember(playlistId) {
+        mutableStateOf<TimeSource.Monotonic.ValueTimeMark?>(null)
+    }
     val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
     // Bumped by any field interaction (focus/typing) to reset the idle timer.
     var searchTouch by remember(playlistId) { mutableStateOf(0) }
@@ -589,10 +600,45 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                         playlistId = playlist.id,
                         row = row,
                         originalIndex = index,
+                        isSelected = selectedIndex == index,
                         onShowInfo = { infoRow = it },
                         onTextClick = {
-                            state.requestPlaylistPick(playlist.id, index)
-                            if (infoRow != null) infoRow = row
+                            val mark = TimeSource.Monotonic.markNow()
+                            val np = nowPlaying
+                            val isCurrentRow = np != null &&
+                                rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+                            val forcePlay = pendingPlayIndex == index &&
+                                pendingPlayMark != null &&
+                                (mark - pendingPlayMark!!) < 1.seconds
+                            when {
+                                // Second tap within 1s → force this track to play.
+                                forcePlay -> {
+                                    selectedIndex = index
+                                    pendingPlayIndex = null
+                                    pendingPlayMark = null
+                                    state.requestPlaylistPick(playlist.id, index)
+                                }
+                                // Already on this row → pause/resume.
+                                isCurrentRow -> {
+                                    pendingPlayIndex = null
+                                    pendingPlayMark = null
+                                    state.requestPlaylistPick(playlist.id, index)
+                                }
+                                // Another track playing → select only (no info panel,
+                                // no play); arm double-tap so a second tap can play.
+                                np != null -> {
+                                    selectedIndex = index
+                                    pendingPlayIndex = index
+                                    pendingPlayMark = mark
+                                }
+                                // Idle → start immediately.
+                                else -> {
+                                    selectedIndex = index
+                                    pendingPlayIndex = null
+                                    pendingPlayMark = null
+                                    state.requestPlaylistPick(playlist.id, index)
+                                }
+                            }
                         },
                         onRedoYoutube = {
                             scope.launch {
@@ -761,6 +807,7 @@ private fun MatchedRow(
     playlistId: String,
     row: ResolvedPlaylistTrack,
     originalIndex: Int,
+    isSelected: Boolean = false,
     onRedoYoutube: () -> Unit,
     onShowInfo: (ResolvedPlaylistTrack) -> Unit,
     onTextClick: () -> Unit,
@@ -918,11 +965,35 @@ private fun MatchedRow(
         }
 
     val dimmed = row.mark == RowMark.DELETE || row.mark == RowMark.SKIP
+    // Same inverted paint as Library: the playing row is obvious after a
+    // title/lyric tap (scroll alone is easy to miss on a long playlist).
+    val np = nowPlaying
+    val isCurrent = np != null && rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+    // Selection is a lighter mark than now-playing — info still opens via “i”.
+    val selectedTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    val titleColor = when {
+        isCurrent -> MaterialTheme.colorScheme.surface
+        dimmed -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val subColor = when {
+        isCurrent -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+        row.mark == RowMark.DELETE -> MaterialTheme.colorScheme.error
+        isExistingLibrary -> MaterialTheme.colorScheme.secondary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(gestureModifier)
+            .background(
+                when {
+                    isCurrent -> MaterialTheme.colorScheme.onSurface
+                    isSelected -> selectedTint
+                    else -> Color.Transparent
+                },
+            )
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -941,7 +1012,11 @@ private fun MatchedRow(
             Text(
                 text = "${originalIndex + 1}",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isCurrent) {
+                    MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 modifier = Modifier.width(28.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -950,11 +1025,7 @@ private fun MatchedRow(
                         text = row.remote.name,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
-                        color = if (dimmed) {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
+                        color = titleColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
@@ -1020,12 +1091,7 @@ private fun MatchedRow(
                         if (row.mark == RowMark.DELETE) append(" · marked for delete")
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    // Existing-library hits are amber; Slotify downloads stay muted.
-                    color = when {
-                        row.mark == RowMark.DELETE -> MaterialTheme.colorScheme.error
-                        isExistingLibrary -> MaterialTheme.colorScheme.secondary
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                    color = subColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1034,7 +1100,11 @@ private fun MatchedRow(
                     Text(
                         text = relPath.orEmpty(),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f),
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.85f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1043,7 +1113,11 @@ private fun MatchedRow(
                     Text(
                         text = "→ " + (match.local.relativeToRoots(roots) ?: match.local.filePath),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1052,7 +1126,11 @@ private fun MatchedRow(
                     Text(
                         text = if (under.isEmpty()) "Slotify" else "Slotify/$under",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
+                        color = if (isCurrent) {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.75f)
+                        } else {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

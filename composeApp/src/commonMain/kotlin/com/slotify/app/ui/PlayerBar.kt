@@ -98,17 +98,8 @@ fun PlayerBar(state: AppState) {
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = now.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable { state.engageCurrentFollow() }
-                    .semantics { contentDescription = "Show current song in playlist or library" },
-            )
+            // Title and lyric share one line: a live lyric takes the whole row
+            // (phone width is too tight for both); title returns in gaps.
             if (lyricLine != null) {
                 Text(
                     text = lyricLine,
@@ -119,7 +110,20 @@ fun PlayerBar(state: AppState) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 12.dp),
+                        .clickable { state.engageCurrentFollow() }
+                        .semantics { contentDescription = "Show current song in playlist or library" },
+                )
+            } else {
+                Text(
+                    text = now.title,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { state.engageCurrentFollow() }
+                        .semantics { contentDescription = "Show current song in playlist or library" },
                 )
             }
         }
