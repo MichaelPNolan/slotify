@@ -1,12 +1,20 @@
 package com.slotify.app.playback
 
+import com.slotify.app.state.vlcDynamicsMediaOptions
+import com.slotify.app.state.vlcDynamicsStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
@@ -15,13 +23,20 @@ actual fun createAudioPlayer(): AudioPlayer = VlcAudioPlayer()
 
 /**
  * Desktop player backed by system VLC via vlcj.
- * VLC is discovered through the normal JNA library search (pacman installs
- * libvlc.so under /usr/lib). Audio-only media — no video window is created.
+ *
+ * Dynamics: [VlcDynamicsVars] sets `audio-filter` + gain/compressor params on
+ * the media-player object (same as libvlc equalizer). Media options stay as a
+ * belt-and-suspenders attach on load. Live Custom-slider changes debounce then
+ * reload once (avoids mjpeg demux “cannot peek”).
  */
 class VlcAudioPlayer : AudioPlayer {
 
     private val factory = MediaPlayerFactory()
     private val player: MediaPlayer = factory.mediaPlayers().newMediaPlayer()
+    // Desktop has no Dispatchers.Main (no kotlinx-coroutines-android / swing).
+    // Same choice as Main.kt: Default is the UI-safe fallback here.
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var reapplyJob: Job? = null
 
     private val _snapshot = MutableStateFlow(PlayerSnapshot())
     override val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
@@ -32,18 +47,16 @@ class VlcAudioPlayer : AudioPlayer {
     )
     override val events: SharedFlow<PlayerEvent> = _events.asSharedFlow()
 
-    /** Desktop has no DynamicsProcessing meter — always idle. */
     private val _reductionMeter = MutableStateFlow(0f)
     override val reductionMeter: StateFlow<Float> = _reductionMeter.asStateFlow()
 
-    /**
-     * Desktop loudness correction is staged: LUFS analysis + chip scores +
-     * correction choices all work; audio DSP is an explicit placeholder until
-     * a VLC filter stack matching Android DynamicsProcessing is chosen
-     * (user, 2026-11-29). Status says which half is live.
-     */
-    private val _dynamicsStatus = MutableStateFlow("Desktop: analysis only — DSP pending")
+    private val _dynamicsStatus = MutableStateFlow("Desktop: correction neutral")
     override val dynamicsStatus: StateFlow<String> = _dynamicsStatus.asStateFlow()
+
+    private var pendingBoostDb = 0f
+    private var pendingLimiter = false
+    private var pendingThresholdDb = 0f
+    private var loadedPath: String? = null
 
     init {
         player.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
@@ -83,12 +96,36 @@ class VlcAudioPlayer : AudioPlayer {
         })
     }
 
+    private fun pushDynamicsConfig() {
+        val ok = VlcDynamicsVars.apply(
+            player.mediaPlayerInstance().pointer,
+            pendingBoostDb,
+            pendingLimiter,
+            pendingThresholdDb,
+        )
+        val base = vlcDynamicsStatus(
+            pendingBoostDb,
+            pendingLimiter,
+            pendingThresholdDb,
+        )
+        _dynamicsStatus.value = if (ok) base else "$base · vars unavailable"
+    }
+
     override fun load(path: String, startPaused: Boolean) {
+        reapplyJob?.cancel()
+        reapplyJob = null
+        loadedPath = path
         _snapshot.value = PlayerSnapshot(currentPath = path)
+        pushDynamicsConfig()
+        val opts = vlcDynamicsMediaOptions(
+            pendingBoostDb,
+            pendingLimiter,
+            pendingThresholdDb,
+        ).toTypedArray()
         if (startPaused) {
-            player.media().startPaused(path)
+            player.media().startPaused(path, *opts)
         } else {
-            player.media().play(path)
+            player.media().play(path, *opts)
         }
     }
 
@@ -109,16 +146,6 @@ class VlcAudioPlayer : AudioPlayer {
         player.audio().setVolume((volume.coerceIn(0f, 1f) * 100).toInt())
     }
 
-    private var pendingBoostDb = 0f
-    private var pendingLimiter = false
-    private var pendingThresholdDb = 0f
-
-    /**
-     * Loudness correction contract (mirrors AndroidAudioPlayer). Desktop
-     * intentionally does NOT process audio yet — values are held and the
-     * status line reports the pending DSP so the feature's analysis half
-     * (LUFS chips + correction choices in loudness.json) remains testable.
-     */
     override fun setLoudnessCorrection(
         boostDb: Float,
         enableLimiter: Boolean,
@@ -126,33 +153,69 @@ class VlcAudioPlayer : AudioPlayer {
     ) {
         pendingBoostDb = boostDb
         pendingLimiter = enableLimiter
-        pendingThresholdDb = limiterThresholdDb
-        applyCorrectionPlaceholder()
+        pendingThresholdDb = limiterThresholdDb.coerceIn(-24f, 0f)
+        _dynamicsStatus.value = vlcDynamicsStatus(
+            pendingBoostDb,
+            pendingLimiter,
+            pendingThresholdDb,
+        )
     }
 
-    /**
-     * TODO(desktop-dsp): apply [pendingBoostDb] as VLC audio gain and
-     * [pendingLimiter]/[pendingThresholdDb] as a limiter stage — chosen to
-     * mirror Android DynamicsProcessing (input gain + limiter, 1.5:1 ratio,
-     * 5 ms attack) so both platforms sound alike. Until then: no-op on audio.
-     */
-    private fun applyCorrectionPlaceholder() {
-        _dynamicsStatus.value = if (pendingBoostDb == 0f && !pendingLimiter) {
-            "Desktop: correction neutral — DSP pending"
+    /** Debounced so a Custom gain drag applies once after the finger settles. */
+    override fun reapplyPendingCorrection() {
+        val path = loadedPath ?: return
+        reapplyJob?.cancel()
+        reapplyJob = scope.launch {
+            delay(300)
+            reloadWithDynamics(path)
+        }
+    }
+
+    private fun reloadWithDynamics(path: String) {
+        if (loadedPath != path) return
+        val pos = _snapshot.value.positionMs
+        val wasPlaying = _snapshot.value.isPlaying
+        runCatching { player.controls().stop() }
+        pushDynamicsConfig()
+        val opts = vlcDynamicsMediaOptions(
+            pendingBoostDb,
+            pendingLimiter,
+            pendingThresholdDb,
+        ).toTypedArray()
+        _snapshot.value = PlayerSnapshot(currentPath = path, positionMs = 0)
+        if (wasPlaying) {
+            player.media().play(path, *opts)
         } else {
-            "Desktop: analysis only — boost=${pendingBoostDb}dB " +
-                "limiter=$pendingLimiter thr=${pendingThresholdDb}dB (DSP pending)"
+            player.media().startPaused(path, *opts)
+        }
+        if (pos > 0) {
+            scope.launch {
+                repeat(30) {
+                    delay(100)
+                    if (_snapshot.value.durationMs > 0) {
+                        player.controls().setTime(pos)
+                        return@launch
+                    }
+                }
+                player.controls().setTime(pos)
+            }
         }
     }
 
     override fun stop() {
+        reapplyJob?.cancel()
+        reapplyJob = null
         player.controls().stop()
+        loadedPath = null
         _snapshot.value = PlayerSnapshot()
     }
 
     override fun release() {
+        reapplyJob?.cancel()
+        reapplyJob = null
         runCatching { player.release() }
         runCatching { factory.release() }
+        loadedPath = null
         _snapshot.value = PlayerSnapshot()
     }
 }
