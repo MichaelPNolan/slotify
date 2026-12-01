@@ -145,14 +145,56 @@ private fun normalizeDir(path: String): String =
     path.replace('\\', '/').trimEnd('/')
 
 /**
+ * Fully resolved directory (every symlink in the path). `/home/u/Music/backup`
+ * → `/mnt/backup/music` when backup is a link, so browse rows match library
+ * tracks that were indexed by canonical path.
+ */
+fun canonicalDir(path: String): String {
+    val n = normalizeDir(path)
+    if (n.isEmpty()) return ""
+    return try {
+        java.io.File(n).canonicalPath.replace('\\', '/').trimEnd('/')
+    } catch (_: Exception) {
+        n
+    }
+}
+
+/** True when [path] is [root] or lives under it (symlink-aware). */
+fun isUnderDirectory(path: String, root: String): Boolean {
+    val p = canonicalDir(path)
+    val r = canonicalDir(root)
+    if (r.isEmpty() || p.isEmpty()) return false
+    return p == r || p.startsWith("$r/")
+}
+
+/** Immediate child directories on disk (follows symlink-to-dir). */
+fun listFsSubdirectories(path: String): List<String> {
+    val dir = java.io.File(normalizeDir(path))
+    if (!dir.isDirectory) return emptyList()
+    return dir.listFiles()
+        ?.filter { it.isDirectory }
+        ?.map { normalizeDir(it.absolutePath) }
+        ?.distinct()
+        ?: emptyList()
+}
+
+/**
  * Immediate child folder paths under [current] that lead to at least one
  * track (intermediate folders included: `a/b/c` under root → child `a`).
+ *
+ * [fsChildren] should be [listFsSubdirectories] of [current] so soft links
+ * (e.g. `Music/backup → /mnt/backup/music`) appear even when every track was
+ * indexed under the link’s canonical target.
  */
-fun childDirectories(tracks: List<LocalTrack>, current: String): List<String> {
+fun childDirectories(
+    tracks: List<LocalTrack>,
+    current: String,
+    fsChildren: List<String> = emptyList(),
+): List<String> {
     val cur = normalizeDir(current)
     if (cur.isEmpty()) return emptyList()
     val prefix = "$cur/"
-    return tracks
+    val fromTracks = tracks
         .distinctBy { it.fileIdentity() }
         .map { normalizeDir(trackDirectory(it)) }
         .filter { it.startsWith(prefix) }
@@ -161,16 +203,24 @@ fun childDirectories(tracks: List<LocalTrack>, current: String): List<String> {
             val first = rel.substringBefore('/')
             if (first.isEmpty()) dir else "$cur/$first"
         }
+    val fromFs = fsChildren.filter { child ->
+        val c = normalizeDir(child)
+        c.startsWith(prefix) && tracks.any { t ->
+            isUnderDirectory(trackDirectory(t), c)
+        }
+    }
+    return (fromTracks + fromFs)
         .distinct()
         .sortedBy { it.lowercase().substringAfterLast('/') }
 }
 
-/** Tracks filed directly in [current] (not deeper). */
+/** Tracks filed directly in [current] (not deeper) — symlink-aware. */
 fun filesInDirectory(tracks: List<LocalTrack>, current: String): List<LocalTrack> {
     val cur = normalizeDir(current)
+    if (cur.isEmpty()) return emptyList()
     return tracks
         .distinctBy { it.fileIdentity() }
-        .filter { normalizeDir(trackDirectory(it)) == cur }
+        .filter { canonicalDir(trackDirectory(it)) == canonicalDir(cur) }
         .sortedWith(
             compareBy<LocalTrack> { it.trackNumber ?: Int.MAX_VALUE }
                 .thenBy { it.displayTitle.lowercase() }
@@ -178,26 +228,26 @@ fun filesInDirectory(tracks: List<LocalTrack>, current: String): List<LocalTrack
         )
 }
 
-fun browseDirectory(tracks: List<LocalTrack>, current: String): DirectoryBrowse {
+fun browseDirectory(
+    tracks: List<LocalTrack>,
+    current: String,
+    fsChildren: List<String> = emptyList(),
+): DirectoryBrowse {
     val cur = normalizeDir(current)
     return DirectoryBrowse(
         path = cur,
-        subdirs = childDirectories(tracks, cur),
+        subdirs = childDirectories(tracks, cur, fsChildren),
         files = filesInDirectory(tracks, cur),
     )
 }
 
-/** Every track under [root] inclusive (recursive) — Select folder. */
+/** Every track under [root] inclusive (recursive, symlink-aware). */
 fun tracksUnderDirectory(tracks: List<LocalTrack>, root: String): List<LocalTrack> {
     val cur = normalizeDir(root)
     if (cur.isEmpty()) return emptyList()
-    val prefix = "$cur/"
     return tracks
         .distinctBy { it.fileIdentity() }
-        .filter {
-            val dir = normalizeDir(trackDirectory(it))
-            dir == cur || dir.startsWith(prefix)
-        }
+        .filter { isUnderDirectory(trackDirectory(it), cur) }
 }
 
 /** Parent of [path], or null at filesystem / virtual root. */

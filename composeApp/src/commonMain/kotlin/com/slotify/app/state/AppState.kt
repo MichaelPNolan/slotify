@@ -31,6 +31,7 @@ import com.slotify.app.data.BrowseArtStore
 import com.slotify.app.metadata.MusicMetaService
 import com.slotify.app.metadata.artworkProviderOf
 import com.slotify.app.metadata.isCompilationAlbumName
+import com.slotify.app.metadata.stripOfficialNoise
 import com.slotify.app.net.createHttpClient
 import com.slotify.app.ui.importLocalBrowseArt
 import io.ktor.client.call.body
@@ -306,6 +307,23 @@ class AppState(
 
     private val _scanStatus = MutableStateFlow<String?>(null)
     val scanStatus: StateFlow<String?> = _scanStatus.asStateFlow()
+    private var scanStatusClearJob: Job? = null
+
+    /**
+     * One-shot status under the Library header (rename/tag/move/scan done).
+     * Auto-clears after [ttlMs] unless a newer status replaces it first —
+     * completion lines must not stick after the user navigates away.
+     */
+    private fun setTransientScanStatus(message: String, ttlMs: Long = 5_000L) {
+        scanStatusClearJob?.cancel()
+        _scanStatus.value = message
+        scanStatusClearJob = scope.launch {
+            delay(ttlMs)
+            if (_scanStatus.value == message) {
+                _scanStatus.value = null
+            }
+        }
+    }
 
     private val _youtubeStatus = MutableStateFlow<String?>(null)
     /** YouTube fetch progress (download %, indexing…) for the Find dialog. */
@@ -412,15 +430,46 @@ class AppState(
         } else {
             albumContextFor(row)
         }
+        val rawTitle = row.remote.name
         val meta = musicMeta.enrichTrack(
             trackKey = Matcher.trackKey(row.remote),
-            title = row.remote.name,
+            title = rawTitle,
             artist = artistContextFor(row, stored),
             album = preferredAlbum,
             isrc = isrcContextFor(row) ?: "",
         ) ?: return null
+        // After a successful search, rewrite the local row title if it still
+        // carries (Audio)/(Official)/(Official Audio).
+        rewriteLocalTitleIfNeeded(row)
         persistArtworkForRow(row, meta)
         return meta
+    }
+
+    /**
+     * Drop official/audio noise from the library row’s title tag and index
+     * (playlist rows / file tags). No-op when the title is already clean.
+     */
+    private fun rewriteLocalTitleIfNeeded(row: ResolvedPlaylistTrack) {
+        val local = row.match?.local ?: return
+        val current = local.title ?: return
+        val cleaned = stripOfficialNoise(current)
+        if (cleaned == current || cleaned.isBlank()) return
+        if (local.filePath.startsWith("content://")) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                writeAudioMetadata(
+                    path = local.filePath,
+                    title = cleaned,
+                    artist = null,
+                    album = null,
+                    isrc = null,
+                )
+            }
+            _library.value = _library.value.map { t ->
+                if (t.filePath == local.filePath) t.copy(title = cleaned) else t
+            }
+            withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
+        }
     }
 
     /**
@@ -899,6 +948,77 @@ class AppState(
         _albumSearchStatus.value = null
     }
 
+    /**
+     * Rename an artist across the library: rewrite file tags for every track
+     * whose display artist matches [oldName], update the index, move browse
+     * photo/bio, and refresh stored metadata artist fields. Async — status on
+     * [scanStatus]. Returns false when no tracks matched (nothing started).
+     */
+    fun renameArtist(oldName: String, newName: String): Boolean {
+        val old = oldName.trim()
+        val cleaned = newName.trim()
+        if (old.isEmpty() || cleaned.isEmpty() || cleaned == old) return false
+        val targets = _library.value.filter {
+            it.displayArtist.equals(old, ignoreCase = true)
+        }
+        if (targets.isEmpty()) {
+            showMessage("No tracks for “$old”")
+            return false
+        }
+        scope.launch {
+            _scanStatus.value = "Renaming artist (${targets.size} file(s))…"
+            var ok = 0
+            withContext(Dispatchers.IO) {
+                for (t in targets) {
+                    if (t.filePath.startsWith("content://")) continue
+                    val wrote = writeAudioMetadata(
+                        path = t.filePath,
+                        title = null,
+                        artist = cleaned,
+                        album = null,
+                        isrc = null,
+                    )
+                    if (wrote) ok++
+                }
+                runCatching { browseArtStore.moveArtist(old, cleaned) }
+            }
+            _library.value = _library.value.map { t ->
+                if (targets.any { it.filePath == t.filePath }) {
+                    t.copy(artist = cleaned)
+                } else {
+                    t
+                }
+            }
+            // Stored metadata artist fields for these files’ panel keys.
+            for (t in targets) {
+                listOf(panelTrackKey(t), "lib:${t.filePath}").forEach { key ->
+                    val meta = metadataStore.get(key) ?: return@forEach
+                    if (meta.artist.equals(old, ignoreCase = true) || meta.artist.isBlank()) {
+                        metadataStore.put(meta.copy(artist = cleaned))
+                    }
+                }
+            }
+            withContext(Dispatchers.IO) {
+                repository.saveLibrary(_library.value)
+                for (t in targets) {
+                    val fresh = _library.value.find { it.filePath == t.filePath } ?: t
+                    val tags = TrackTags.from(fresh)
+                    val existing = fingerprintsStore.entry(fresh.filePath)
+                    if (existing != null) {
+                        fingerprintsStore.put(fresh.filePath, existing.fingerprint, tags)
+                    } else {
+                        fingerprintsStore.ensure(fresh.filePath, tags)
+                    }
+                }
+            }
+            setTransientScanStatus(
+                "Renamed “$old” → “$cleaned” ($ok/${targets.size} tag write(s))",
+            )
+            showMessage("Artist renamed")
+        }
+        return true
+    }
+
     /** Re-read cover art for [path] when it is the current track (post-fetch). */
     private fun refreshCoverArtIfCurrent(path: String) {
         val current = _nowPlaying.value?.path ?: return
@@ -1151,14 +1271,30 @@ class AppState(
         if (missing.isEmpty()) return
         scope.launch {
             for (t in missing) {
+                val cleanedTitle = stripOfficialNoise(t.displayTitle)
+                if (cleanedTitle != t.displayTitle && !t.filePath.startsWith("content://")) {
+                    withContext(Dispatchers.IO) {
+                        writeAudioMetadata(
+                            path = t.filePath,
+                            title = cleanedTitle,
+                            artist = null,
+                            album = null,
+                            isrc = null,
+                        )
+                    }
+                    _library.value = _library.value.map { row ->
+                        if (row.filePath == t.filePath) row.copy(title = cleanedTitle) else row
+                    }
+                }
                 musicMeta.enrichTrack(
                     trackKey = panelTrackKey(t),
-                    title = t.displayTitle,
+                    title = cleanedTitle,
                     artist = t.displayArtist.takeIf { it != "Unknown artist" } ?: "",
                     album = t.album,
                     isrc = t.isrc ?: "",
                 )
             }
+            withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
         }
     }
 
@@ -1711,11 +1847,6 @@ class AppState(
                     }
                 }
             }
-            _scanStatus.value = if (partial) {
-                "Indexed ${library.size} file(s) · folder scan kept the rest"
-            } else {
-                "Indexed ${library.size} file(s)"
-            }
             if (_playlists.value.isNotEmpty()) {
                 _scanStatus.value = if (partial) {
                     "Matching ${_playlists.value.size} playlist(s)…"
@@ -1723,14 +1854,24 @@ class AppState(
                     "Matching ${_playlists.value.size} playlist(s)…"
                 }
                 rematchAll()
-                _scanStatus.value = if (partial) {
-                    "Folder scan done · ${library.size} file(s) · matches refreshed"
-                } else {
-                    "Indexed ${library.size} file(s) · matches refreshed"
-                }
+                setTransientScanStatus(
+                    if (partial) {
+                        "Folder scan done · ${library.size} file(s) · matches refreshed"
+                    } else {
+                        "Indexed ${library.size} file(s) · matches refreshed"
+                    },
+                )
+            } else {
+                setTransientScanStatus(
+                    if (partial) {
+                        "Indexed ${library.size} file(s) · folder scan kept the rest"
+                    } else {
+                        "Indexed ${library.size} file(s)"
+                    },
+                )
             }
         }.onFailure { e ->
-            _scanStatus.value = "Scan failed: ${e.message}"
+            setTransientScanStatus("Scan failed: ${e.message}", ttlMs = 8_000L)
         }
     }
 
@@ -3343,11 +3484,13 @@ class AppState(
                     }
                 }
             }
-            _scanStatus.value = when {
-                ok == targets.size -> "Tagged $ok file(s)"
-                ok == 0 -> "Tag write failed for ${targets.size} file(s)"
-                else -> "Tagged $ok of ${targets.size} file(s)"
-            }
+            setTransientScanStatus(
+                when {
+                    ok == targets.size -> "Tagged $ok file(s)"
+                    ok == 0 -> "Tag write failed for ${targets.size} file(s)"
+                    else -> "Tagged $ok of ${targets.size} file(s)"
+                },
+            )
         }
     }
 
@@ -3379,11 +3522,14 @@ class AppState(
             if (_playlists.value.isNotEmpty()) {
                 rematchAll()
             }
-            _scanStatus.value = when {
-                failed == 0 -> "Deleted $deleted marked file(s)"
-                deleted == 0 -> "Delete failed for $failed file(s) — check storage access"
-                else -> "Deleted $deleted file(s); $failed failed — check storage access"
-            }
+            setTransientScanStatus(
+                when {
+                    failed == 0 -> "Deleted $deleted marked file(s)"
+                    deleted == 0 -> "Delete failed for $failed file(s) — check storage access"
+                    else -> "Deleted $deleted file(s); $failed failed — check storage access"
+                },
+                ttlMs = 8_000L,
+            )
         }
     }
 
@@ -3909,12 +4055,14 @@ class AppState(
             for ((old, new) in renames) {
                 rebindAudioPath(old, new)
             }
-            _scanStatus.value = when {
-                failed == 0 && skipped == sources.size -> "Files already in that folder"
-                failed == 0 -> "Moved $moved file(s) · playlist links kept"
-                moved == 0 -> "Move failed for $failed file(s)"
-                else -> "Moved $moved file(s); $failed failed"
-            }
+            setTransientScanStatus(
+                when {
+                    failed == 0 && skipped == sources.size -> "Files already in that folder"
+                    failed == 0 -> "Moved $moved file(s) · playlist links kept"
+                    moved == 0 -> "Move failed for $failed file(s)"
+                    else -> "Moved $moved file(s); $failed failed"
+                },
+            )
         }
     }
 

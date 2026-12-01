@@ -29,4 +29,47 @@ class SearchTitleTest {
         assertEquals("Perfect Strangers", searchTitle("Perfect Strangers"))
         assertEquals("Throw My Bones", searchTitle("  Throw My Bones  "))
     }
+
+    @Test
+    fun stripsOfficialAudioNoise() {
+        assertEquals("Song Title", searchTitle("Song Title (Official Audio)"))
+        assertEquals("Song Title", searchTitle("Song Title (Official)"))
+        assertEquals("Song Title", searchTitle("Song Title (Audio)"))
+        assertEquals("Song Title", searchTitle("Song Title [Official Audio]"))
+        assertEquals("Song Title", searchTitle("Song Title [Official]"))
+    }
+
+    @Test
+    fun doesNotStripUnbracketedOfficialWords() {
+        // Legitimate title words — no ()/[] → leave alone.
+        assertEquals("Official Audio", searchTitle("Official Audio"))
+        assertEquals("Song Title - Official Audio", searchTitle("Song Title - Official Audio"))
+        assertEquals(
+            "The Official Story",
+            stripOfficialNoise("The Official Story"),
+        )
+        assertEquals(
+            "Audio Test",
+            stripOfficialNoise("Audio Test"),
+        )
+    }
+
+    @Test
+    fun stripOfficialNoiseKeepsRemasterWording() {
+        assertEquals(
+            "Black Night (1995 Remaster)",
+            stripOfficialNoise("Black Night (1995 Remaster) (Official Audio)"),
+        )
+        assertEquals("Song Title", stripOfficialNoise("Song Title (Official)"))
+        assertEquals("Song Title", stripOfficialNoise("Song Title (Audio)"))
+        assertEquals("Wasted Sunsets", stripOfficialNoise("Wasted Sunsets"))
+    }
+
+    @Test
+    fun searchTitleStripsOfficialThenRemaster() {
+        assertEquals(
+            "Smoke On The Water",
+            searchTitle("Smoke On The Water (Official Audio) - 2024 Remaster"),
+        )
+    }
 }

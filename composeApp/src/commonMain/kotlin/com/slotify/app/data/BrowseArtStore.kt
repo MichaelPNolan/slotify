@@ -64,6 +64,17 @@ class BrowseArtStore(
         return stored
     }
 
+    /** Move photo/bio from one artist name to another (rename). */
+    fun moveArtist(from: String, to: String) {
+        val fromKey = normalizeArtist(from)
+        val toKey = normalizeArtist(to)
+        if (fromKey == toKey || toKey.isEmpty()) return
+        val d = load()
+        val entry = d.artists[fromKey] ?: return
+        doc = d.copy(artists = (d.artists - fromKey) + (toKey to entry))
+        persist()
+    }
+
     fun putAlbum(artist: String, album: String, entry: BrowseArtEntry): BrowseArtEntry {
         val stored = stamp(entry)
         val d = load()

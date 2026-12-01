@@ -53,6 +53,7 @@ import com.slotify.app.loudness.usesAndroidDynamicsEngine
 import com.slotify.app.model.RowMark
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
+import com.slotify.app.ui.FolderPickerDialog
 import com.slotify.app.ui.FixSongNamesDialog
 import com.slotify.app.ui.LegalDisclaimerDialog
 
@@ -71,6 +72,7 @@ fun SettingsScreen(state: AppState) {
     var showDeleteMarked by remember { mutableStateOf(false) }
     var showYtDlpLegal by remember { mutableStateOf(false) }
     var showAltLegal by remember { mutableStateOf(false) }
+    var showDownloadFolderPicker by remember { mutableStateOf(false) }
     val markedForDelete = library.count { it.mark == RowMark.DELETE }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -233,18 +235,7 @@ fun SettingsScreen(state: AppState) {
                     }
                 }
                 OutlinedButton(
-                    onClick = {
-                        val initial = settings.downloadFolder.trim().ifBlank {
-                            settings.libraryRoots.firstOrNull()
-                                ?: com.slotify.app.data.defaultSlotifyMusicDir()
-                        }
-                        val path = runCatching {
-                            com.slotify.app.platform.pickDirectory(initial)
-                        }.getOrNull()
-                        if (!path.isNullOrBlank()) {
-                            state.updateSettings { s -> s.copy(downloadFolder = path.trim()) }
-                        }
-                    },
+                    onClick = { showDownloadFolderPicker = true },
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -813,6 +804,20 @@ fun SettingsScreen(state: AppState) {
                 onRename = { state.fixNamesRename(it) },
                 onSkip = { state.fixNamesSkip() },
                 onClose = { state.closeFixSongNames() },
+            )
+        }
+
+        if (showDownloadFolderPicker) {
+            FolderPickerDialog(
+                initialPath = settings.downloadFolder.trim().ifBlank {
+                    settings.libraryRoots.firstOrNull()
+                        ?: com.slotify.app.data.defaultSlotifyMusicDir()
+                },
+                title = "Download folder",
+                onPick = { path ->
+                    state.updateSettings { s -> s.copy(downloadFolder = path.trim()) }
+                },
+                onDismiss = { showDownloadFolderPicker = false },
             )
         }
 }

@@ -84,6 +84,7 @@ import com.slotify.app.ui.AddToPlaylistDialog
 import com.slotify.app.ui.BrowseArtImage
 import com.slotify.app.ui.BrowseArtPlaceholder
 import com.slotify.app.ui.CoverBackdrop
+import com.slotify.app.ui.FolderPickerDialog
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
 import com.slotify.app.ui.formatMs
@@ -134,6 +135,21 @@ fun LibraryScreen(state: AppState) {
     var dirSelected by remember { mutableStateOf(setOf<String>()) }
     /** Hierarchical folder browser: absolute path of the open directory. */
     var dirPath by remember { mutableStateOf("") }
+    /** In-app folder picker (scan / move / etc.) — replaces Swing JFileChooser. */
+    var folderPickTitle by remember { mutableStateOf<String?>(null) }
+    var folderPickInitial by remember { mutableStateOf("") }
+    var folderPickAction by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    /** Artist rename dialog on artist detail. */
+    var renameArtistOpen by remember { mutableStateOf(false) }
+
+    fun openFolderPicker(title: String, initial: String, onPick: (String) -> Unit) {
+        folderPickTitle = title
+        folderPickInitial = initial.ifBlank {
+            settings.libraryRoots.firstOrNull()
+                ?: com.slotify.app.data.defaultSlotifyMusicDir()
+        }
+        folderPickAction = onPick
+    }
 
     fun exitDirSelect() {
         dirSelectMode = false
@@ -270,7 +286,12 @@ fun LibraryScreen(state: AppState) {
             }
             // Narrow scan: pick a sub-folder; merge — never wipes the rest of the library.
             IconButton(
-                onClick = { state.scanPickedFolder() },
+                onClick = {
+                    openFolderPicker(
+                        title = "Scan folder",
+                        initial = settings.libraryRoots.firstOrNull() ?: "",
+                    ) { path -> state.scanLibrary(listOf(path)) }
+                },
                 modifier = Modifier.size(40.dp),
             ) {
                 Icon(
@@ -451,18 +472,17 @@ fun LibraryScreen(state: AppState) {
                     libraryRoots = settings.libraryRoots,
                 )
                 LibraryMode.DIRECTORY -> {
-                    // Search filters within the open folder’s tree.
+                    // Search filters within the open folder’s tree (symlink-aware).
                     val browseBase = remember(base, dirPath) {
-                        if (dirPath.isEmpty()) base
-                        else {
-                            val prefix = "$dirPath/"
-                            base.filter {
-                                val d = trackDirectory(it)
-                                d == dirPath || d.startsWith(prefix)
-                            }
-                        }
+                        if (dirPath.isEmpty()) base else tracksUnderDirectory(base, dirPath)
                     }
-                    val browse = remember(browseBase, dirPath, query) {
+                    val fsChildren = remember(dirPath) {
+                        if (dirPath.isEmpty()) emptyList()
+                        else runCatching {
+                            com.slotify.app.library.listFsSubdirectories(dirPath)
+                        }.getOrDefault(emptyList())
+                    }
+                    val browse = remember(browseBase, dirPath, query, fsChildren) {
                         val scopeTracks = if (query.isBlank()) browseBase else {
                             val q = query.trim().lowercase()
                             browseBase.filter {
@@ -470,11 +490,10 @@ fun LibraryScreen(state: AppState) {
                                     it.displayArtist.lowercase().contains(q)
                             }
                         }
-                        // Search hits deeper files stay visible via child folders
-                        // that still contain matches; files here use scopeTracks.
                         browseDirectory(
                             if (query.isBlank()) base else scopeTracks,
                             dirPath,
+                            fsChildren,
                         )
                     }
                     DirectoryList(
@@ -509,12 +528,10 @@ fun LibraryScreen(state: AppState) {
                             if (paths.isEmpty()) {
                                 state.showMessage("No files selected")
                             } else {
-                                val dest = runCatching {
-                                    com.slotify.app.platform.pickDirectory(
-                                        paths.first().substringBeforeLast('/', ""),
-                                    )
-                                }.getOrNull()
-                                if (!dest.isNullOrBlank()) {
+                                openFolderPicker(
+                                    title = "Move ${paths.size} file(s) to…",
+                                    initial = paths.first().substringBeforeLast('/', ""),
+                                ) { dest ->
                                     state.moveTracksToDirectory(paths, dest)
                                     exitDirSelect()
                                 }
@@ -526,12 +543,10 @@ fun LibraryScreen(state: AppState) {
                             if (paths.isEmpty()) {
                                 state.showMessage("No files to move")
                             } else {
-                                val dest = runCatching {
-                                    com.slotify.app.platform.pickDirectory(
-                                        paths.first().substringBeforeLast('/', ""),
-                                    )
-                                }.getOrNull()
-                                if (!dest.isNullOrBlank()) {
+                                openFolderPicker(
+                                    title = "Move ${paths.size} file(s) to…",
+                                    initial = paths.first().substringBeforeLast('/', ""),
+                                ) { dest ->
                                     state.moveTracksToDirectory(paths, dest)
                                     exitDirSelect()
                                 }
@@ -675,6 +690,7 @@ fun LibraryScreen(state: AppState) {
                                     bio = bio,
                                     status = artistLookupStatus,
                                     onLookup = { state.ensureArtistLookup(artistName, force = true) },
+                                    onRename = { renameArtistOpen = true },
                                 )
                                 // Weighted so the header (≈200dp) never eats the album list.
                                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -769,6 +785,32 @@ fun LibraryScreen(state: AppState) {
                 tagTarget = null
             },
             onDismiss = { tagTarget = null },
+        )
+    }
+
+    folderPickTitle?.let { title ->
+        val action = folderPickAction
+        FolderPickerDialog(
+            initialPath = folderPickInitial,
+            title = title,
+            onPick = { path -> action?.invoke(path) },
+            onDismiss = {
+                folderPickTitle = null
+                folderPickAction = null
+            },
+        )
+    }
+
+    if (renameArtistOpen && selectedArtist != null && mode == LibraryMode.ARTISTS) {
+        RenameArtistDialog(
+            currentName = selectedArtist!!,
+            onRename = { newName ->
+                if (state.renameArtist(selectedArtist!!, newName)) {
+                    selectedArtist = newName.trim()
+                }
+                renameArtistOpen = false
+            },
+            onDismiss = { renameArtistOpen = false },
         )
     }
 }
@@ -1156,6 +1198,51 @@ private fun SetAlbumArtDialog(
     )
 }
 
+/**
+ * Rename artist: rewrites tags on every matching library file and moves
+ * browse photo/bio (AppState.renameArtist).
+ */
+@Composable
+private fun RenameArtistDialog(
+    currentName: String,
+    onRename: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var draft by remember(currentName) { mutableStateOf(currentName) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename artist") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Updates the artist tag on every file currently under “$currentName”.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Artist name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val next = draft.trim()
+                    if (next.isNotEmpty() && next != currentName) onRename(next)
+                },
+                enabled = draft.trim().isNotEmpty() && draft.trim() != currentName,
+            ) { Text("Rename") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
 /** Write artist/album into file tags for one file or a folder’s untagged set. */
 @Composable
 private fun TagFileDialog(
@@ -1528,6 +1615,7 @@ private fun ArtistHeader(
     bio: String?,
     status: String?,
     onLookup: () -> Unit,
+    onRename: () -> Unit = {},
 ) {
     // Fixed ~200dp band: photo + identity + bio, list gets the rest via weight.
     Row(
@@ -1545,12 +1633,23 @@ private fun ArtistHeader(
         )
         Spacer(Modifier.width(16.dp))
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Text(
-                name,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(onClick = onRename, modifier = Modifier.size(36.dp)) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = "Rename artist",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
             Text(
                 text = "$trackCount track(s) · $albumCount album(s)",
                 style = MaterialTheme.typography.bodySmall,

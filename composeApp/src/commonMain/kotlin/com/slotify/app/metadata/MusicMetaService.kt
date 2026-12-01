@@ -25,7 +25,8 @@ import com.slotify.app.data.TrackMetadata
 /**
  * Remaster/version suffixes that wreck provider search — "Smoke On The
  * Water - 2024 Remaster" must query as "Smoke On The Water". Applied to
- * queries only; stored titles stay verbatim.
+ * queries; stored titles keep remaster wording but drop official/audio noise
+ * via [stripOfficialNoise].
  */
 private val versionJunk = Regex(
     """\s*[\[(]\s*(?:\d{4}\s*)?remaster(?:ed)?(?:\s*\d{4})?\s*[)\]]""" +
@@ -34,9 +35,30 @@ private val versionJunk = Regex(
     RegexOption.IGNORE_CASE,
 )
 
-/** [raw] with remaster/version suffixes stripped for querying (stable loop). */
-internal fun searchTitle(raw: String): String {
+/**
+ * YouTube upload noise — **only when bracketed**: `(Audio)`, `(Official)`,
+ * `(Official Audio)` (`()` or `[]`, case-insensitive). Bare words like
+ * “Official Audio” in a real title are left alone.
+ */
+private val officialNoise = Regex(
+    """\s*[\[(]\s*(?:official\s+audio|official|audio)\s*[)\]]""",
+    RegexOption.IGNORE_CASE,
+)
+
+/** Drop `(Audio)` / `(Official)` / `(Official Audio)` only (loop until stable). */
+internal fun stripOfficialNoise(raw: String): String {
     var t = raw.trim()
+    while (true) {
+        val next = officialNoise.replace(t, "")
+            .trim().trimEnd('-', '–', '(', '[').trim()
+        if (next == t) return t.ifBlank { raw.trim() }
+        t = next
+    }
+}
+
+/** [raw] with official/audio noise + remaster suffixes stripped for querying. */
+internal fun searchTitle(raw: String): String {
+    var t = stripOfficialNoise(raw)
     while (true) {
         val next = versionJunk.replace(t, "")
             .trim().trimEnd('-', '–', '(', '[').trim()
@@ -216,7 +238,9 @@ class MusicMetaService(
             TrackMetadata(
                 trackKey = trackKey,
                 isrc = isrc.ifBlank { existing?.isrc ?: "" },
-                title = title,
+                // Drop (Audio)/(Official)/(Official Audio) after the search —
+                // remaster wording stays (query-only via searchTitle).
+                title = stripOfficialNoise(title),
                 artist = storedArtist,
                 album = storedAlbum,
                 artworkUrl = artUrl,
