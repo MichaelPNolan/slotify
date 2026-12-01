@@ -329,6 +329,18 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             }
         }
 
+        // Close the metadata panel if its row leaves the playlist (swipe
+        // remove, Delete marked). Leaving it open held a ghost row and the
+        // playback-follow below then swapped it to an unrelated track.
+        LaunchedEffect(infoRow, playlist.resolvedTracks) {
+            val current = infoRow ?: return@LaunchedEffect
+            val key = Matcher.trackKey(current.remote)
+            val stillThere = playlist.resolvedTracks.any {
+                Matcher.trackKey(it.remote) == key
+            }
+            if (!stillThere) infoRow = null
+        }
+
         // While the panel is open, follow playback: switch it to the track
         // that starts playing (row click, next, auto-advance). Keyed on the
         // path only so a row click's own infoRow change never races back.
@@ -491,10 +503,12 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
 
         val listState = rememberLazyListState()
         val playlistFollowTick by state.playlistFollowTick.collectAsState()
-        val activePlaylistId by state.activePlaylistId.collectAsState()
-        LaunchedEffect(playlistFollowTick, nowPlayingPath(state), matchedFiltered, unmatchedFiltered) {
+        // One-shot: only the title-tap tick restarts this. Keying on
+        // nowPlaying/list content made every track change or re-source yank
+        // the list back to the playing row mid-maintenance.
+        LaunchedEffect(playlistFollowTick) {
             if (playlistFollowTick <= 0) return@LaunchedEffect
-            if (activePlaylistId != playlistId) return@LaunchedEffect
+            if (state.activePlaylistId.value != playlistId) return@LaunchedEffect
             val np = state.nowPlaying.value ?: return@LaunchedEffect
             var offset = 0
             if (unmatchedAll.isNotEmpty()) {
@@ -1244,8 +1258,6 @@ private fun modeLabel(mode: CorrectionMode): String = when (mode) {
     CorrectionMode.BYPASS -> "Bypass"
     CorrectionMode.CUSTOM -> "Custom"
 }
-
-private fun nowPlayingPath(state: AppState): String? = state.nowPlaying.value?.path
 
 private fun rowMatchesNowPlaying(
     row: ResolvedPlaylistTrack,

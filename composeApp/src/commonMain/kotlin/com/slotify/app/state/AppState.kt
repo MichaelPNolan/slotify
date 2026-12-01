@@ -17,13 +17,22 @@ import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
 import com.slotify.app.data.readDirectorySidecar
 import com.slotify.app.data.putDirectorySidecarSong
+import com.slotify.app.data.writeDirectorySidecar
+import com.slotify.app.data.DIRECTORY_SIDECAR_FILE
 import com.slotify.app.data.readArtworkCache
 import com.slotify.app.data.writeArtworkCache
 import com.slotify.app.data.resolveSongArtwork
 import com.slotify.app.data.appMetadataStore
+import com.slotify.app.data.appBrowseArtStore
+import com.slotify.app.data.BrowseArtEntry
+import com.slotify.app.data.isUsableArtistPhotoUrl
+import com.slotify.app.data.isUsableAlbumArtUrl
+import com.slotify.app.data.BrowseArtStore
 import com.slotify.app.metadata.MusicMetaService
+import com.slotify.app.metadata.artworkProviderOf
 import com.slotify.app.metadata.isCompilationAlbumName
 import com.slotify.app.net.createHttpClient
+import com.slotify.app.ui.importLocalBrowseArt
 import io.ktor.client.call.body
 import io.ktor.client.request.get
 import com.slotify.app.data.AppRepository
@@ -36,6 +45,7 @@ import com.slotify.app.library.AUDIO_EXTENSIONS
 import com.slotify.app.library.CoverArtCache
 import com.slotify.app.library.CoverArtReader
 import com.slotify.app.library.createCoverArtReader
+import com.slotify.app.library.fileIdentity
 import com.slotify.app.library.isSongFileNameMisnamed
 import com.slotify.app.library.proposeSongFileName
 import com.slotify.app.library.LibraryScanner
@@ -250,11 +260,22 @@ class AppState(
     /** Playback-failed files held out of the index — see [quarantineFailedPlayback]. */
     private val quarantine = Quarantine(repository.loadQuarantine())
 
-    /** Consecutive open/play failures — cap so a fully-broken queue cannot thrash. */
+    /** Open/play failures since the last time audio actually ran — cap so a fully-broken queue cannot thrash. */
     private var consecutivePlayFailures = 0
+
+    /**
+     * True when *we* paused (user toggle, end of queue, failure cap). The
+     * playback watchdog only recovers from pauses we did not ask for.
+     */
+    private var intentionalPause = false
+
+    /** Bumped on every deliberate start/advance so the watchdog grace period restarts. */
+    private var playIntentAtMs = 0L
 
     private companion object {
         const val MAX_CONSECUTIVE_PLAY_FAILURES = 5
+        /** Pause must last this long with no play-intent before the watchdog acts. */
+        const val WATCHDOG_GRACE_MS = 4_000L
     }
 
     private val _library = MutableStateFlow(
@@ -308,7 +329,17 @@ class AppState(
     /** Non-mandatory track metadata sidecar (metadata.json, keyless providers). */
     val metadataStore = appMetadataStore()
     // Token read live from settings — blank skips Discogs (isAvailable=false).
-    val musicMeta = MusicMetaService(metadataStore) { _settings.value.discogsToken }
+    val musicMeta = MusicMetaService(
+        metadataStore,
+        discogsToken = { _settings.value.discogsToken },
+        lastfmApiKey = { _settings.value.lastfmApiKey },
+    )
+
+    /** Artist photos + album covers for Library Artist/Album browse views. */
+    val browseArtStore = appBrowseArtStore()
+    private val _browseArtRevision = MutableStateFlow(0)
+    /** Bumped when a browse-art fetch lands so list rows can recompose. */
+    val browseArtRevision: StateFlow<Int> = _browseArtRevision.asStateFlow()
 
     private val _metadataBatchStatus = MutableStateFlow<String?>(null)
     /** In-flight playlist metadata backfill (info panel progress). */
@@ -767,16 +798,24 @@ class AppState(
     fun toggleAlbumLock(row: ResolvedPlaylistTrack) {
         val key = Matcher.trackKey(row.remote)
         val meta = metadataStore.get(key) ?: return
-        if (!meta.albumLocked && meta.album.isBlank()) {
-            emit("Set an album name before locking")
-            return
+        val name = meta.album.trim()
+        if (!meta.albumLocked) {
+            if (name.isEmpty() || name.equals("Unknown album", ignoreCase = true)) {
+                emit("Set a real album name before locking")
+                return
+            }
         }
-        metadataStore.put(meta.copy(albumLocked = !meta.albumLocked))
+        metadataStore.put(
+            meta.copy(
+                album = if (meta.albumLocked) meta.album else name,
+                albumLocked = !meta.albumLocked,
+            ),
+        )
         // Drop any stale “Album: …” line from an earlier search — the lock
         // (or unlock) is what the panel should show now, not a old result.
         _albumSearchStatus.value = null
         if (!meta.albumLocked) {
-            emit("Album locked — art searches use “${meta.album}”")
+            emit("Album locked — artist view uses “$name”")
         } else {
             emit("Album unlocked")
         }
@@ -814,9 +853,9 @@ class AppState(
                 emit(
                     when {
                         meta.albumRejected ->
-                            "No usable album from MusicBrainz · Deezer · LRCLIB — still rejected"
+                            "No usable album from Last.fm · Deezer · MusicBrainz · LRCLIB — still rejected"
                         else ->
-                            "No album from MusicBrainz · Deezer · LRCLIB — try Edit album"
+                            "No album from Last.fm · Deezer · MusicBrainz · LRCLIB — try Edit album"
                     },
                 )
             }
@@ -865,6 +904,298 @@ class AppState(
         val current = _nowPlaying.value?.path ?: return
         if (!pathsReferToSameFile(current, path)) return
         scope.launch { reloadCoverArt(current) }
+    }
+
+    // ── Library Artist view: browse art (artist photo / album cover) ──
+
+    /** Cached URL for [artist], or null. Ignores notFound when a real URL is stored. */
+    fun artistPhotoUrl(artist: String): String? {
+        val entry = browseArtStore.artist(artist) ?: return null
+        return entry.url?.takeIf { isUsableArtistPhotoUrl(it) }
+    }
+
+    /** Cached artist bio / summary, or null. */
+    fun artistBio(artist: String): String? =
+        browseArtStore.artist(artist)?.bio?.takeIf { it.isNotBlank() }
+
+    /** Live status line for artist photo/bio lookup (null = idle). */
+    private val _artistLookupStatus = MutableStateFlow<String?>(null)
+    val artistLookupStatus: StateFlow<String?> = _artistLookupStatus.asStateFlow()
+    private var artistLookupInFlight = false
+
+    /** Cached album cover URL, or null. Accepts http(s) and local `file://`. */
+    fun albumArtUrl(artist: String, album: String): String? =
+        browseArtStore.album(artist, album)?.takeIf { !it.notFound }?.url
+            ?.takeIf { isUsableAlbumArtUrl(it) }
+
+    /**
+     * Image sources attached to [track] for the album-view **Set Album**
+     * picker: directory-sidecar remote URL, TrackMetadata artwork URL(s),
+     * the on-disk `.cover.jpg`, and imported embedded/sidecar bytes
+     * (`file://` via [importLocalBrowseArt]). Deduped, stable order.
+     */
+    suspend fun collectAlbumArtCandidates(track: LocalTrack): List<String> {
+        val out = LinkedHashSet<String>()
+        val path = runCatching {
+            com.slotify.app.data.resolveSymlinkTarget(track.filePath)
+        }.getOrDefault(track.filePath).ifBlank { track.filePath }
+
+        // Explicit per-song sidecar remote URL (external collections).
+        runCatching {
+            val f = java.io.File(path)
+            val dir = f.parentFile ?: return@runCatching null
+            readDirectorySidecar(dir)?.songs?.get(f.name)?.artworkUrl
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+
+        // Provider URLs already stored for this file.
+        metadataStore.get(panelTrackKey(track))?.artworkUrl
+            ?.takeIf { it.isNotBlank() }
+            ?.let { out.add(it) }
+        metadataStore.get("lib:${track.filePath}")?.artworkUrl
+            ?.takeIf { it.isNotBlank() }
+            ?.let { out.add(it) }
+
+        // On-disk cover cache next to the audio file.
+        runCatching {
+            val cover = com.slotify.app.data.artworkCacheFileFor(path)
+            if (cover.isFile && cover.length() > 0L) "file://${cover.absolutePath}" else null
+        }.getOrNull()?.let { out.add(it) }
+
+        // Sidecar / embedded / cover bytes → browse-cache file:// (may equal cover).
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching {
+                resolveSongArtwork(path) { p -> coverArtReader.readArt(p) }
+            }.getOrNull()
+        }
+        if (bytes != null && bytes.isNotEmpty()) {
+            importLocalBrowseArt("set-album:$path", bytes)?.let { out.add(it) }
+        }
+
+        return out.filter { isUsableAlbumArtUrl(it) }
+    }
+
+    /**
+     * Pin a user-chosen image as the browse album cover. `ensureAlbumArt`
+     * will not overwrite a stored URL on later visits.
+     */
+    fun setAlbumArt(artist: String, album: String, url: String) {
+        if (artist.isBlank() || album.isBlank() || url.isBlank()) return
+        if (!isUsableAlbumArtUrl(url)) {
+            showMessage("That image can’t be used as album art")
+            return
+        }
+        browseArtStore.putAlbum(
+            artist = artist,
+            album = album,
+            entry = BrowseArtEntry(url = url, provider = "manual", notFound = false),
+        )
+        _browseArtRevision.value++
+        showMessage("Album art updated")
+    }
+
+    /**
+     * Fetch artist photo + bio once (Last.fm → Wikipedia → Deezer — **no MusicBrainz**).
+     * Negative results are cached; status line reports start / source / outcome.
+     *
+     * **Never replaces a good photo with a blank/placeholder URL** (Last.fm
+     * default avatars, empty `#text`). [force] retries network but still keeps
+     * a previously stored usable image if the new fetch has none.
+     */
+    fun ensureArtistLookup(artist: String, force: Boolean = false) {
+        val name = artist.trim()
+        if (name.isEmpty() || name.equals("Unknown artist", ignoreCase = true)) return
+        val cached = browseArtStore.artist(name)
+        val prevPhoto = cached?.url?.takeIf { isUsableArtistPhotoUrl(it) }
+        val needPhoto = force || prevPhoto == null && cached?.notFound != true
+        val needBio = force || cached == null ||
+            (cached.bio.isNullOrBlank() && !cached.bioNotFound)
+        if (!needPhoto && !needBio) {
+            // Keep the last outcome line — do not wipe a success/failure report.
+            return
+        }
+        if (artistLookupInFlight) return
+        artistLookupInFlight = true
+        _artistLookupStatus.value = "Looking up “$name” · Last.fm · Wikipedia · Deezer…"
+        scope.launch {
+            try {
+                val lookup = musicMeta.fetchArtistLookup(name, forceRefresh = force)
+                val prev = cached ?: BrowseArtEntry()
+                val newPhoto = lookup.photoUrl?.takeIf { isUsableArtistPhotoUrl(it) }
+                // Keep prev photo unless the new one is a real usable image.
+                val mergedUrl = newPhoto ?: prevPhoto
+                val hasPhoto = mergedUrl != null
+                val stored = browseArtStore.putArtist(
+                    name,
+                    prev.copy(
+                        url = mergedUrl,
+                        provider = when {
+                            newPhoto != null ->
+                                artworkProviderOf(newPhoto) ?: hostProvider(newPhoto)
+                            else -> prev.provider.takeIf { hasPhoto } ?: prev.provider
+                        },
+                        notFound = !hasPhoto,
+                        bio = lookup.bio ?: prev.bio,
+                        bioSource = lookup.bioSource ?: prev.bioSource,
+                        bioNotFound = if (lookup.bio != null) {
+                            false
+                        } else {
+                            // Keep bioNotFound false if we already have a bio.
+                            prev.bio.isNullOrBlank()
+                        },
+                    ).copy(fetchedAtEpochMs = 0L),
+                )
+                _browseArtRevision.value++
+                val outcome = when {
+                    hasPhoto && !stored.bio.isNullOrBlank() ->
+                        "Artist info · photo+bio via ${stored.provider ?: "lastfm"}"
+                    hasPhoto ->
+                        "Photo via ${stored.provider ?: "provider"} · no bio found"
+                    !stored.bio.isNullOrBlank() ->
+                        "Bio via ${stored.bioSource ?: "Last.fm"} · no photo found"
+                    else ->
+                        "No artist info from Last.fm · Wikipedia · Deezer"
+                }
+                _artistLookupStatus.value = outcome
+                emit(outcome)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _artistLookupStatus.value = null
+                throw e
+            } catch (e: Exception) {
+                _artistLookupStatus.value = "Artist lookup failed — try again"
+                emit("Artist lookup failed — try again")
+            } finally {
+                artistLookupInFlight = false
+            }
+        }
+    }
+
+    /** List-row auto-fetch: soft cache only (no force). */
+    fun ensureArtistPhoto(artist: String) = ensureArtistLookup(artist, force = false)
+
+    /**
+     * Album cover for a browse row:
+     * 1. art already on any track’s TrackMetadata (no I/O)
+     * 2. embedded / sidecar / `.cover.jpg` next to a track file (local bytes)
+     * 3. provider query once (CAA / iTunes / Deezer)
+     */
+    fun ensureAlbumArt(artist: String, album: String, sampleTracks: List<LocalTrack>) {
+        val title = album.trim()
+        if (title.isEmpty() || title.equals("Unknown album", ignoreCase = true)) return
+        val fromTracks = sampleTracks.firstNotNullOfOrNull { t ->
+            metadataStore.get("lib:${t.filePath}")?.artworkUrl
+        }
+        if (fromTracks != null) {
+            val existing = browseArtStore.album(artist, title)
+            if (existing?.url == fromTracks) return
+            browseArtStore.putAlbum(
+                artist,
+                title,
+                BrowseArtEntry(url = fromTracks, provider = "track"),
+            )
+            _browseArtRevision.value++
+            return
+        }
+        val cached = browseArtStore.album(artist, title)
+        if (cached != null && (cached.url != null || cached.notFound)) return
+        scope.launch {
+            // Local embedded / sidecar / cover.jpg before any network.
+            val localBytes = withContext(Dispatchers.IO) {
+                sampleTracks.firstNotNullOfOrNull { t ->
+                    val path = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                    runCatching {
+                        com.slotify.app.data.resolveSongArtwork(path) { p ->
+                            coverArtReader.readArt(p)
+                        }
+                    }.getOrNull()
+                }
+            }
+            if (localBytes != null) {
+                val localUrl = importLocalBrowseArt(
+                    "album:${BrowseArtStore.normalizeArtist(artist)}:${title.lowercase()}",
+                    localBytes,
+                )
+                if (localUrl != null) {
+                    browseArtStore.putAlbum(
+                        artist,
+                        title,
+                        BrowseArtEntry(url = localUrl, provider = "local"),
+                    )
+                    _browseArtRevision.value++
+                    return@launch
+                }
+            }
+            val url = musicMeta.fetchAlbumArt(title, artist)
+            browseArtStore.putAlbum(
+                artist,
+                title,
+                BrowseArtEntry(
+                    url = url,
+                    provider = artworkProviderOf(url) ?: url?.let { hostProvider(it) },
+                    notFound = url == null,
+                ),
+            )
+            _browseArtRevision.value++
+        }
+    }
+
+    /**
+     * Fill TrackMetadata for library tracks that have none (info panel +
+     * album-art sources). Key matches TrackInfoPanel: [Matcher.trackKey] of a
+     * synthetic remote built from the file tags (falls back to legacy `lib:`).
+     */
+    fun ensureLibraryTracksMeta(tracks: List<LocalTrack>) {
+        val missing = tracks.filter { t ->
+            metadataStore.get(panelTrackKey(t)) == null &&
+                metadataStore.get("lib:${t.filePath}") == null
+        }
+        if (missing.isEmpty()) return
+        scope.launch {
+            for (t in missing) {
+                musicMeta.enrichTrack(
+                    trackKey = panelTrackKey(t),
+                    title = t.displayTitle,
+                    artist = t.displayArtist.takeIf { it != "Unknown artist" } ?: "",
+                    album = t.album,
+                    isrc = t.isrc ?: "",
+                )
+            }
+        }
+    }
+
+    /** Same key TrackInfoPanel uses for a library file (file tags → synthetic remote). */
+    fun panelTrackKey(track: LocalTrack): String = Matcher.trackKey(panelRow(track).remote)
+
+    /** Synthetic playlist-shaped row so TrackInfoPanel can run on a library file. */
+    fun panelRow(track: LocalTrack): ResolvedPlaylistTrack = ResolvedPlaylistTrack(
+        remote = RemoteTrack(
+            name = track.displayTitle,
+            artists = listOf(RemoteArtist(name = track.artist ?: "")),
+            albumName = track.album,
+            durationMs = track.durationMs,
+            trackNumber = track.trackNumber,
+            isrc = track.isrc,
+        ),
+        match = TrackMatch(local = track, confidence = 1.0, isManual = true),
+    )
+
+    /** Stored album for grouping: metadata (incl. locked) wins over file tags. */
+    fun effectiveAlbumName(track: LocalTrack): String? {
+        val meta = metadataStore.get(panelTrackKey(track))
+            ?: metadataStore.get("lib:${track.filePath}")
+        val fromMeta = meta?.album?.takeIf { it.isNotBlank() && !it.equals("Unknown album", true) }
+        return fromMeta ?: track.album?.takeIf { it.isNotBlank() }
+    }
+
+    private fun hostProvider(url: String): String? {
+        val host = url.substringAfter("://", "").substringBefore('/').lowercase()
+        return when {
+            "last.fm" in host || "lastfm" in host -> "lastfm"
+            "wikipedia.org" in host -> "wikipedia"
+            "wikimedia.org" in host -> "wikimedia"
+            "wikidata.org" in host -> "wikidata"
+            "deezer" in host -> "deezer"
+            else -> null
+        }
     }
 
     /** Load art for the backdrop: per-song sidecar → embedded → cover.jpg. */
@@ -1139,6 +1470,44 @@ class AppState(
                 }
             }
         }
+        // Successful audio resets the failure streak (Completed alone is too
+        // strict — manual skips never fire Completed, so old failures piled up).
+        // A true→false edge also restarts the watchdog grace so natural track
+        // ends are not mistaken for a stall before Completed is processed.
+        scope.launch {
+            var wasPlaying = false
+            player.snapshot.collect { snap ->
+                if (snap.isPlaying) {
+                    consecutivePlayFailures = 0
+                    intentionalPause = false
+                    wasPlaying = true
+                } else if (wasPlaying) {
+                    wasPlaying = false
+                    playIntentAtMs = nowMs()
+                }
+            }
+        }
+        // Watchdog: isPlaying fell without a user/end/cap pause and nothing
+        // restarted within the grace window — recover instead of sitting dead.
+        scope.launch {
+            while (isActive) {
+                delay(1_000)
+                val snap = player.snapshot.value
+                if (snap.isPlaying || intentionalPause) continue
+                if (_nowPlaying.value == null || queue.isEmpty()) continue
+                val sinceIntent = nowMs() - playIntentAtMs
+                if (sinceIntent < WATCHDOG_GRACE_MS) continue
+                emit("Playback stopped unexpectedly — recovering")
+                intentionalPause = false
+                playIntentAtMs = nowMs()
+                player.play()
+                // play() can no-op on a dead native player; advance forces a fresh load.
+                delay(1_500)
+                if (!player.snapshot.value.isPlaying) {
+                    advance(1, auto = true)
+                }
+            }
+        }
         // Custom threshold / correction changes must hit the *current* track
         // without requiring a restart — playAt alone would leave a stale limiter.
         scope.launch {
@@ -1273,19 +1642,32 @@ class AppState(
 
     // ── Library ──────────────────────────────────────────────────────
 
-    fun scanLibrary() {
+    /**
+     * Scan library roots and rematch playlists.
+     * [rootsOverride] = scan only those folders (sub-directory pick); null =
+     * every configured root. A partial scan **merges** — tracks outside the
+     * picked folders are never dropped (sidecars/fingerprints are keyed by
+     * path and are not rewritten by scan).
+     */
+    fun scanLibrary(rootsOverride: List<String>? = null) {
         if (_scanStatus.value?.startsWith("Scanning") == true) return
-        scope.launch { runScanAndMatch() }
+        scope.launch { runScanAndMatch(rootsOverride) }
     }
 
-    /** Scan all configured roots, persist the index, rematch every playlist. */
-    private suspend fun runScanAndMatch() {
-        val roots = _settings.value.libraryRoots
+    /** Scan configured roots (or [rootsOverride]), persist the index, rematch. */
+    private suspend fun runScanAndMatch(rootsOverride: List<String>? = null) {
+        val allRoots = _settings.value.libraryRoots
+        val roots = if (rootsOverride.isNullOrEmpty()) allRoots else rootsOverride
         if (roots.isEmpty()) {
             _scanStatus.value = "Add a music folder in Settings first"
             return
         }
-        _scanStatus.value = "Scanning ${roots.size} folder(s)…"
+        val partial = rootsOverride != null && rootsOverride.isNotEmpty()
+        _scanStatus.value = if (partial) {
+            "Scanning ${roots.size} folder(s)…"
+        } else {
+            "Scanning ${roots.size} folder(s)…"
+        }
         val result = runCatching {
             scanner.scan(roots) { line -> _scanStatus.value = line }
         }
@@ -1297,28 +1679,68 @@ class AppState(
             if (quarantine.all.size != quarantineSizeBefore) {
                 scope.launch { withContext(Dispatchers.IO) { repository.saveQuarantine(quarantine.all) } }
             }
-            val priorMarks = _library.value.associate { it.filePath to it.mark }
-            val marked = scannable.map { t -> priorMarks[t.filePath]?.let { m -> t.copy(mark = m) } ?: t }
-            _library.value = marked
-            repository.saveLibrary(marked)
-            // Fingerprint every file (content identity + tags) before rematch
-            // so playlist rows can embed them; existing entries are skipped.
+            // Preserve marks by file identity (symlink-safe).
+            val priorByIdentity = _library.value.associateBy { it.fileIdentity() }
+            val marked = scannable.map { t ->
+                priorByIdentity[t.fileIdentity()]?.mark?.let { m -> t.copy(mark = m) } ?: t
+            }
+            val library = if (partial) {
+                // Keep every existing track that lives outside the scanned folders.
+                val scannedRoots = roots.mapNotNull { raw ->
+                    runCatching { java.io.File(raw).canonicalPath }.getOrNull()
+                }
+                fun underScanned(path: String): Boolean {
+                    val c = runCatching { java.io.File(path).canonicalPath }.getOrDefault(path)
+                    return scannedRoots.any { r ->
+                        c == r || c.startsWith(r + java.io.File.separator)
+                    }
+                }
+                val outside = _library.value.filterNot { underScanned(it.filePath) }
+                (outside + marked).distinctBy { it.fileIdentity() }
+            } else {
+                marked.distinctBy { it.fileIdentity() }
+            }
+            _library.value = library
+            repository.saveLibrary(library)
+            // Fingerprint every file (content identity + tags) before rematch.
+            // ensure() keeps an existing fingerprint — never overwrites sidecars.
             runCatching {
                 withContext(Dispatchers.IO) {
-                    marked.forEach { t ->
+                    library.forEach { t ->
                         fingerprintsStore.ensure(t.filePath, TrackTags.from(t))
                     }
                 }
             }
-            _scanStatus.value = "Indexed ${marked.size} file(s)"
+            _scanStatus.value = if (partial) {
+                "Indexed ${library.size} file(s) · folder scan kept the rest"
+            } else {
+                "Indexed ${library.size} file(s)"
+            }
             if (_playlists.value.isNotEmpty()) {
-                _scanStatus.value = "Matching ${_playlists.value.size} playlist(s)…"
+                _scanStatus.value = if (partial) {
+                    "Matching ${_playlists.value.size} playlist(s)…"
+                } else {
+                    "Matching ${_playlists.value.size} playlist(s)…"
+                }
                 rematchAll()
-                _scanStatus.value = "Indexed ${marked.size} file(s) · matches refreshed"
+                _scanStatus.value = if (partial) {
+                    "Folder scan done · ${library.size} file(s) · matches refreshed"
+                } else {
+                    "Indexed ${library.size} file(s) · matches refreshed"
+                }
             }
         }.onFailure { e ->
             _scanStatus.value = "Scan failed: ${e.message}"
         }
+    }
+
+    /** Open a folder picker and scan only that subtree (merge into library). */
+    fun scanPickedFolder() {
+        if (_scanStatus.value?.startsWith("Scanning") == true) return
+        val initial = _settings.value.libraryRoots.firstOrNull()
+        val path = pickDirectory(initial) ?: return
+        if (path.isBlank()) return
+        scanLibrary(listOf(path))
     }
 
     // ── YouTube fetch (unmatched tracks → local file) ────────────────
@@ -1339,23 +1761,27 @@ class AppState(
     }
 
     /**
-     * Staging dir for raw YouTube downloads: `<settings music root>/downloads`
-     * (e.g. `/sdcard/Music/downloads` on the phone). Creates `downloads` if
-     * missing — temporary only. Completed files are promoted into the Slotify
-     * folder (user, 2026-11-29), with a music-root fallback when that folder
-     * is not writable.
+     * Where finished Slotify downloads land: Settings → Download folder when
+     * set, else the managed Slotify music dir. Blank settings path falls back.
+     */
+    fun downloadTargetDir(): String {
+        val configured = _settings.value.downloadFolder.trim().trimEnd('/')
+        if (configured.isNotEmpty()) return configured
+        return com.slotify.app.data.defaultSlotifyMusicDir()
+    }
+
+    /**
+     * Staging dir for raw YouTube downloads.
+     *
+     * - Custom **Download folder** (Settings): that folder directly (yt-dlp
+     *   writes in; promote only renames to the final base name).
+     * - Default: `<music root>/downloads` so staging stays temporary until
+     *   the file is promoted into the Slotify folder.
+     *
+     * Creates the folder when missing. Also ensures a library root covers
+     * the path so the new file is indexed on the next scan / single-file index.
      */
     fun youtubeDownloadDir(): String {
-        val musicRoot = musicRootFromSettings()
-        val roots = _settings.value.libraryRoots
-        val covered = roots.any { root ->
-            val r = root.trimEnd('/')
-            musicRoot == r || musicRoot.startsWith("$r/")
-        }
-        if (!covered) {
-            updateSettings { it.copy(libraryRoots = it.libraryRoots + musicRoot) }
-        }
-
         fun probe(dir: java.io.File): String? = runCatching {
             if (!dir.isDirectory) dir.mkdirs()
             if (!dir.isDirectory) return null
@@ -1365,16 +1791,36 @@ class AppState(
             dir.absolutePath
         }.getOrNull()
 
+        fun ensureCovered(path: String) {
+            val roots = _settings.value.libraryRoots
+            val covered = roots.any { root ->
+                val r = root.trimEnd('/')
+                path == r || path.startsWith("$r/")
+            }
+            if (!covered) {
+                updateSettings { it.copy(libraryRoots = it.libraryRoots + path) }
+            }
+        }
+
+        val configured = _settings.value.downloadFolder.trim().trimEnd('/')
+        if (configured.isNotEmpty()) {
+            val hit = probe(java.io.File(configured))
+                ?: error(
+                    "Download folder not writable: $configured. " +
+                        "Fix the path in Settings → Download folder, then retry.",
+                )
+            ensureCovered(hit)
+            return hit
+        }
+
+        val musicRoot = musicRootFromSettings()
+        ensureCovered(musicRoot)
         val downloads = java.io.File(musicRoot, "downloads")
-        val candidates = listOf(
-            downloads,
-            // Scoped storage may block subdirs — fall back to the music root itself.
-            java.io.File(musicRoot),
-        )
-        candidates.firstNotNullOfOrNull { probe(it) }?.let { return it }
+        listOf(downloads, java.io.File(musicRoot))
+            .firstNotNullOfOrNull { probe(it) }
+            ?.let { return it }
 
         // EPERM / scoped storage: READ_MEDIA_AUDIO is not a write grant.
-        // Launch the system UI (All files access / WRITE_EXTERNAL_STORAGE).
         if (!hasSharedMusicWriteAccess()) {
             requestSharedMusicWriteAccess()
             error(
@@ -1389,36 +1835,39 @@ class AppState(
     }
 
     /**
-     * Move a finished download out of `<music>/downloads` into the music root
-     * under its final `Artist - Title.ext` name. Already at the root → no-op.
+     * Move a finished download into the download target (custom Download
+     * folder or the managed Slotify dir) under its final `Artist - Title.ext`
+     * name. Already at the target → no-op.
      */
     private fun promoteFromStaging(stagedPath: String): String {
-        val musicRoot = musicRootFromSettings()
         val staged = java.io.File(stagedPath)
         if (!staged.isFile) return stagedPath
         val parent = staged.parentFile?.absolutePath
+        val targetRoot = java.io.File(downloadTargetDir())
+        val musicRoot = musicRootFromSettings()
+        // Staging under the music root, or yt-dlp wrote straight to the music
+        // root (scoped-storage fallback) — both mean "just downloaded".
         val downloads = java.io.File(musicRoot, "downloads").absolutePath
         val conversions = java.io.File(musicRoot, "conversions").absolutePath
-        // Staging, or the scoped-storage fallback where yt-dlp wrote straight
-        // to the music root — both mean "just downloaded".
+        val custom = _settings.value.downloadFolder.trim().trimEnd('/')
+        val customStaging = custom.isNotEmpty() && parent == java.io.File(custom).absolutePath
         val promotable = parent == downloads ||
             parent == conversions ||
-            parent == java.io.File(musicRoot).absolutePath
+            parent == java.io.File(musicRoot).absolutePath ||
+            customStaging
         if (!promotable) return staged.absolutePath
+        // Already sitting in the configured target under a final name.
+        if (parent == targetRoot.absolutePath) return staged.absolutePath
 
-        // Finished downloads belong in the Slotify folder (user, 2026-11-29);
-        // downloads/ is temporary only. Fall back to the music root when the
-        // Slotify folder is missing or unwritable (scoped storage pre-grant).
-        val slotify = java.io.File(com.slotify.app.data.defaultSlotifyMusicDir())
-        val targetRoot = runCatching {
-            slotify.mkdirs()
-            val probe = java.io.File(slotify, ".slotify-write-test")
+        val resolvedTarget = runCatching {
+            targetRoot.mkdirs()
+            val probe = java.io.File(targetRoot, ".slotify-write-test")
             probe.writeText("ok")
             probe.delete()
-            if (slotify.isDirectory) slotify else java.io.File(musicRoot)
+            if (targetRoot.isDirectory) targetRoot else java.io.File(musicRoot)
         }.getOrElse { java.io.File(musicRoot) }
 
-        val dest = java.io.File(targetRoot, staged.name)
+        val dest = java.io.File(resolvedTarget, staged.name)
         if (dest.absolutePath == staged.absolutePath) return staged.absolutePath
         if (dest.exists()) {
             // Same final name already present — keep staged copy as alternate take.
@@ -2539,6 +2988,7 @@ class AppState(
         if (_ui.value.detailPlaylistId == id) closePlaylistDetail()
         if (_activePlaylistId.value == id) {
             persistPlaybackProgress()
+            intentionalPause = true
             player.pause()
             _activePlaylistId.value = null
         }
@@ -2840,6 +3290,67 @@ class AppState(
     /** Short UI message for controls without a status line (S9 Find current). */
     fun showMessage(text: String) = emit(text)
 
+    /**
+     * Write artist/album into the files’ own tags (blank fields left alone),
+     * then re-index those paths so Artist/Directory views update immediately.
+     * SAF `content://` URIs are skipped — jaudiotagger cannot write them.
+     */
+    fun applyFileTags(paths: List<String>, artist: String?, album: String?) {
+        val cleanArtist = artist?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanAlbum = album?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanArtist == null && cleanAlbum == null) {
+            showMessage("Enter an artist or album to write")
+            return
+        }
+        val targets = paths.filter { it.isNotBlank() && !it.startsWith("content://") }.distinct()
+        if (targets.isEmpty()) {
+            showMessage("No writable files to tag")
+            return
+        }
+        scope.launch {
+            _scanStatus.value = "Writing tags (${targets.size} file(s))…"
+            var ok = 0
+            withContext(Dispatchers.IO) {
+                for (path in targets) {
+                    val wrote = writeAudioMetadata(
+                        path = path,
+                        title = null,
+                        artist = cleanArtist,
+                        album = cleanAlbum,
+                        isrc = null,
+                    )
+                    if (wrote) ok++
+                }
+            }
+            val refreshed = withContext(Dispatchers.IO) {
+                targets.mapNotNull { p -> runCatching { scanner.readTrack(p) }.getOrNull() }
+            }
+            if (refreshed.isNotEmpty()) {
+                val byPath = refreshed.associateBy { it.filePath }
+                _library.value = _library.value.map { t ->
+                    byPath[t.filePath]?.let { fresh -> fresh.copy(mark = t.mark) } ?: t
+                }
+                withContext(Dispatchers.IO) {
+                    repository.saveLibrary(_library.value)
+                    for (fresh in refreshed) {
+                        val tags = TrackTags.from(fresh)
+                        val existing = fingerprintsStore.entry(fresh.filePath)
+                        if (existing != null) {
+                            fingerprintsStore.put(fresh.filePath, existing.fingerprint, tags)
+                        } else {
+                            fingerprintsStore.ensure(fresh.filePath, tags)
+                        }
+                    }
+                }
+            }
+            _scanStatus.value = when {
+                ok == targets.size -> "Tagged $ok file(s)"
+                ok == 0 -> "Tag write failed for ${targets.size} file(s)"
+                else -> "Tagged $ok of ${targets.size} file(s)"
+            }
+        }
+    }
+
     /** Delete every library row marked DELETE: files off disk, rows out of
      *  the index, then rematch playlists against what remains. */
     fun deleteMarkedLibraryFiles() {
@@ -2987,36 +3498,86 @@ class AppState(
      * Playback failed (corrupt/unreadable file): heal off the hot path —
      * quarantine + reset rows in the background — then skip to the next
      * track immediately so playback never pauses on the bad file.
-     * A short consecutive-failure cap stops a fully-broken queue from
-     * thrashing (shuffle would otherwise reshuffle and retry forever).
+     * A short failure cap stops a fully-broken queue from thrashing; the
+     * streak clears as soon as any track actually plays (see snapshot collector).
      */
     private fun handlePlaybackFailure(event: PlayerEvent.Failed) {
-        val failedPath = event.path
-            ?: _nowPlaying.value?.path
-            ?: queue.getOrNull(queueIndex)?.path
-        val failedName = _nowPlaying.value?.title
-            ?: failedPath?.substringAfterLast('/')
-            ?: "Track"
-        // Stale duplicate (Android can emit error + load-fail for one file):
-        // we already skipped past it — nowPlaying is a different path.
         val currentPath = _nowPlaying.value?.path
-        if (event.path != null && currentPath != null && event.path != currentPath) return
+            ?: queue.getOrNull(queueIndex)?.path
+        val eventPath = event.path
+        // Stale / mis-attributed error (Android error+load-fail for one file;
+        // platform may report the *next* path after we already advanced).
+        if (eventPath != null && currentPath != null && !pathsReferToSameFile(eventPath, currentPath)) {
+            return
+        }
+        // Only heal a path the platform actually named — a null-path error
+        // cannot be attributed safely, so never quarantine on it.
+        val healPath = eventPath
+        val failedName = _nowPlaying.value?.title
+            ?: healPath?.substringAfterLast('/')
+            ?: "Track"
 
         consecutivePlayFailures++
         _messages.tryEmit(event.message)
 
-        if (failedPath != null) {
-            // Heal does not block the skip — advance runs in this frame.
-            scope.launch { quarantineFailedPlayback(failedPath, failedName) }
+        // Purge the dead path *before* advancing so a shuffle-cycle reshuffle
+        // cannot put the file we are about to delete back into play order.
+        var purgedCurrent = false
+        if (healPath != null) {
+            purgedCurrent = queueIndex in queue.indices &&
+                pathsReferToSameFile(queue[queueIndex].path, healPath)
+            dropQueuePaths(healPath)
         }
 
         if (consecutivePlayFailures >= MAX_CONSECUTIVE_PLAY_FAILURES) {
+            intentionalPause = true
             player.pause()
+            if (healPath != null) {
+                scope.launch { quarantineFailedPlayback(healPath, failedName) }
+            }
             emit("Too many files failed to play — stopped")
             return
         }
-        advance(1, auto = true)
+
+        if (healPath != null) {
+            scope.launch { quarantineFailedPlayback(healPath, failedName) }
+        }
+
+        when {
+            // Dropping the current entry left queueIndex on the next track.
+            purgedCurrent && queueIndex in queue.indices -> {
+                playAt(queueIndex)
+                persistPlaybackProgress()
+            }
+            purgedCurrent -> {
+                // Nothing left after the purge.
+                intentionalPause = true
+                player.pause()
+            }
+            else -> advance(1, auto = true)
+        }
     }
+
+    /** Remove every queue entry for [path] and keep [queueIndex] on the same (or next) track. */
+    private fun dropQueuePaths(path: String) {
+        if (queue.isEmpty()) return
+        val currentKey = queue.getOrNull(queueIndex)?.trackKey
+        val removingCurrent = queueIndex in queue.indices &&
+            pathsReferToSameFile(queue[queueIndex].path, path)
+        val next = queue.filterNot { pathsReferToSameFile(it.path, path) }
+        if (next.size == queue.size) return
+        queue = next
+        queueIndex = when {
+            queue.isEmpty() -> -1
+            removingCurrent -> queueIndex.coerceIn(0, queue.lastIndex)
+            currentKey != null -> queue.indexOfFirst { it.trackKey == currentKey }
+                .takeIf { it >= 0 } ?: queueIndex.coerceIn(0, queue.lastIndex)
+            else -> queueIndex.coerceIn(0, queue.lastIndex)
+        }
+        publishQueue()
+    }
+
+    private fun nowMs(): Long = nowEpochMs()
 
     /**
      * Playback failed (corrupt/unreadable file): drop it from the library
@@ -3140,19 +3701,9 @@ class AppState(
         if (pathsReferToSameFile(target.path, case.oldPath)) return fail("Name unchanged — edit it first")
         if (target.exists()) return fail("“$name” already exists in this folder")
 
-        // 1. Find every playlist row linked to this file BEFORE renaming.
-        val linkedRows: Map<String, Set<Int>> = _playlists.value.associate { pl ->
-            pl.id to pl.resolvedTracks
-                .mapIndexedNotNull { i, row ->
-                    val p = row.match?.local?.filePath
-                    if (p != null && pathsReferToSameFile(p, case.oldPath)) i else null
-                }
-                .toSet()
-        }
-
         scope.launch {
             if (_fixNames.value?.current != case) return@launch
-            // 2. Rename on disk (IO).
+            // Rename on disk, then rebind every path-keyed record (IO + saves).
             val renamed = withContext(Dispatchers.IO) {
                 runCatching { oldFile.renameTo(target) }.getOrDefault(false)
             }
@@ -3160,77 +3711,7 @@ class AppState(
                 fail("Rename failed — check storage access")
                 return@launch
             }
-            val newPath = target.path
-
-            // 3a. Library index row (alias-safe).
-            _library.value = _library.value.map { t ->
-                if (!pathsReferToSameFile(t.filePath, case.oldPath)) t else t.copy(
-                    filePath = newPath,
-                    displayPath = if (t.displayPath != null &&
-                        pathsReferToSameFile(t.displayPath, case.oldPath)
-                    ) {
-                        newPath
-                    } else {
-                        t.displayPath
-                    },
-                )
-            }
-
-            // 3b. Playlist matches found in step 1.
-            _playlists.value = _playlists.value.map { pl ->
-                val hit = linkedRows[pl.id].orEmpty()
-                if (hit.isEmpty()) return@map pl
-                pl.copy(
-                    resolvedTracks = pl.resolvedTracks.mapIndexed { i, row ->
-                        val m = if (i in hit) row.match else null
-                        if (m == null) row else row.copy(
-                            match = m.copy(
-                                local = m.local.copy(
-                                    filePath = newPath,
-                                    displayPath = if (m.local.displayPath != null &&
-                                        pathsReferToSameFile(m.local.displayPath, case.oldPath)
-                                    ) {
-                                        newPath
-                                    } else {
-                                        m.local.displayPath
-                                    },
-                                ),
-                            ),
-                        )
-                    },
-                )
-            }
-
-            // 3c. Manual pins (alias-safe).
-            val links = _manualLinks.value
-            val updatedLinks = links.copy(
-                byPlaylist = links.byPlaylist.mapValues { (_, tracks) ->
-                    tracks.mapValues { (_, p) ->
-                        if (pathsReferToSameFile(p, case.oldPath)) newPath else p
-                    }
-                },
-            )
-            if (updatedLinks != links) _manualLinks.value = updatedLinks
-
-            // 3d. Live queue + now-playing.
-            val newResolved = com.slotify.app.data.resolveSymlinkTarget(newPath)
-            queue = queue.map { e ->
-                if (pathsReferToSameFile(e.path, case.oldPath)) e.copy(path = newResolved) else e
-            }
-            publishQueue()
-            _nowPlaying.value = _nowPlaying.value?.let { np ->
-                if (pathsReferToSameFile(np.path, case.oldPath)) np.copy(path = newResolved) else np
-            }
-
-            // Persist BEFORE advancing — a lost save must never strand links.
-            withContext(Dispatchers.IO) {
-                repository.saveLibrary(_library.value)
-                repository.savePlaylists(_playlists.value)
-                repository.saveManualLinks(_manualLinks.value)
-            }
-
-            // Safety net: anything still pointing at a missing file → unsourced.
-            healMissingMatches()
+            rebindAudioPath(case.oldPath, target.path)
 
             val cur = _fixNames.value ?: return@launch
             if (cur.current != case) return@launch
@@ -3239,6 +3720,201 @@ class AppState(
                 renamedCount = cur.renamedCount + 1,
                 error = null,
             )
+        }
+    }
+
+    /**
+     * Rewrite every path-keyed record from [oldPath] to [newPath] (rename or
+     * move): library rows, playlist matches, manual pins, live queue /
+     * now-playing, and fingerprint keys. Persists, then heals anything still
+     * pointing at a missing file. Callers must have already moved the file
+     * on disk.
+     */
+    private suspend fun rebindAudioPath(oldPath: String, newPath: String) {
+        // Library index row (alias-safe).
+        _library.value = _library.value.map { t ->
+            if (!pathsReferToSameFile(t.filePath, oldPath)) t else t.copy(
+                filePath = newPath,
+                displayPath = if (t.displayPath != null &&
+                    pathsReferToSameFile(t.displayPath, oldPath)
+                ) {
+                    newPath
+                } else {
+                    t.displayPath
+                },
+            )
+        }
+
+        // Playlist matches.
+        _playlists.value = _playlists.value.map { pl ->
+            pl.copy(
+                resolvedTracks = pl.resolvedTracks.map { row ->
+                    val m = row.match ?: return@map row
+                    if (!pathsReferToSameFile(m.local.filePath, oldPath)) return@map row
+                    row.copy(
+                        match = m.copy(
+                            local = m.local.copy(
+                                filePath = newPath,
+                                displayPath = if (m.local.displayPath != null &&
+                                    pathsReferToSameFile(m.local.displayPath, oldPath)
+                                ) {
+                                    newPath
+                                } else {
+                                    m.local.displayPath
+                                },
+                            ),
+                        ),
+                    )
+                },
+            )
+        }
+
+        // Manual pins.
+        val links = _manualLinks.value
+        val updatedLinks = links.copy(
+            byPlaylist = links.byPlaylist.mapValues { (_, tracks) ->
+                tracks.mapValues { (_, p) ->
+                    if (pathsReferToSameFile(p, oldPath)) newPath else p
+                }
+            },
+        )
+        if (updatedLinks != links) _manualLinks.value = updatedLinks
+
+        // Live queue + now-playing.
+        val newResolved = com.slotify.app.data.resolveSymlinkTarget(newPath)
+        queue = queue.map { e ->
+            if (pathsReferToSameFile(e.path, oldPath)) e.copy(path = newResolved) else e
+        }
+        publishQueue()
+        _nowPlaying.value = _nowPlaying.value?.let { np ->
+            if (pathsReferToSameFile(np.path, oldPath)) np.copy(path = newResolved) else np
+        }
+
+        // Fingerprint reverse-lookup keys off path — re-key so findByFingerprint
+        // returns the live file after a move.
+        runCatching { fingerprintsStore.movePath(oldPath, newPath) }
+
+        withContext(Dispatchers.IO) {
+            repository.saveLibrary(_library.value)
+            repository.savePlaylists(_playlists.value)
+            repository.saveManualLinks(_manualLinks.value)
+        }
+
+        healMissingMatches()
+    }
+
+    /**
+     * Move audio files into [destDir] on disk, then rebind every path-keyed
+     * record so playlist pins/matches follow (Folder view → Move).
+     * Companion `.cover.jpg` and directory sidecar entries travel with each file.
+     * SAF `content://` paths are skipped.
+     */
+    fun moveTracksToDirectory(filePaths: List<String>, destDir: String) {
+        val dest = java.io.File(destDir.trim())
+        if (destDir.isBlank()) {
+            showMessage("Pick a destination folder")
+            return
+        }
+        val sources = filePaths
+            .filter { it.isNotBlank() && !it.startsWith("content://") }
+            .distinct()
+        if (sources.isEmpty()) {
+            showMessage("No movable files")
+            return
+        }
+        scope.launch {
+            _scanStatus.value = "Moving ${sources.size} file(s)…"
+            var moved = 0
+            var skipped = 0
+            var failed = 0
+            val renames = mutableListOf<Pair<String, String>>()
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    dest.mkdirs()
+                    val probe = java.io.File(dest, ".slotify-write-test")
+                    probe.writeText("ok")
+                    probe.delete()
+                }.onFailure {
+                    withContext(Dispatchers.Main) {
+                        _scanStatus.value = "Move failed — destination not writable"
+                    }
+                    return@withContext
+                }
+                val destCanonical = runCatching { dest.canonicalPath }.getOrDefault(dest.absolutePath)
+                for (oldPath in sources) {
+                    val oldFile = java.io.File(oldPath)
+                    if (!oldFile.isFile) {
+                        failed++
+                        continue
+                    }
+                    val src = runCatching { oldFile.canonicalFile }.getOrDefault(oldFile)
+                    val srcParent = runCatching { src.parentFile?.canonicalPath }
+                        .getOrNull()
+                    if (srcParent == destCanonical) {
+                        skipped++
+                        continue
+                    }
+                    val target = java.io.File(dest, src.name)
+                    if (target.exists()) {
+                        failed++
+                        continue
+                    }
+                    // Companions first so a failed audio rename leaves them behind
+                    // rather than orphaned in the destination.
+                    val cover = java.io.File(src.parentFile, src.name + ".cover.jpg")
+                    if (cover.isFile) {
+                        val destCover = java.io.File(dest, cover.name)
+                        if (!destCover.exists()) runCatching { cover.renameTo(destCover) }
+                    }
+                    val songName = src.name
+                    val srcDir = src.parentFile
+                    if (srcDir != null) {
+                        runCatching {
+                            val song = readDirectorySidecar(srcDir)?.songs?.get(songName)
+                            if (song != null) {
+                                putDirectorySidecarSong(dest, songName, song)
+                                val current = readDirectorySidecar(srcDir)
+                                if (current != null) {
+                                    val next = current.copy(songs = current.songs - songName)
+                                    if (next.songs.isNotEmpty()) {
+                                        writeDirectorySidecar(srcDir, next)
+                                    } else {
+                                        java.io.File(srcDir, DIRECTORY_SIDECAR_FILE).delete()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val ok = runCatching {
+                        if (src.renameTo(target)) {
+                            true
+                        } else {
+                            src.copyTo(target, overwrite = false)
+                            src.delete()
+                            true
+                        }
+                    }.getOrDefault(false)
+                    if (ok) {
+                        renames += oldPath to target.absolutePath
+                        // Canonical path may differ from the library’s stored path.
+                        if (src.absolutePath != oldPath) {
+                            renames += src.absolutePath to target.absolutePath
+                        }
+                        moved++
+                    } else {
+                        failed++
+                    }
+                }
+            }
+            for ((old, new) in renames) {
+                rebindAudioPath(old, new)
+            }
+            _scanStatus.value = when {
+                failed == 0 && skipped == sources.size -> "Files already in that folder"
+                failed == 0 -> "Moved $moved file(s) · playlist links kept"
+                moved == 0 -> "Move failed for $failed file(s)"
+                else -> "Moved $moved file(s); $failed failed"
+            }
         }
     }
 
@@ -3840,9 +4516,12 @@ class AppState(
         if (sameRowLoaded) {
             if (player.snapshot.value.isPlaying) {
                 persistPlaybackProgress()
+                intentionalPause = true
                 player.pause()
                 emit("Paused — press play to resume")
             } else {
+                intentionalPause = false
+                playIntentAtMs = nowMs()
                 player.play()
             }
             return
@@ -3862,6 +4541,7 @@ class AppState(
             player.snapshot.value.isPlaying
         if (playingThis) {
             persistPlaybackProgress()
+            intentionalPause = true
             player.pause()
             emit("Paused — press play to resume")
             return
@@ -3873,6 +4553,8 @@ class AppState(
             queue.isNotEmpty() &&
             queueIndex in queue.indices
         ) {
+            intentionalPause = false
+            playIntentAtMs = nowMs()
             player.play()
             return
         }
@@ -4271,8 +4953,11 @@ class AppState(
         if (_nowPlaying.value == null) return
         if (player.snapshot.value.isPlaying) {
             persistPlaybackProgress()
+            intentionalPause = true
             player.pause()
         } else {
+            intentionalPause = false
+            playIntentAtMs = nowMs()
             player.play()
         }
     }
@@ -4354,6 +5039,7 @@ class AppState(
             }
             if (key == null) {
                 persistPlaybackProgress()
+                intentionalPause = true
                 player.pause()
                 if (!auto) emit("No more songs to play")
                 return
@@ -4361,6 +5047,7 @@ class AppState(
             val entry = queue.find { it.trackKey == key } ?: queueEntryForKey(key)
             if (entry == null) {
                 persistPlaybackProgress()
+                intentionalPause = true
                 player.pause()
                 if (!auto) emit("Cannot load the next song")
                 return
@@ -4396,6 +5083,7 @@ class AppState(
         if (target !in queue.indices) {
             if (auto) {
                 persistPlaybackProgress()
+                intentionalPause = true
                 player.pause()
                 // Keep queue + index so the user can resume from here.
             } else {
@@ -4425,11 +5113,15 @@ class AppState(
         publishQueue()
         markPlayed(entry)
         _nowPlaying.value = NowPlaying(entry.title, entry.artist, entry.path)
+        intentionalPause = false
+        playIntentAtMs = nowMs()
         // Correction before load so VLC can attach media filters on start;
         // Android stores pending* and applies on prepare (unchanged).
         applyLoudnessToPlayer(entry.path)
         player.load(entry.path, startPaused = seekToMs > 0)
         if (seekToMs > 0) {
+            // Loaded paused for resume — user must press Play; watchdog stands down.
+            intentionalPause = true
             scope.launch {
                 repeat(40) {
                     delay(100)

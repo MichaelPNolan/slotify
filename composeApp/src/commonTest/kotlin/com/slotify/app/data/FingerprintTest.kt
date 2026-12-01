@@ -117,4 +117,34 @@ class FingerprintTest {
             file.delete()
         }
     }
+
+    @Test
+    fun movePathRekeysEntryToLiveFile() {
+        var stored: String? = null
+        val store = FingerprintsStore(
+            read = { stored },
+            write = { stored = it },
+            now = { 3L },
+        )
+        val content = ByteArray(80_000) { (it % 13).toByte() }
+        val a = tempFile("fp-move-a", content)
+        try {
+            val fp = computeFingerprint(a.absolutePath)!!
+            store.put(a.absolutePath, fp, TrackTags(artist = "Queen"))
+            val dest = File.createTempFile("fp-move-b", ".mp3").also { it.writeBytes(content) }
+            try {
+                val moved = store.movePath(a.absolutePath, dest.absolutePath)
+                assertNotNull(moved)
+                assertEquals(dest.absolutePath, moved!!.path)
+                assertEquals(fp, moved.fingerprint)
+                assertEquals("Queen", store.entry(dest.absolutePath)?.tags?.artist)
+                assertNull(store.entry(a.absolutePath))
+                assertEquals(dest.absolutePath, store.findByFingerprint(fp)?.path)
+            } finally {
+                dest.delete()
+            }
+        } finally {
+            a.delete()
+        }
+    }
 }

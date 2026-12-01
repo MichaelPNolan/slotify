@@ -58,17 +58,19 @@ public class LastFmProvider(
     override val isAvailable: Boolean get() = apiKeyProvider().isNotBlank()
 
     override val capabilities: List<ProviderCapability> = listOf(
+        // Primary Last.fm slots — above Wikipedia (bio/desc 100) and Deezer photo (60).
+        ProviderCapability(EnrichmentType.ARTIST_BIO, priority = 120),
+        ProviderCapability(EnrichmentType.ARTIST_PHOTO, priority = 110),
+        ProviderCapability(EnrichmentType.ALBUM_DESCRIPTION, priority = 120),
+        ProviderCapability(EnrichmentType.ALBUM_METADATA, priority = 110),
+        ProviderCapability(EnrichmentType.ALBUM_ART, priority = 70),
+        ProviderCapability(EnrichmentType.TRACK_METADATA, priority = 120),
+        ProviderCapability(EnrichmentType.GENRE, priority = 110),
         ProviderCapability(EnrichmentType.SIMILAR_ARTISTS, priority = 100),
-        ProviderCapability(EnrichmentType.GENRE, priority = 100),
-        ProviderCapability(EnrichmentType.ARTIST_BIO, priority = 50),
         ProviderCapability(EnrichmentType.ARTIST_POPULARITY, priority = 100),
         ProviderCapability(EnrichmentType.ARTIST_TOP_TRACKS, priority = 100),
         ProviderCapability(EnrichmentType.SIMILAR_TRACKS, priority = 100),
         ProviderCapability(EnrichmentType.TRACK_POPULARITY, priority = 100),
-        ProviderCapability(EnrichmentType.ALBUM_METADATA, priority = 40),
-        // Below Wikipedia's keyless ALBUM_DESCRIPTION (priority 100): same priority relationship
-        // ARTIST_BIO has to Wikipedia's.
-        ProviderCapability(EnrichmentType.ALBUM_DESCRIPTION, priority = 50),
     )
 
     override suspend fun enrich(
@@ -77,29 +79,36 @@ public class LastFmProvider(
     ): EnrichmentResult {
         if (!isAvailable) return EnrichmentResult.NotFound(type, id)
 
-        // ALBUM_METADATA and ALBUM_DESCRIPTION require a ForAlbum request
-        if (type == EnrichmentType.ALBUM_METADATA || type == EnrichmentType.ALBUM_DESCRIPTION) {
+        // ALBUM_METADATA / ALBUM_DESCRIPTION / ALBUM_ART require a ForAlbum request
+        if (type == EnrichmentType.ALBUM_METADATA ||
+            type == EnrichmentType.ALBUM_DESCRIPTION ||
+            type == EnrichmentType.ALBUM_ART
+        ) {
             val albumRequest = request as? EnrichmentRequest.ForAlbum
                 ?: return EnrichmentResult.NotFound(type, id)
             return try {
-                if (type == EnrichmentType.ALBUM_METADATA) {
-                    enrichAlbumMetadata(albumRequest, type)
-                } else {
-                    enrichAlbumDescription(albumRequest, type)
+                when (type) {
+                    EnrichmentType.ALBUM_METADATA -> enrichAlbumMetadata(albumRequest, type)
+                    EnrichmentType.ALBUM_ART -> enrichAlbumArt(albumRequest, type)
+                    else -> enrichAlbumDescription(albumRequest, type)
                 }
             } catch (e: Exception) {
                 mapError(type, e)
             }
         }
 
-        // SIMILAR_TRACKS and TRACK_POPULARITY require a ForTrack request; all others require ForArtist
-        if (type == EnrichmentType.SIMILAR_TRACKS || type == EnrichmentType.TRACK_POPULARITY) {
+        // SIMILAR_TRACKS / TRACK_POPULARITY / TRACK_METADATA require a ForTrack request
+        if (type == EnrichmentType.SIMILAR_TRACKS ||
+            type == EnrichmentType.TRACK_POPULARITY ||
+            type == EnrichmentType.TRACK_METADATA
+        ) {
             val trackRequest = request as? EnrichmentRequest.ForTrack
                 ?: return EnrichmentResult.NotFound(type, id)
             return try {
                 when (type) {
                     EnrichmentType.SIMILAR_TRACKS -> enrichSimilarTracks(trackRequest, type)
                     EnrichmentType.TRACK_POPULARITY -> enrichTrackPopularity(trackRequest, type)
+                    EnrichmentType.TRACK_METADATA -> enrichTrackMetadata(trackRequest, type)
                     else -> EnrichmentResult.NotFound(type, id)
                 }
             } catch (e: Exception) {
@@ -115,6 +124,7 @@ public class LastFmProvider(
                 EnrichmentType.SIMILAR_ARTISTS -> enrichSimilarArtists(artistRequest, type)
                 EnrichmentType.GENRE -> enrichGenre(artistRequest, type)
                 EnrichmentType.ARTIST_BIO -> enrichBio(artistRequest, type)
+                EnrichmentType.ARTIST_PHOTO -> enrichArtistPhoto(artistRequest, type)
                 EnrichmentType.ARTIST_POPULARITY -> enrichPopularity(artistRequest, type)
                 EnrichmentType.ARTIST_TOP_TRACKS -> enrichTopTracks(artistRequest, type)
                 else -> EnrichmentResult.NotFound(type, id)
@@ -151,6 +161,40 @@ public class LastFmProvider(
         val bio = info.bio ?: return EnrichmentResult.NotFound(type, id)
         val biography = LastFmMapper.toBiography(bio) ?: return EnrichmentResult.NotFound(type, id)
         return success(biography, type)
+    }
+
+    /** Same `artist.getinfo` payload as the bio — memoized per call scope. */
+    private suspend fun enrichArtistPhoto(
+        request: EnrichmentRequest.ForArtist,
+        type: EnrichmentType,
+    ): EnrichmentResult {
+        val info = getArtistInfo(request.name)
+            ?: return EnrichmentResult.NotFound(type, id)
+        val art = LastFmMapper.toArtistPhoto(info)
+            ?: return EnrichmentResult.NotFound(type, id)
+        return success(art, type)
+    }
+
+    private suspend fun enrichAlbumArt(
+        request: EnrichmentRequest.ForAlbum,
+        type: EnrichmentType,
+    ): EnrichmentResult {
+        val info = api.getAlbumInfo(request.title, request.artist)
+            ?: return EnrichmentResult.NotFound(type, id)
+        val art = LastFmMapper.toAlbumArtwork(info)
+            ?: return EnrichmentResult.NotFound(type, id)
+        return success(art, type)
+    }
+
+    private suspend fun enrichTrackMetadata(
+        request: EnrichmentRequest.ForTrack,
+        type: EnrichmentType,
+    ): EnrichmentResult {
+        val info = api.getTrackInfo(request.title, request.artist)
+            ?: return EnrichmentResult.NotFound(type, id)
+        val meta = LastFmMapper.toTrackMetadata(info)
+            ?: return EnrichmentResult.NotFound(type, id)
+        return success(meta, type)
     }
 
     private suspend fun enrichSimilarTracks(

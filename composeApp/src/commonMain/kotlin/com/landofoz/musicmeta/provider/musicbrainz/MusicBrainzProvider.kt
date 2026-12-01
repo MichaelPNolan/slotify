@@ -54,7 +54,7 @@ public class MusicBrainzProvider(
         ProviderCapability(EnrichmentType.ARTIST_DISCOGRAPHY, priority = 100),
         ProviderCapability(EnrichmentType.ALBUM_TRACKS, priority = 100),
         ProviderCapability(EnrichmentType.ARTIST_LINKS, priority = 100),
-        ProviderCapability(EnrichmentType.TRACK_METADATA, priority = 100),
+        ProviderCapability(EnrichmentType.TRACK_METADATA, priority = 90),
         // Popularity at a low priority: MusicBrainz contributes a community rating, not the counts
         // Last.fm and ListenBrainz measure, so it should never lead the merged flat fields.
         ProviderCapability(EnrichmentType.ARTIST_POPULARITY, priority = 20),

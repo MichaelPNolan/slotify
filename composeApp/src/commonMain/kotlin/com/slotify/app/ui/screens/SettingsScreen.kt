@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -158,6 +159,20 @@ fun SettingsScreen(state: AppState) {
                     onClick = { state.scanLibrary() },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("Scan library & match playlists") }
+                OutlinedButton(
+                    onClick = { state.scanPickedFolder() },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Scan folder… (sub-directories only)")
+                }
+                Text(
+                    text = "A folder scan only indexes that subtree and keeps every other track " +
+                        "already in the library (sidecars and fingerprints are not overwritten).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 scanStatus?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
@@ -186,6 +201,55 @@ fun SettingsScreen(state: AppState) {
                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Fix song names…")
+                }
+
+                HorizontalDivider()
+
+                // ── App download folder (YouTube / other Slotify fetches) ──
+                SectionTitle("Download folder")
+                Text(
+                    text = "Where Slotify stores files it downloads (YouTube, etc.). " +
+                        "Separate from the library roots above — those are only what gets scanned. " +
+                        "Blank uses the default Slotify folder under Music.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = settings.downloadFolder.trim().ifBlank {
+                            "Default — ${com.slotify.app.data.defaultSlotifyMusicDir()}"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (settings.downloadFolder.isNotBlank()) {
+                        IconButton(onClick = {
+                            state.updateSettings { s -> s.copy(downloadFolder = "") }
+                        }) {
+                            Icon(Icons.Default.Close, contentDescription = "Reset download folder")
+                        }
+                    }
+                }
+                OutlinedButton(
+                    onClick = {
+                        val initial = settings.downloadFolder.trim().ifBlank {
+                            settings.libraryRoots.firstOrNull()
+                                ?: com.slotify.app.data.defaultSlotifyMusicDir()
+                        }
+                        val path = runCatching {
+                            com.slotify.app.platform.pickDirectory(initial)
+                        }.getOrNull()
+                        if (!path.isNullOrBlank()) {
+                            state.updateSettings { s -> s.copy(downloadFolder = path.trim()) }
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Choose download folder…")
                 }
 
                 HorizontalDivider()
@@ -358,6 +422,28 @@ fun SettingsScreen(state: AppState) {
                         Text("Clear", color = MaterialTheme.colorScheme.error)
                     }
                 }
+
+                HorizontalDivider()
+
+                // ── Last.fm — primary artist/album/track metadata ──
+                SectionTitle("Last.fm")
+                Text(
+                    text = "API key from last.fm/api (free). Primary source for artist " +
+                        "bio/photo, album names and descriptions, and track album info. " +
+                        "Read-only methods — no account password. Stored in app-private " +
+                        "settings only.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = settings.lastfmApiKey,
+                    onValueChange = { v ->
+                        state.updateSettings { it.copy(lastfmApiKey = v.trim()) }
+                    },
+                    label = { Text("API key") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
 
                 HorizontalDivider()
 

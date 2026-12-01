@@ -45,6 +45,19 @@ data class AppSettings(
      * metadata has no acceptable title. Blank = Discogs skipped.
      */
     val discogsToken: String = "",
+    /**
+     * Last.fm API key (https://www.last.fm/api). Primary source for artist
+     * bio/photo, album metadata/description, and track album names.
+     * Blank = Last.fm skipped. Read-only methods only need the key.
+     */
+    val lastfmApiKey: String = "eab315dd742b6b6d5cc2154c154c90a7",
+    /**
+     * Absolute folder where Slotify stores finished YouTube/other app downloads.
+     * Blank = default managed folder (`defaultSlotifyMusicDir()`, e.g. `~/Music/Slotify`).
+     * Separate from [libraryRoots] (what gets scanned), so the user can point
+     * downloads at any path without changing scan roots.
+     */
+    val downloadFolder: String = "",
 )
 
 /** Resume point for one playlist (survives app restart). */

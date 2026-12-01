@@ -5,14 +5,19 @@ import com.landofoz.musicmeta.EnrichmentEngine
 import com.landofoz.musicmeta.EnrichmentIdentifiers
 import com.landofoz.musicmeta.EnrichmentResult
 import com.landofoz.musicmeta.EnrichmentType
+import com.landofoz.musicmeta.albumProfile
+import com.landofoz.musicmeta.artistProfile
 import com.landofoz.musicmeta.http.DefaultHttpClient
 import com.landofoz.musicmeta.http.RateLimiter
 import com.landofoz.musicmeta.provider.coverartarchive.CoverArtArchiveProvider
 import com.landofoz.musicmeta.provider.deezer.DeezerProvider
 import com.landofoz.musicmeta.provider.discogs.DiscogsProvider
 import com.landofoz.musicmeta.provider.itunes.ITunesProvider
+import com.landofoz.musicmeta.provider.lastfm.LastFmProvider
 import com.landofoz.musicmeta.provider.lrclib.LrcLibProvider
 import com.landofoz.musicmeta.provider.musicbrainz.MusicBrainzProvider
+import com.landofoz.musicmeta.provider.wikipedia.WikipediaProvider
+import com.landofoz.musicmeta.provider.wikidata.WikidataProvider
 import com.landofoz.musicmeta.trackProfile
 import com.slotify.app.data.MetadataStore
 import com.slotify.app.data.TrackMetadata
@@ -82,17 +87,32 @@ data class ArtworkRefetch(
 class MusicMetaService(
     private val store: MetadataStore,
     private val discogsToken: () -> String = { "" },
+    private val lastfmApiKey: () -> String = { "" },
 ) {
 
     private fun buildEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
-        val http = DefaultHttpClient(userAgent = "Slotify/0.2 (local music player)")
+        val http = DefaultHttpClient(
+            userAgent = "Slotify/0.2.3 (local music player; metadata speed-tuned)",
+            // Fail fast: a hung source (MB under load) used to eat 10s x 3 retries
+            // before Deezer/LRCLIB fallback could finish the enrich.
+            timeoutMs = 5_000,
+            maxRetries = 1,
+        )
+        // One limiter per host; Wikipedia shares the Wikidata limiter for its
+        // sitelink lookup (same rule as withDefaultProviders).
+        val wikidataLimiter = RateLimiter(100)
         return EnrichmentEngine.Builder()
+            // Primary metadata: artist bio/photo, album meta/desc/art, track album name.
+            .addProvider(LastFmProvider(lastfmApiKey, http, RateLimiter(200)))
             .addProvider(MusicBrainzProvider(http, RateLimiter(1_100)))
             .addProvider(CoverArtArchiveProvider(http, RateLimiter(1_000)))
             .addProvider(LrcLibProvider(http, RateLimiter(1_000)))
             .addProvider(ITunesProvider(http, RateLimiter(3_000)))
             // Keyless third art source (album covers; personal-use terms).
             .addProvider(DeezerProvider(http))
+            // Artist photos / bios fallback (Wikipedia first when Last.fm misses).
+            .addProvider(WikidataProvider(http, wikidataLimiter))
+            .addProvider(WikipediaProvider(http, RateLimiter(100), wikidataLimiter))
             // Always registered: blank token → isAvailable=false → NotFound →
             // MB/Deezer discography still answer. Token read live from settings.
             .addProvider(DiscogsProvider(discogsToken, http, RateLimiter(1_100)))
@@ -101,6 +121,26 @@ class MusicMetaService(
     }
 
     private val engine: EnrichmentEngine by lazy { buildEngine() }
+
+    /**
+     * Artist browse engine **without MusicBrainz**. Identity resolution is off;
+     * Last.fm (bio/photo by name) + Wikipedia (title = artist name) + Deezer
+     * (photo by name) answer without waiting on MB.
+     */
+    private val artistBrowseEngine: EnrichmentEngine by lazy {
+        val http = DefaultHttpClient(
+            userAgent = "Slotify/0.2.3 (local music player; artist browse)",
+            timeoutMs = 5_000,
+            maxRetries = 1,
+        )
+        val wikidataLimiter = RateLimiter(100)
+        EnrichmentEngine.Builder()
+            .addProvider(LastFmProvider(lastfmApiKey, http, RateLimiter(200)))
+            .addProvider(DeezerProvider(http))
+            .addProvider(WikipediaProvider(http, RateLimiter(100), wikidataLimiter))
+            .config(EnrichmentConfig(enableIdentityResolution = false))
+            .build()
+    }
 
     private val wanted = setOf(
         EnrichmentType.ALBUM_ART,
@@ -365,8 +405,80 @@ class MusicMetaService(
 
     /** TRACK_METADATA sources on this engine, best priority first. */
     private fun trackMetadataSources(): String = buildList {
-        add("MusicBrainz")
+        add("Last.fm")
         add("Deezer")
+        add("MusicBrainz")
         add("LRCLIB")
     }.joinToString(" · ")
+
+    /**
+     * Artist photo + optional bio for Library Artist view.
+     * Uses [artistBrowseEngine] only — **no MusicBrainz**. Last.fm (bio/photo
+     * by name), Wikipedia (title = artist name), Deezer (photo by name).
+     * [forceRefresh] bypasses the engine cache (explicit button retry).
+     */
+    suspend fun fetchArtistLookup(
+        name: String,
+        forceRefresh: Boolean = false,
+    ): ArtistLookup = try {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty() || trimmed.equals("Unknown artist", ignoreCase = true)) {
+            return ArtistLookup.EMPTY
+        }
+        val profile = artistBrowseEngine.artistProfile(
+            name = searchTitle(trimmed),
+            // Pre-seed the wiki title so Wikipedia never waits on identity/MB.
+            identifiers = EnrichmentIdentifiers(wikipediaTitle = trimmed),
+            types = setOf(EnrichmentType.ARTIST_PHOTO, EnrichmentType.ARTIST_BIO),
+            forceRefresh = forceRefresh,
+        )
+        ArtistLookup(
+            photoUrl = profile.photo?.url,
+            bio = profile.bio?.text?.takeIf { it.isNotBlank() },
+            bioSource = profile.bio?.source,
+        )
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        ArtistLookup.EMPTY
+    }
+
+    /** Convenience: photo URL only. */
+    suspend fun fetchArtistPhoto(name: String): String? = fetchArtistLookup(name).photoUrl
+
+    /**
+     * Album cover for Library album rows. Existing CAA/iTunes/Deezer path
+     * via album profile; null when no provider has art.
+     */
+    suspend fun fetchAlbumArt(title: String, artist: String): String? = try {
+        val album = title.trim()
+        if (album.isEmpty() || album.equals(UNKNOWN_ALBUM_BROWSE, ignoreCase = true)) {
+            return null
+        }
+        val profile = engine.albumProfile(
+            title = searchTitle(album),
+            artist = artist.trim(),
+            types = setOf(EnrichmentType.ALBUM_ART),
+        )
+        profile.artwork?.url
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    private companion object {
+        const val UNKNOWN_ALBUM_BROWSE = "Unknown album"
+    }
+}
+
+/** Result of an artist metadata lookup (photo + Wikipedia-style bio). */
+data class ArtistLookup(
+    val photoUrl: String? = null,
+    val bio: String? = null,
+    val bioSource: String? = null,
+) {
+    companion object {
+        val EMPTY = ArtistLookup()
+    }
 }

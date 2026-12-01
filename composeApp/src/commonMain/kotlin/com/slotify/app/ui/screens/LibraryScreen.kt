@@ -1,6 +1,8 @@
 package com.slotify.app.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -8,26 +10,46 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,15 +63,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.slotify.app.library.AlbumGroup
+import com.slotify.app.library.ArtistGroup
+import com.slotify.app.library.DirectoryGroup
+import com.slotify.app.library.UNKNOWN_ALBUM
+import com.slotify.app.library.albumTracksInOrder
+import com.slotify.app.library.browseDirectory
+import com.slotify.app.library.defaultBrowseRoot
+import com.slotify.app.library.fileIdentity
+import com.slotify.app.library.groupLibraryByArtist
+import com.slotify.app.library.needsTagWrite
+import com.slotify.app.library.parentDirectory
+import com.slotify.app.library.pathCrumbs
+import com.slotify.app.library.trackDirectory
+import com.slotify.app.library.tracksUnderDirectory
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.model.RowMark
 import com.slotify.app.state.AppState
-import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.AddToPlaylistDialog
+import com.slotify.app.ui.BrowseArtImage
+import com.slotify.app.ui.BrowseArtPlaceholder
+import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
+import com.slotify.app.ui.TrackInfoPanel
 import com.slotify.app.ui.formatMs
 import com.slotify.app.ui.playingRowCrystal
 import kotlinx.coroutines.launch
+
+/** Library top-level browse: flat tracks, artist→albums drill-down, or folders on disk. */
+private enum class LibraryMode { TRACKS, ARTISTS, DIRECTORY }
+
+/** Tag dialog target: one file, or every untagged file in one directory. */
+private data class TagTarget(
+    val paths: List<String>,
+    val title: String,
+    val initialArtist: String,
+    val initialAlbum: String,
+)
 
 @Composable
 fun LibraryScreen(state: AppState) {
@@ -61,20 +111,61 @@ fun LibraryScreen(state: AppState) {
     val settings by state.settings.collectAsState()
     val followEnabled by state.libraryFollow.collectAsState()
     val followTick by state.libraryFollowTick.collectAsState()
+    val browseArtRev by state.browseArtRevision.collectAsState()
+    val metaRev by state.metadataStore.revision.collectAsState()
+    val artistLookupStatus by state.artistLookupStatus.collectAsState()
     val listState = rememberLazyListState()
+    val artistListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
     var query by remember { mutableStateOf("") }
+    /** false = search collapsed to an icon (A–Z bar shows on Artists root). */
+    var searchOpen by remember { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<LocalTrack?>(null) }
+    var mode by remember { mutableStateOf(LibraryMode.TRACKS) }
+    var selectedArtist by remember { mutableStateOf<String?>(null) }
+    var selectedAlbum by remember { mutableStateOf<String?>(null) }
+    /** Open TrackInfoPanel row under the album header (library album view). */
+    var albumInfoTrack by remember { mutableStateOf<LocalTrack?>(null) }
+    /** Artist/album tag writer for one file or a folder’s untagged files. */
+    var tagTarget by remember { mutableStateOf<TagTarget?>(null) }
+    /** Folders multi-select: mode + selected file paths (batch tag/move). */
+    var dirSelectMode by remember { mutableStateOf(false) }
+    var dirSelected by remember { mutableStateOf(setOf<String>()) }
+    /** Hierarchical folder browser: absolute path of the open directory. */
+    var dirPath by remember { mutableStateOf("") }
+
+    fun exitDirSelect() {
+        dirSelectMode = false
+        dirSelected = emptySet()
+    }
+
+    fun tagTracks(tracks: List<LocalTrack>) {
+        if (tracks.isEmpty()) {
+            state.showMessage("No files selected")
+            return
+        }
+        tagTarget = TagTarget(
+            paths = tracks.map { it.filePath },
+            title = if (tracks.size == 1) "Tag file" else "Tag ${tracks.size} file(s)",
+            initialArtist = tracks.firstNotNullOfOrNull { t ->
+                t.artist?.takeIf { it.isNotBlank() && !it.equals("Unknown artist", true) }
+            } ?: "",
+            initialAlbum = tracks.firstNotNullOfOrNull { t ->
+                t.album?.takeIf { it.isNotBlank() && !it.equals("Unknown album", true) }
+            } ?: "",
+        )
+    }
 
     // User drag on the list releases auto-follow until the title is tapped again.
     LaunchedEffect(isDragged) {
         if (isDragged && followEnabled) state.releaseLibraryFollow()
     }
 
-    // Unique-by-path view: a duplicate index row must not crash LazyColumn's
-    // key uniqueness check (a data bug there kills the whole app).
-    val base = remember(library) { library.distinctBy { it.filePath } }
+    // Unique-by resolved path: symlink + real path must not be two rows.
+    val base = remember(library) {
+        library.distinctBy { it.fileIdentity() }
+    }
 
     val filtered = remember(base, query) {
         if (query.isBlank()) base
@@ -88,20 +179,17 @@ fun LibraryScreen(state: AppState) {
 
     fun playingIndex(list: List<LocalTrack>): Int {
         val np = nowPlaying ?: return -1
+        // Path only — title+artist match would jump to a same-named copy on another album.
         list.indexOfFirst { it.filePath == np.path }.let { if (it >= 0) return it }
         list.indexOfFirst {
             com.slotify.app.data.resolveSymlinkTarget(it.filePath) == np.path
         }.let { if (it >= 0) return it }
-        // Last resort: same title (and artist when both sides have one).
-        return list.indexOfFirst {
-            it.displayTitle == np.title &&
-                (np.artist.isBlank() || it.displayArtist == np.artist)
-        }
+        return -1
     }
 
-    // Follow + every title-tap tick: jump to the playing row.
-    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title, filtered) {
-        if (!followEnabled) return@LaunchedEffect
+    // Follow + every title-tap tick: jump to the playing row (Tracks mode only).
+    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title, filtered, mode) {
+        if (!followEnabled || mode != LibraryMode.TRACKS) return@LaunchedEffect
         val idx = playingIndex(filtered)
         if (idx >= 0) listState.animateScrollToItem(idx)
     }
@@ -116,14 +204,47 @@ fun LibraryScreen(state: AppState) {
             Column(modifier = Modifier.weight(1f)) {
                 Text("Library", style = MaterialTheme.typography.headlineSmall)
                 Text(
-                    text = "${base.size} file(s)" +
-                        if (query.isNotBlank()) " · ${filtered.size} match(es)" else "",
+                    text = when (mode) {
+                        LibraryMode.TRACKS ->
+                            "${base.size} file(s)" +
+                                if (query.isNotBlank()) " · ${filtered.size} match(es)" else ""
+                        LibraryMode.DIRECTORY -> {
+                            val untagged = remember(base) { base.count { it.needsTagWrite() } }
+                            if (dirSelectMode) {
+                                "${dirSelected.size} selected"
+                            } else {
+                                "${base.size} file(s)" +
+                                    if (untagged > 0) " · $untagged untagged" else ""
+                            }
+                        }
+                        LibraryMode.ARTISTS -> when {
+                            selectedAlbum != null -> "Album"
+                            selectedArtist != null -> selectedArtist!!
+                            else -> {
+                                val n = remember(base, browseArtRev) {
+                                    groupLibraryByArtist(base).size
+                                }
+                                "$n artist(s)"
+                            }
+                        }
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
-            FilledTonalButton(
-                onClick = {
+            if (mode == LibraryMode.ARTISTS && (selectedArtist != null || selectedAlbum != null)) {
+                IconButton(onClick = {
+                    // Drop the search so a list query cannot hide the next level.
+                    query = ""
+                    if (selectedAlbum != null) selectedAlbum = null else selectedArtist = null
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+            }
+            if (mode == LibraryMode.TRACKS) {
+                FilledTonalButton(onClick = {
                     val path = nowPlaying?.path
                     if (path == null) {
                         state.showMessage("Nothing playing")
@@ -135,17 +256,107 @@ fun LibraryScreen(state: AppState) {
                     } else {
                         scope.launch { listState.animateScrollToItem(idx) }
                     }
-                },
-            ) {
-                Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Find current")
+                }) {
+                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Find current")
+                }
+                Spacer(Modifier.width(8.dp))
             }
-            Spacer(Modifier.width(8.dp))
             FilledTonalButton(onClick = { state.scanLibrary() }) {
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Scan")
+            }
+            // Narrow scan: pick a sub-folder; merge — never wipes the rest of the library.
+            IconButton(
+                onClick = { state.scanPickedFolder() },
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    Icons.Default.FolderOpen,
+                    contentDescription = "Scan folder…",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+
+        // Tracks | Artists | Folders | search toggle (field expands under this row).
+        // fillMaxWidth is required so the trailing search icon stays pinned right
+        // (weight(1f) on the spacer is a no-op in a wrap-content Row).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FilterChip(
+                selected = mode == LibraryMode.TRACKS,
+                onClick = {
+                    mode = LibraryMode.TRACKS
+                    selectedArtist = null
+                    selectedAlbum = null
+                    query = ""
+                    searchOpen = false
+                },
+                label = { Text("Tracks") },
+            )
+            FilterChip(
+                selected = mode == LibraryMode.ARTISTS,
+                onClick = {
+                    mode = LibraryMode.ARTISTS
+                    selectedArtist = null
+                    selectedAlbum = null
+                    query = ""
+                    searchOpen = false
+                },
+                label = { Text("Artists") },
+            )
+            FilterChip(
+                selected = mode == LibraryMode.DIRECTORY,
+                onClick = {
+                    mode = LibraryMode.DIRECTORY
+                    selectedArtist = null
+                    selectedAlbum = null
+                    query = ""
+                    searchOpen = false
+                    exitDirSelect()
+                },
+                label = { Text("Folders") },
+            )
+            if (mode == LibraryMode.DIRECTORY) {
+                FilterChip(
+                    selected = dirSelectMode,
+                    onClick = {
+                        dirSelectMode = !dirSelectMode
+                        dirSelected = emptySet()
+                    },
+                    label = {
+                        Text(
+                            if (dirSelectMode) {
+                                if (dirSelected.isEmpty()) "Selecting…"
+                                else "Selected ${dirSelected.size}"
+                            } else {
+                                "Select"
+                            },
+                        )
+                    },
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            IconButton(
+                onClick = {
+                    searchOpen = !searchOpen
+                    if (!searchOpen) query = ""
+                },
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    imageVector = if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                    contentDescription = if (searchOpen) "Close search" else "Search",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
             }
         }
 
@@ -161,117 +372,370 @@ fun LibraryScreen(state: AppState) {
             }
         }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = { Text("Search title or artist") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-            singleLine = true,
-        )
-
-        if (filtered.isEmpty()) {
-            Text(
-                text = if (library.isEmpty()) {
-                    "Add folders in Settings, then press Scan to index your music."
-                } else {
-                    "Nothing matches \"$query\""
+        if (searchOpen) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                placeholder = {
+                    Text(
+                        when {
+                            mode == LibraryMode.ARTISTS && selectedAlbum != null -> "Search tracks"
+                            mode == LibraryMode.ARTISTS && selectedArtist != null -> "Search albums"
+                            mode == LibraryMode.ARTISTS -> "Search artists"
+                            mode == LibraryMode.DIRECTORY -> "Search folder, title, or artist"
+                            else -> "Search title or artist"
+                        },
+                    )
                 },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(24.dp),
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
             )
-        } else {
-            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                CoverBackdrop(state)
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    state = listState,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    itemsIndexed(filtered, key = { _, it -> it.filePath }) { index, track ->
-                        val npPath = nowPlaying?.path
-                        val isCurrent = npPath != null && (
-                            track.filePath == npPath ||
-                                com.slotify.app.data.resolveSymlinkTarget(track.filePath) == npPath ||
-                                (nowPlaying?.title == track.displayTitle &&
-                                    (nowPlaying!!.artist.isBlank() ||
-                                        track.displayArtist == nowPlaying!!.artist))
-                            )
-                        val isPlayed = track.filePath in playedKeys
-                        val markDimmed = track.mark != null
-                        // Playing row keeps normal text colors — crystal sheen
-                        // under it replaces the old full invert.
-                        val titleColor = when {
-                            track.mark == RowMark.DELETE -> MaterialTheme.colorScheme.error
-                            isPlayed || markDimmed ->
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-                            else -> MaterialTheme.colorScheme.onSurface
-                        }
-                        val subColor = when {
-                            track.mark == RowMark.DELETE ->
-                                MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
-                            isPlayed || markDimmed ->
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .then(
-                                    if (isCurrent) Modifier.playingRowCrystal()
-                                    else Modifier,
-                                )
-                                .clickable {
-                                    if (isCurrent) state.togglePlay()
-                                    else state.requestLibraryPick(filtered, index)
-                                }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MarkChip(
-                                mark = track.mark,
-                                onClick = { state.cycleLibraryRowMark(track.filePath) },
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.displayTitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = titleColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = buildString {
-                                        append(track.displayArtist)
-                                        track.album?.let { append(" · ").append(it) }
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = subColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+        }
+
+        // A–Z on the artists root whenever we’re not inside an artist/album.
+        // Shown even while the search field is open so the strip never “vanishes”.
+        val showArtistIndex = mode == LibraryMode.ARTISTS &&
+            selectedArtist == null &&
+            selectedAlbum == null
+        // Locked/metadata album wins over file tags (effectiveAlbumName).
+        // Built WITHOUT the search filter so artist/album detail always finds
+        // the full group; list view applies query separately.
+        val allArtistGroups = remember(base, browseArtRev, metaRev) {
+            val withMetaAlbum = base.map { t ->
+                state.effectiveAlbumName(t)?.let { a -> t.copy(album = a) } ?: t
+            }
+            groupLibraryByArtist(withMetaAlbum)
+        }
+        val artistGroups = remember(allArtistGroups, query) {
+            if (query.isBlank()) allArtistGroups
+            else {
+                val q = query.trim().lowercase()
+                allArtistGroups.filter { it.name.lowercase().contains(q) }
+            }
+        }
+        val lettersPresent = remember(artistGroups) {
+            artistGroups.mapNotNull { g -> g.name.firstOrNull()?.uppercaseChar() }.toSet()
+        }
+
+        // Hierarchical folder browser state.
+        LaunchedEffect(mode, settings.libraryRoots, base) {
+            if (mode != LibraryMode.DIRECTORY) return@LaunchedEffect
+            if (dirPath.isEmpty()) {
+                dirPath = defaultBrowseRoot(base, settings.libraryRoots)
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            when (mode) {
+                LibraryMode.TRACKS -> TracksList(
+                    state = state,
+                    tracks = filtered,
+                    listState = listState,
+                    nowPlayingPath = nowPlaying?.path,
+                    nowPlayingTitle = nowPlaying?.title,
+                    nowPlayingArtist = nowPlaying?.artist,
+                    playedKeys = playedKeys,
+                    query = query,
+                    libraryEmpty = library.isEmpty(),
+                    onAdd = { addTarget = it },
+                    libraryRoots = settings.libraryRoots,
+                )
+                LibraryMode.DIRECTORY -> {
+                    // Search filters within the open folder’s tree.
+                    val browseBase = remember(base, dirPath) {
+                        if (dirPath.isEmpty()) base
+                        else {
+                            val prefix = "$dirPath/"
+                            base.filter {
+                                val d = trackDirectory(it)
+                                d == dirPath || d.startsWith(prefix)
                             }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = track.durationMs?.let { formatMs(it) } ?: "—",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = subColor,
-                            )
-                            IconButton(
-                                onClick = { addTarget = track },
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Icon(
-                                    Icons.Default.Add,
-                                    contentDescription = "Add to playlist",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(20.dp),
+                        }
+                    }
+                    val browse = remember(browseBase, dirPath, query) {
+                        val scopeTracks = if (query.isBlank()) browseBase else {
+                            val q = query.trim().lowercase()
+                            browseBase.filter {
+                                it.displayTitle.lowercase().contains(q) ||
+                                    it.displayArtist.lowercase().contains(q)
+                            }
+                        }
+                        // Search hits deeper files stay visible via child folders
+                        // that still contain matches; files here use scopeTracks.
+                        browseDirectory(
+                            if (query.isBlank()) base else scopeTracks,
+                            dirPath,
+                        )
+                    }
+                    DirectoryList(
+                        state = state,
+                        browse = browse,
+                        libraryRoots = settings.libraryRoots,
+                        listState = listState,
+                        nowPlayingPath = nowPlaying?.path,
+                        playedKeys = playedKeys,
+                        query = query,
+                        libraryEmpty = library.isEmpty(),
+                        selectMode = dirSelectMode,
+                        selectedPaths = dirSelected,
+                        onNavigate = { path ->
+                            dirPath = path
+                            scope.launch { listState.scrollToItem(0) }
+                        },
+                        onEnterSelect = {
+                            dirSelectMode = true
+                            dirSelected = emptySet()
+                        },
+                        onToggleSelect = { path ->
+                            dirSelected =
+                                if (path in dirSelected) dirSelected - path else dirSelected + path
+                        },
+                        onExitSelect = { exitDirSelect() },
+                        onTagSelected = {
+                            tagTracks(base.filter { it.filePath in dirSelected })
+                        },
+                        onMoveSelected = {
+                            val paths = dirSelected.toList()
+                            if (paths.isEmpty()) {
+                                state.showMessage("No files selected")
+                            } else {
+                                val dest = runCatching {
+                                    com.slotify.app.platform.pickDirectory(
+                                        paths.first().substringBeforeLast('/', ""),
+                                    )
+                                }.getOrNull()
+                                if (!dest.isNullOrBlank()) {
+                                    state.moveTracksToDirectory(paths, dest)
+                                    exitDirSelect()
+                                }
+                            }
+                        },
+                        onTagFiles = { tracks -> tagTracks(tracks) },
+                        onMoveFiles = { tracks ->
+                            val paths = tracks.map { it.filePath }
+                            if (paths.isEmpty()) {
+                                state.showMessage("No files to move")
+                            } else {
+                                val dest = runCatching {
+                                    com.slotify.app.platform.pickDirectory(
+                                        paths.first().substringBeforeLast('/', ""),
+                                    )
+                                }.getOrNull()
+                                if (!dest.isNullOrBlank()) {
+                                    state.moveTracksToDirectory(paths, dest)
+                                    exitDirSelect()
+                                }
+                            }
+                        },
+                    )
+                }
+                LibraryMode.ARTISTS -> when {
+                    selectedAlbum != null -> {
+                        val artist = selectedArtist
+                        val albumName = selectedAlbum
+                        if (artist != null && albumName != null) {
+                            val all = base.filter {
+                                it.displayArtist == artist &&
+                                    ((state.effectiveAlbumName(it) ?: UNKNOWN_ALBUM) == albumName)
+                            }
+                            val tracks = remember(all, query, albumName, metaRev) {
+                                val ordered = albumTracksInOrder(all)
+                                if (query.isBlank()) ordered
+                                else {
+                                    val q = query.trim().lowercase()
+                                    ordered.filter {
+                                        it.displayTitle.lowercase().contains(q) ||
+                                            it.displayArtist.lowercase().contains(q)
+                                    }
+                                }
+                            }
+                            val artUrl = state.albumArtUrl(artist, albumName)
+                            val artistPhoto = state.artistPhotoUrl(artist)
+                            val artistBio = state.artistBio(artist)
+                            // Highlighted track for Set Album: playing row in this
+                            // album, else the open info panel’s file.
+                            val highlightedTrack = remember(nowPlaying, tracks, albumInfoTrack) {
+                                val npPath = nowPlaying?.path
+                                tracks.find { t ->
+                                    npPath != null && (
+                                        t.filePath == npPath ||
+                                            com.slotify.app.data.resolveSymlinkTarget(t.filePath) == npPath
+                                        )
+                                } ?: albumInfoTrack?.let { info ->
+                                    tracks.find { it.filePath == info.filePath } ?: info
+                                }
+                            }
+                            var showSetAlbum by remember { mutableStateOf(false) }
+                            LaunchedEffect(artist, albumName, browseArtRev, metaRev) {
+                                state.ensureAlbumArt(artist, albumName, all)
+                                state.ensureLibraryTracksMeta(all)
+                                state.ensureArtistLookup(artist)
+                            }
+                            Column(Modifier.fillMaxSize()) {
+                                AlbumHeader(
+                                    artist = artist,
+                                    album = albumName,
+                                    artUrl = artUrl,
+                                    artistPhotoUrl = artistPhoto,
+                                    artistBio = artistBio,
+                                    onBackToArtist = {
+                                        query = ""
+                                        selectedAlbum = null
+                                        albumInfoTrack = null
+                                        showSetAlbum = false
+                                    },
+                                    setAlbumEnabled = highlightedTrack != null,
+                                    onSetAlbum = { showSetAlbum = true },
                                 )
+                                if (showSetAlbum) {
+                                    val pickTrack = highlightedTrack
+                                    if (pickTrack == null) {
+                                        state.showMessage("Play or open info on a track first")
+                                        showSetAlbum = false
+                                    } else {
+                                        SetAlbumArtDialog(
+                                            state = state,
+                                            track = pickTrack,
+                                            artist = artist,
+                                            album = albumName,
+                                            onDismiss = { showSetAlbum = false },
+                                        )
+                                    }
+                                }
+                                albumInfoTrack?.let { infoTrack ->
+                                    TrackInfoPanel(
+                                        state = state,
+                                        row = state.panelRow(infoTrack),
+                                        batchStatus = null,
+                                        onBatch = {},
+                                        onClose = { albumInfoTrack = null },
+                                    )
+                                }
+                                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                    TracksList(
+                                        state = state,
+                                        tracks = tracks,
+                                        listState = listState,
+                                        nowPlayingPath = nowPlaying?.path,
+                                        nowPlayingTitle = nowPlaying?.title,
+                                        nowPlayingArtist = nowPlaying?.artist,
+                                        playedKeys = playedKeys,
+                                        query = query,
+                                        libraryEmpty = false,
+                                        onAdd = { addTarget = it },
+                                        libraryRoots = settings.libraryRoots,
+                                        onShowInfo = { albumInfoTrack = it },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    selectedArtist != null -> {
+                        val artistName = selectedArtist!!
+                        // Same mapped groups as the list — file tags alone left
+                        // locked tracks under Unknown / the old scanned album.
+                        val group = allArtistGroups.find { it.name == artistName }
+                        if (group == null) {
+                            Text(
+                                "Artist not in library",
+                                modifier = Modifier.padding(24.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            val artUrl = state.artistPhotoUrl(artistName)
+                            val bio = state.artistBio(artistName)
+                            // Key only on artist — keying browseArtRev restarted this
+                            // after every fetch and wiped the status line immediately.
+                            LaunchedEffect(artistName) {
+                                state.ensureArtistLookup(artistName)
+                            }
+                            val albums = remember(group, query) {
+                                if (query.isBlank()) group.albums
+                                else {
+                                    val q = query.trim().lowercase()
+                                    group.albums.filter { it.name.lowercase().contains(q) }
+                                }
+                            }
+                            Column(Modifier.fillMaxSize()) {
+                                ArtistHeader(
+                                    name = group.name,
+                                    trackCount = group.trackCount,
+                                    albumCount = group.albumCount,
+                                    artUrl = artUrl,
+                                    bio = bio,
+                                    status = artistLookupStatus,
+                                    onLookup = { state.ensureArtistLookup(artistName, force = true) },
+                                )
+                                // Weighted so the header (≈200dp) never eats the album list.
+                                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                    AlbumList(
+                                        albums = albums,
+                                        artist = artistName,
+                                        browseArtRev = browseArtRev,
+                                        state = state,
+                                        onOpen = { name ->
+                                            query = ""
+                                            selectedAlbum = name
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    else -> {
+                        if (artistGroups.isEmpty()) {
+                            Text(
+                                text = if (library.isEmpty()) {
+                                    "Add folders in Settings, then press Scan to index your music."
+                                } else {
+                                    "Nothing matches \"$query\""
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(24.dp),
+                            )
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    ArtistList(
+                                        artists = artistGroups,
+                                        state = state,
+                                        browseArtRev = browseArtRev,
+                                        listState = artistListState,
+                                        onOpen = { name ->
+                                            // List search must not filter the album list underneath.
+                                            query = ""
+                                            selectedArtist = name
+                                            selectedAlbum = null
+                                        },
+                                    )
+                                }
+                                if (showArtistIndex) {
+                                    AlphabetJumpBar(
+                                        lettersPresent = lettersPresent,
+                                        onLetter = { letter ->
+                                            val idx = artistJumpIndex(artistGroups, letter)
+                                            if (idx >= 0) {
+                                                scope.launch {
+                                                    artistListState.animateScrollToItem(idx)
+                                                }
+                                            }
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -295,5 +759,1010 @@ fun LibraryScreen(state: AppState) {
             },
             onDismiss = { addTarget = null },
         )
+    }
+
+    tagTarget?.let { target ->
+        TagFileDialog(
+            target = target,
+            onSave = { artist, album ->
+                state.applyFileTags(target.paths, artist, album)
+                tagTarget = null
+            },
+            onDismiss = { tagTarget = null },
+        )
+    }
+}
+
+// ── Hierarchical folder browser (file-management style) ──────────────
+
+@Composable
+private fun DirectoryList(
+    state: AppState,
+    browse: com.slotify.app.library.DirectoryBrowse,
+    libraryRoots: List<String>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    nowPlayingPath: String?,
+    playedKeys: Set<String>,
+    query: String,
+    libraryEmpty: Boolean,
+    selectMode: Boolean,
+    selectedPaths: Set<String>,
+    onNavigate: (String) -> Unit,
+    onEnterSelect: () -> Unit,
+    onToggleSelect: (String) -> Unit,
+    onExitSelect: () -> Unit,
+    onTagSelected: () -> Unit,
+    onMoveSelected: () -> Unit,
+    onTagFiles: (List<LocalTrack>) -> Unit,
+    onMoveFiles: (List<LocalTrack>) -> Unit,
+) {
+    val parent = parentDirectory(browse.path)
+    val crumbs = remember(browse.path) { pathCrumbs(browse.path) }
+    val hereFiles = browse.files
+    val selectedHere = hereFiles.count { it.filePath in selectedPaths }
+
+    // List rows: optional parent, then subfolders, then files.
+    val rows = remember(browse) {
+        buildList {
+            if (parent != null) add(DirNavRow.Parent(parent))
+            for (d in browse.subdirs) add(DirNavRow.Subdir(d))
+            for (f in hereFiles) add(DirNavRow.FileRow(f))
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
+        // ── Top function buttons (no per-track action icons) ──────────
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (selectMode) {
+                Text(
+                    text = if (selectedPaths.isEmpty()) {
+                        "Tap to select"
+                    } else {
+                        "${selectedPaths.size} selected"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    onClick = {
+                        hereFiles.forEach { onToggleSelect(it.filePath) }
+                    },
+                    enabled = hereFiles.isNotEmpty(),
+                ) { Text("All here") }
+                TextButton(
+                    onClick = {
+                        // Select everything under this folder (recursive).
+                        tracksUnderDirectory(state.library.value, browse.path)
+                            .forEach { onToggleSelect(it.filePath) }
+                    },
+                ) { Text("Tree") }
+                TextButton(
+                    onClick = onTagSelected,
+                    enabled = selectedPaths.isNotEmpty(),
+                ) { Text("Tag…") }
+                TextButton(
+                    onClick = onMoveSelected,
+                    enabled = selectedPaths.isNotEmpty(),
+                ) { Text("Move…") }
+                TextButton(onClick = onExitSelect) { Text("Done") }
+            } else {
+                Text(
+                    text = "${browse.subdirs.size} folder(s) · ${hereFiles.size} file(s)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(
+                    onClick = {
+                        if (hereFiles.isEmpty()) {
+                            state.showMessage("No files in this folder")
+                        } else {
+                            onTagFiles(hereFiles)
+                        }
+                    },
+                    enabled = hereFiles.isNotEmpty(),
+                ) {
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Tag")
+                }
+                TextButton(
+                    onClick = {
+                        if (hereFiles.isEmpty()) {
+                            state.showMessage("No files in this folder")
+                        } else {
+                            onMoveFiles(hereFiles)
+                        }
+                    },
+                    enabled = hereFiles.isNotEmpty(),
+                ) {
+                    Icon(
+                        Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Move")
+                }
+                TextButton(onClick = onEnterSelect) { Text("Select") }
+            }
+        }
+
+        // ── Breadcrumb ────────────────────────────────────────────────
+        if (crumbs.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                crumbs.forEachIndexed { i, crumb ->
+                    if (i > 0) {
+                        Text(
+                            text = " / ",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val label = crumb.substringAfterLast('/').ifBlank { crumb }
+                    TextButton(
+                        onClick = { onNavigate(crumb) },
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (i == crumbs.lastIndex) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── List ──────────────────────────────────────────────────────
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (libraryEmpty) {
+                Text(
+                    text = "Add folders in Settings, then press Scan to index your music.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(24.dp),
+                )
+            } else if (rows.isEmpty()) {
+                Text(
+                    text = if (query.isNotBlank()) {
+                        "Nothing matches \"$query\""
+                    } else if (browse.path.isEmpty()) {
+                        "No folders yet — run a library scan"
+                    } else {
+                        "Empty folder"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(24.dp),
+                )
+            } else {
+                CoverBackdrop(state)
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    items(rows, key = { row ->
+                        when (row) {
+                            is DirNavRow.Parent -> "up:${row.path}"
+                            is DirNavRow.Subdir -> "d:${row.path}"
+                            is DirNavRow.FileRow -> "f:${row.track.filePath}"
+                        }
+                    }) { row ->
+                        when (row) {
+                            is DirNavRow.Parent -> DirectoryNavRow(
+                                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                                title = "…",
+                                subtitle = row.path.substringAfterLast('/').ifBlank { row.path },
+                                onClick = { onNavigate(row.path) },
+                            )
+                            is DirNavRow.Subdir -> {
+                                val name = row.path.substringAfterLast('/')
+                                val count = remember(browse.path, row.path) {
+                                    tracksUnderDirectory(state.library.value, row.path).size
+                                }
+                                DirectoryNavRow(
+                                    icon = Icons.Default.Folder,
+                                    title = name,
+                                    subtitle = "$count track(s)",
+                                    selected = false,
+                                    onClick = { onNavigate(row.path) },
+                                )
+                            }
+                            is DirNavRow.FileRow -> {
+                                val track = row.track
+                                val selected = track.filePath in selectedPaths
+                                val isCurrent = nowPlayingPath != null && (
+                                    track.filePath == nowPlayingPath ||
+                                        com.slotify.app.data.resolveSymlinkTarget(track.filePath) == nowPlayingPath
+                                    )
+                                LibraryTrackRow(
+                                    state = state,
+                                    track = track,
+                                    index = hereFiles.indexOfFirst { it.filePath == track.filePath },
+                                    tracks = hereFiles,
+                                    isCurrent = !selectMode && isCurrent,
+                                    isPlayed = track.filePath in playedKeys,
+                                    onAdd = { state.showMessage("Use Select → Add from Tracks if needed") },
+                                    showTag = false,
+                                    showMove = false,
+                                    selectMode = selectMode,
+                                    selected = selected,
+                                    onSelectToggle = { onToggleSelect(track.filePath) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── Selection status ──────────────────────────────────────────
+        if (selectMode && selectedPaths.isNotEmpty()) {
+            Text(
+                text = "Selected ${selectedPaths.size} · ${selectedHere} in this folder",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+private sealed interface DirNavRow {
+    data class Parent(val path: String) : DirNavRow
+    data class Subdir(val path: String) : DirNavRow
+    data class FileRow(val track: LocalTrack) : DirNavRow
+}
+
+@Composable
+private fun DirectoryNavRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    selected: Boolean = false,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            icon,
+            contentDescription = null,
+            tint = if (selected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+            },
+            modifier = Modifier.size(22.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+/**
+ * Pick one of the images attached to [track] (sidecar URL, metadata art,
+ * cover cache, embedded) and pin it as this album’s browse cover.
+ */
+@Composable
+private fun SetAlbumArtDialog(
+    state: AppState,
+    track: LocalTrack,
+    artist: String,
+    album: String,
+    onDismiss: () -> Unit,
+) {
+    var candidates by remember(track.filePath) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(track.filePath) {
+        candidates = state.collectAlbumArtCandidates(track)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Set Album art") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "From “${track.displayTitle}” · $artist — $album",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when (val list = candidates) {
+                    null -> Text("Loading images…", style = MaterialTheme.typography.bodySmall)
+                    else -> if (list.isEmpty()) {
+                        Text(
+                            "No images found on this track",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(list, key = { it }) { url ->
+                                BrowseArtImage(
+                                    url = url,
+                                    contentDescription = "Album art candidate",
+                                    placeholder = BrowseArtPlaceholder.Album,
+                                    modifier = Modifier
+                                        .size(88.dp)
+                                        .clickable {
+                                            state.setAlbumArt(artist, album, url)
+                                            onDismiss()
+                                        },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+/** Write artist/album into file tags for one file or a folder’s untagged set. */
+@Composable
+private fun TagFileDialog(
+    target: TagTarget,
+    onSave: (artist: String, album: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var artist by remember(target) { mutableStateOf(target.initialArtist) }
+    var album by remember(target) { mutableStateOf(target.initialAlbum) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(target.title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Written into the audio file tags (blank fields are left alone).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    label = { Text("Artist") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    label = { Text("Album") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSave(artist, album) },
+                enabled = artist.isNotBlank() || album.isNotBlank(),
+            ) { Text("Write tags") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+// ── Shared track list (flat library + album drill-down) ──────────────
+
+@Composable
+private fun TracksList(
+    state: AppState,
+    tracks: List<LocalTrack>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    nowPlayingPath: String?,
+    nowPlayingTitle: String?,
+    nowPlayingArtist: String?,
+    playedKeys: Set<String>,
+    query: String,
+    libraryEmpty: Boolean,
+    onAdd: (LocalTrack) -> Unit,
+    libraryRoots: List<String>,
+    onShowInfo: ((LocalTrack) -> Unit)? = null,
+) {
+    if (tracks.isEmpty()) {
+        Text(
+            text = if (libraryEmpty) {
+                "Add folders in Settings, then press Scan to index your music."
+            } else if (query.isNotBlank()) {
+                "Nothing matches \"$query\""
+            } else {
+                "No tracks"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(24.dp),
+        )
+        return
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        CoverBackdrop(state)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            itemsIndexed(tracks, key = { _, it -> it.filePath }) { index, track ->
+                LibraryTrackRow(
+                    state = state,
+                    track = track,
+                    index = index,
+                    tracks = tracks,
+                    isCurrent = nowPlayingPath != null && (
+                        track.filePath == nowPlayingPath ||
+                            com.slotify.app.data.resolveSymlinkTarget(track.filePath) == nowPlayingPath
+                        ),
+                    isPlayed = track.filePath in playedKeys,
+                    onAdd = { onAdd(track) },
+                    libraryRoots = libraryRoots,
+                    onShowInfo = onShowInfo?.let { cb -> { cb(track) } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LibraryTrackRow(
+    state: AppState,
+    track: LocalTrack,
+    index: Int,
+    tracks: List<LocalTrack>,
+    isCurrent: Boolean,
+    isPlayed: Boolean,
+    onAdd: () -> Unit,
+    libraryRoots: List<String> = emptyList(),
+    onShowInfo: (() -> Unit)? = null,
+    showTag: Boolean = false,
+    onTag: (() -> Unit)? = null,
+    showMove: Boolean = false,
+    onMove: (() -> Unit)? = null,
+    selectMode: Boolean = false,
+    selected: Boolean = false,
+    onSelectToggle: (() -> Unit)? = null,
+) {
+    val markDimmed = track.mark != null
+    val titleColor = when {
+        track.mark == RowMark.DELETE -> MaterialTheme.colorScheme.error
+        isPlayed || markDimmed ->
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val subColor = when {
+        track.mark == RowMark.DELETE ->
+            MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+        isPlayed || markDimmed ->
+            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val rawPath = track.displayPath ?: track.filePath
+    val slotifyOwned = com.slotify.app.data.isUnderSlotifyRoot(rawPath)
+    val sourceLabel = when {
+        slotifyOwned -> "Slotify · " + (track.relativeToRoots(libraryRoots)
+            ?: rawPath.substringAfterLast('/'))
+        else -> track.relativeToRoots(libraryRoots)
+            ?.substringBeforeLast('/', missingDelimiterValue = "")
+            ?.takeIf { it.isNotEmpty() }
+            ?: rawPath.substringBeforeLast('/', missingDelimiterValue = rawPath)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isCurrent) Modifier.playingRowCrystal() else Modifier)
+            .clickable {
+                if (selectMode) {
+                    onSelectToggle?.invoke()
+                } else if (isCurrent) {
+                    state.togglePlay()
+                } else {
+                    state.requestLibraryPick(tracks, index)
+                }
+            }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (selectMode) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onSelectToggle?.invoke() },
+            )
+        } else {
+            MarkChip(
+                mark = track.mark,
+                onClick = { state.cycleLibraryRowMark(track.filePath) },
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.displayTitle,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = buildString {
+                    append(track.displayArtist)
+                    track.album?.let { append(" · ").append(it) }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = subColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = sourceLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = subColor.copy(alpha = 0.75f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(6.dp))
+        // Duration only when known — no “—” placeholder next to the actions.
+        track.durationMs?.let { ms ->
+            Text(
+                text = formatMs(ms),
+                style = MaterialTheme.typography.bodySmall,
+                color = subColor,
+            )
+        }
+        if (onShowInfo != null && !selectMode) {
+            IconButton(onClick = onShowInfo, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Default.Info,
+                    contentDescription = "Track info",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (showTag && onTag != null) {
+            IconButton(onClick = onTag, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = "Write artist/album tags",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (showMove && onMove != null) {
+            IconButton(onClick = onMove, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Default.FolderOpen,
+                    contentDescription = "Move file",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (!selectMode) {
+            IconButton(onClick = onAdd, modifier = Modifier.size(36.dp)) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "Add to playlist",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+// ── Artist browse ────────────────────────────────────────────────────
+
+/** First index of [artists] at or after [letter] (Unknown artists sort last). */
+private fun artistJumpIndex(artists: List<ArtistGroup>, letter: Char): Int {
+    val l = letter.uppercaseChar()
+    val exact = artists.indexOfFirst {
+        it.name.firstOrNull()?.uppercaseChar() == l
+    }
+    if (exact >= 0) return exact
+    // No exact letter → first artist alphabetically after it.
+    val after = artists.indexOfFirst { g ->
+        val c = g.name.firstOrNull()?.uppercaseChar()
+        c != null && c > l
+    }
+    return after.takeIf { it >= 0 } ?: artists.indexOfFirst {
+        it.name.equals("Unknown artist", ignoreCase = true)
+    }.takeIf { it >= 0 } ?: 0
+}
+
+/** Right-edge A–Z strip; dim letters with no artists. */
+@Composable
+private fun AlphabetJumpBar(
+    lettersPresent: Set<Char>,
+    onLetter: (Char) -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(32.dp)
+            .fillMaxHeight()
+            .verticalScroll(rememberScrollState())
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.35f))
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        for (c in 'A'..'Z') {
+            val enabled = c in lettersPresent
+            Text(
+                text = c.toString(),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (enabled) FontWeight.Bold else FontWeight.Normal,
+                color = if (enabled) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                },
+                modifier = Modifier
+                    .clickable(enabled = enabled) { onLetter(c) }
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArtistList(
+    artists: List<ArtistGroup>,
+    state: AppState,
+    browseArtRev: Int,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    onOpen: (String) -> Unit,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        CoverBackdrop(state)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            items(artists, key = { it.name }) { artist ->
+                val artUrl = state.artistPhotoUrl(artist.name)
+                LaunchedEffect(artist.name, browseArtRev) {
+                    state.ensureArtistPhoto(artist.name)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(artist.name) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BrowseArtImage(
+                        url = artUrl,
+                        contentDescription = null,
+                        placeholder = BrowseArtPlaceholder.Artist,
+                        modifier = Modifier.size(52.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = artist.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${artist.trackCount} track(s) · ${artist.albumCount} album(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ArtistHeader(
+    name: String,
+    trackCount: Int,
+    albumCount: Int,
+    artUrl: String?,
+    bio: String?,
+    status: String?,
+    onLookup: () -> Unit,
+) {
+    // Fixed ~200dp band: photo + identity + bio, list gets the rest via weight.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(200.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        BrowseArtImage(
+            url = artUrl,
+            contentDescription = "Photo of $name",
+            placeholder = BrowseArtPlaceholder.Artist,
+            modifier = Modifier.size(160.dp),
+        )
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Text(
+                name,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "$trackCount track(s) · $albumCount album(s)",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            // Progress / outcome line — same pattern as album search status.
+            status?.let { s ->
+                val active = s.startsWith("Looking up")
+                Text(
+                    text = s,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        s.contains("failed", ignoreCase = true) ->
+                            MaterialTheme.colorScheme.error
+                        s.startsWith("No artist info") ->
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        active -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.tertiary
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (artUrl == null || bio.isNullOrBlank()) {
+                TextButton(onClick = onLookup, enabled = status?.startsWith("Looking up") != true) {
+                    Text(
+                        when {
+                            artUrl == null && bio.isNullOrBlank() -> "Look up artist info"
+                            artUrl == null -> "Find photo"
+                            else -> "Find bio"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            if (!bio.isNullOrBlank()) {
+                Text(
+                    text = bio,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumList(
+    albums: List<AlbumGroup>,
+    artist: String,
+    browseArtRev: Int,
+    state: AppState,
+    onOpen: (String) -> Unit,
+) {
+    if (albums.isEmpty()) {
+        Text(
+            "No albums",
+            modifier = Modifier.padding(24.dp),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        CoverBackdrop(state)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+        ) {
+            items(albums, key = { it.name }) { album ->
+                val artUrl = state.albumArtUrl(artist, album.name)
+                LaunchedEffect(artist, album.name, browseArtRev) {
+                    state.ensureAlbumArt(artist, album.name, album.tracks)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpen(album.name) }
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    BrowseArtImage(
+                        url = artUrl,
+                        contentDescription = null,
+                        placeholder = BrowseArtPlaceholder.Album,
+                        modifier = Modifier.size(52.dp),
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = album.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "${album.trackCount} track(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumHeader(
+    artist: String,
+    album: String,
+    artUrl: String?,
+    artistPhotoUrl: String?,
+    artistBio: String?,
+    onBackToArtist: () -> Unit,
+    setAlbumEnabled: Boolean = false,
+    onSetAlbum: () -> Unit = {},
+) {
+    // 200dp band: left = album identity; right half = artist photo + bio.
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(200.dp)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        IconButton(
+            onClick = onBackToArtist,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back to artist",
+            )
+        }
+        // Left: album cover + title (primary).
+        BrowseArtImage(
+            url = artUrl,
+            contentDescription = "Cover of $album",
+            placeholder = BrowseArtPlaceholder.Album,
+            modifier = Modifier.size(140.dp),
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Text(
+                album,
+                style = MaterialTheme.typography.titleLarge,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            // Tapping the artist name returns to the artist overview.
+            Text(
+                text = artist,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clickable(onClick = onBackToArtist)
+                    .padding(top = 4.dp),
+            )
+            Text(
+                text = "Album",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+            TextButton(
+                onClick = onSetAlbum,
+                enabled = setAlbumEnabled,
+                modifier = Modifier.padding(top = 0.dp),
+            ) {
+                Text("Set Album")
+            }
+            if (!setAlbumEnabled) {
+                Text(
+                    text = "Highlight a track to set art",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.width(8.dp))
+        // Right half: artist photo + short bio (tap → artist overview).
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clickable(onClick = onBackToArtist),
+            horizontalAlignment = Alignment.End,
+        ) {
+            BrowseArtImage(
+                url = artistPhotoUrl,
+                contentDescription = "Photo of $artist",
+                placeholder = BrowseArtPlaceholder.Artist,
+                modifier = Modifier.size(88.dp),
+            )
+            if (!artistBio.isNullOrBlank()) {
+                Text(
+                    text = artistBio,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 6,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+            }
+        }
     }
 }

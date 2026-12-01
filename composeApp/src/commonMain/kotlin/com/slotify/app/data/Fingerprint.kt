@@ -159,6 +159,30 @@ class FingerprintsStore(
         return put(path, fp, tags ?: TrackTags())
     }
 
+    /**
+     * Re-key a stored entry after a rename/move so reverse lookup and path
+     * reads point at the live file. Content fingerprint is preserved.
+     */
+    fun movePath(oldPath: String, newPath: String): FingerprintEntry? {
+        val d = load()
+        val oldKey = fingerprintKey(oldPath)
+        val newKey = fingerprintKey(newPath)
+        val existing = d.tracks[oldKey]
+        if (existing == null) return ensure(newPath)
+        if (oldKey == newKey) {
+            val updated = existing.copy(path = newPath)
+            doc = d.copy(tracks = d.tracks + (newKey to updated))
+            persist()
+            _revision.value = _revision.value + 1
+            return updated
+        }
+        val updated = existing.copy(path = newPath)
+        doc = d.copy(tracks = (d.tracks - oldKey) + (newKey to updated))
+        persist()
+        _revision.value = _revision.value + 1
+        return updated
+    }
+
     /** Reverse lookup — find any entry whose content matches [fingerprint]. */
     fun findByFingerprint(fingerprint: TrackFingerprint): FingerprintEntry? =
         load().tracks.values.firstOrNull { it.fingerprint.sameContent(fingerprint) }

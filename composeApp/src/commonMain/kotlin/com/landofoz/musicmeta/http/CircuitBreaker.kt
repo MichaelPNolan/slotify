@@ -126,7 +126,7 @@ internal class CircuitBreaker(
     enum class State { CLOSED, HALF_OPEN, OPEN }
 
     companion object {
-        const val DEFAULT_FAILURE_THRESHOLD = 5
-        const val DEFAULT_COOLDOWN_MS = 60_000L
+        const val DEFAULT_FAILURE_THRESHOLD = 3
+        const val DEFAULT_COOLDOWN_MS = 30_000L
     }
 }

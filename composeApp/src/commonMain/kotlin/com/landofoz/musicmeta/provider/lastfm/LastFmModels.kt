@@ -8,6 +8,8 @@ internal data class LastFmAlbumInfo(
     val tags: List<String>,
     val wiki: String?,
     val trackCount: Int?,
+    /** Largest `image` URL (mega/extralarge), when Last.fm returned one. */
+    val imageUrl: String? = null,
 )
 
 internal data class LastFmArtistInfo(
@@ -16,6 +18,8 @@ internal data class LastFmArtistInfo(
     val tags: List<String>,
     val listeners: Long?,
     val playcount: Long?,
+    /** Largest `image` URL (mega/extralarge), when Last.fm returned one. */
+    val imageUrl: String? = null,
 )
 
 internal data class LastFmSimilarArtist(
@@ -46,4 +50,6 @@ internal data class LastFmTrackInfo(
     val playcount: Long?,
     val listeners: Long?,
     val mbid: String?,
+    /** Album name from `track.getInfo` — provider-confirmed, not the caller’s hint. */
+    val albumTitle: String? = null,
 )

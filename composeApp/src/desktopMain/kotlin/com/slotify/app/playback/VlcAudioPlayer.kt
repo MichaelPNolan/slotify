@@ -57,6 +57,10 @@ class VlcAudioPlayer : AudioPlayer {
     private var pendingLimiter = false
     private var pendingThresholdDb = 0f
     private var loadedPath: String? = null
+    /** Bumped on every [load]/[stop] so a late VLC error cannot blame the next track. */
+    private var loadGen = 0
+    private var errorPath: String? = null
+    private var errorGen = 0
 
     init {
         player.events().addMediaPlayerEventListener(object : MediaPlayerEventAdapter() {
@@ -86,7 +90,12 @@ class VlcAudioPlayer : AudioPlayer {
             }
 
             override fun error(mp: MediaPlayer) {
-                val path = _snapshot.value.currentPath
+                // Path is captured at load() time. A late error from a previous
+                // media is dropped when loadGen has already advanced past the
+                // generation that error belongs to — but VLC only delivers one
+                // error per media, so match against the path we still hold.
+                val path = errorPath ?: return
+                if (errorGen != loadGen) return
                 _snapshot.value = _snapshot.value.copy(
                     isPlaying = false,
                     error = "VLC could not play this file",
@@ -114,7 +123,10 @@ class VlcAudioPlayer : AudioPlayer {
     override fun load(path: String, startPaused: Boolean) {
         reapplyJob?.cancel()
         reapplyJob = null
+        loadGen++
         loadedPath = path
+        errorPath = path
+        errorGen = loadGen
         _snapshot.value = PlayerSnapshot(currentPath = path)
         pushDynamicsConfig()
         val opts = vlcDynamicsMediaOptions(
@@ -205,6 +217,9 @@ class VlcAudioPlayer : AudioPlayer {
     override fun stop() {
         reapplyJob?.cancel()
         reapplyJob = null
+        loadGen++
+        errorPath = null
+        errorGen = loadGen
         player.controls().stop()
         loadedPath = null
         _snapshot.value = PlayerSnapshot()

@@ -48,6 +48,9 @@ class AndroidAudioPlayer : AudioPlayer {
     private var dynamics: DynamicsProcessing? = null
     private var dynamicsLimiterOn = false
     private var visualizer: Visualizer? = null
+    /** Bumped on every [load] so late native errors cannot blame the next track. */
+    private var loadGen = 0
+    private var loadPath: String? = null
 
     private val _snapshot = MutableStateFlow(PlayerSnapshot())
     override val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
@@ -102,11 +105,22 @@ class AndroidAudioPlayer : AudioPlayer {
             )
             _events.tryEmit(PlayerEvent.Completed)
         }
+        installErrorListener()
+    }
+
+    /**
+     * Re-bound on every [load] with a generation token. A prepare/error from
+     * the previous file can land after we already advanced — without the gen
+     * check it reported the *new* path as failed and self-heal quarantined it.
+     */
+    private fun installErrorListener() {
+        val gen = loadGen
+        val path = loadPath
         player.setOnErrorListener { _, what, extra ->
+            if (gen != loadGen) return@setOnErrorListener true
             stopPositionPolling()
             stopMeter()
             val message = "Playback failed (what=$what extra=$extra)"
-            val path = _snapshot.value.currentPath
             _snapshot.value = _snapshot.value.copy(isPlaying = false, error = message)
             _events.tryEmit(PlayerEvent.Failed(message, path))
             true
@@ -114,10 +128,14 @@ class AndroidAudioPlayer : AudioPlayer {
     }
 
     override fun load(path: String, startPaused: Boolean) {
+        loadGen++
+        loadPath = path
+        val gen = loadGen
         pendingPlay = !startPaused
         stopPositionPolling()
         stopMeter()
         clearDynamics("load")
+        installErrorListener()
         runCatching {
             player.reset()
             when {
@@ -135,6 +153,7 @@ class AndroidAudioPlayer : AudioPlayer {
             dynLog("load sid=${safeSid()} prepareAsync…")
             player.prepareAsync()
         }.onFailure { e ->
+            if (gen != loadGen) return@onFailure
             val message = e.message ?: "Cannot open file"
             dynLog("load FAILED: $message")
             _snapshot.value = _snapshot.value.copy(isPlaying = false, error = message)

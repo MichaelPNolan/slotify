@@ -55,7 +55,7 @@ public class DeezerProvider internal constructor(
         ProviderCapability(EnrichmentType.ARTIST_RADIO, priority = 100),
         ProviderCapability(EnrichmentType.ARTIST_TOP_TRACKS, priority = 50),
         ProviderCapability(EnrichmentType.TRACK_PREVIEW, priority = 100),
-        ProviderCapability(EnrichmentType.TRACK_METADATA, priority = 70),
+        ProviderCapability(EnrichmentType.TRACK_METADATA, priority = 110),
     )
 
     override suspend fun searchCandidates(

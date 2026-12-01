@@ -87,6 +87,7 @@ internal class LastFmApi(
             tags = parseTags(json),
             listeners = stats?.optString("listeners")?.toLongOrNull(),
             playcount = stats?.optString("playcount")?.toLongOrNull(),
+            imageUrl = parseLargestImage(artist),
         )
     }
 
@@ -121,12 +122,14 @@ internal class LastFmApi(
     private fun parseTrackInfo(json: JSONObject): LastFmTrackInfo? {
         val track = json.optJSONObject("track") ?: return null
         val artist = track.optJSONObject("artist")
+        val album = track.optJSONObject("album")
         return LastFmTrackInfo(
             title = track.optString("name", ""),
             artist = artist?.optString("name", "").orEmpty(),
             playcount = track.optString("playcount")?.toLongOrNull(),
             listeners = track.optString("listeners")?.toLongOrNull(),
             mbid = track.optString("mbid").takeIf { it.isNotBlank() },
+            albumTitle = album?.optString("name")?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -152,7 +155,41 @@ internal class LastFmApi(
             tags = tags,
             wiki = wiki,
             trackCount = trackCount,
+            imageUrl = parseLargestImage(album),
         )
+    }
+
+    /**
+     * Last.fm’s `image` array is small→mega (or mega last on older payloads).
+     * Prefer the largest non-empty URL so artist/album thumbs are usable.
+     */
+    private fun parseLargestImage(obj: JSONObject): String? {
+        val arr = obj.optJSONArray("image") ?: return null
+        val sizeRank = mapOf(
+            "small" to 1, "medium" to 2, "large" to 3,
+            "extralarge" to 4, "mega" to 5,
+        )
+        var best: String? = null
+        var bestRank = 0
+        for (i in 0 until arr.length()) {
+            val entry = arr.optJSONObject(i) ?: continue
+            val url = entry.optString("#text").takeIf { it.isNotBlank() } ?: continue
+            // Last.fm returns a default avatar when the artist has no photo —
+            // no file extension on the path. Skip those so we never store them.
+            val path = url.substringAfter("://", "").substringAfter('/').substringBefore('?')
+            val file = path.substringAfterLast('/')
+            val hasImageExt = file.contains('.') &&
+                file.substringAfterLast('.', "").lowercase() in
+                    setOf("jpg", "jpeg", "png", "webp", "gif")
+            if (!hasImageExt) continue
+            if (file.startsWith("2a96cbd8b46e442fc41c2b86b821562f")) continue
+            val rank = sizeRank[entry.optString("size")] ?: 0
+            if (rank >= bestRank) {
+                bestRank = rank
+                best = url
+            }
+        }
+        return best
     }
 
     private fun parseTopTracks(json: JSONObject): List<LastFmTopTrack> {

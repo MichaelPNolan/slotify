@@ -111,6 +111,17 @@ internal object LastFmMapper {
             signals = countSignals(info.playcount, info.listeners),
         )
 
+    fun toArtistPhoto(info: LastFmArtistInfo): EnrichmentData.Artwork? =
+        info.imageUrl?.takeIf { it.isNotBlank() }?.let { EnrichmentData.Artwork(url = it) }
+
+    fun toAlbumArtwork(info: LastFmAlbumInfo): EnrichmentData.Artwork? =
+        info.imageUrl?.takeIf { it.isNotBlank() }?.let { EnrichmentData.Artwork(url = it) }
+
+    fun toTrackMetadata(info: LastFmTrackInfo): EnrichmentData.TrackMetadata? {
+        val album = info.albumTitle?.takeIf { it.isNotBlank() } ?: return null
+        return EnrichmentData.TrackMetadata(albumTitle = album)
+    }
+
     /**
      * Last.fm's two counts as signals. `listenCount` is scrobbles, which is not the same unit as
      * ListenBrainz's listens, so it is labelled with its source rather than blended here.
