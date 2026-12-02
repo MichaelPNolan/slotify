@@ -169,6 +169,10 @@ class AppRepository {
 
     // ── Library index cache ──────────────────────────────────────────
 
+    /** True when a library index file exists (empty parse still counts as “had index”). */
+    fun hasLibraryIndex(): Boolean =
+        runCatching { AppFiles.readTextOrNull(LIBRARY_FILE) != null }.getOrDefault(false)
+
     fun loadLibrary(): List<LocalTrack> = runCatching {
         AppFiles.readTextOrNull(LIBRARY_FILE)?.let {
             // distinctBy: heal duplicate rows the pre-fix pin re-append wrote —

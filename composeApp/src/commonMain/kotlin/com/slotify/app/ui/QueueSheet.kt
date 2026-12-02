@@ -54,6 +54,8 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
     @Suppress("UNUSED_EXPRESSION") loudnessRev
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
+        // Fixed max height + heightIn on the list: weight() inside a wrap-content
+        // Column can measure LazyColumn to 0 on Android (empty “Up next”).
         Column(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -93,8 +95,19 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
                 )
+            } else if (queue.upcoming.isEmpty() && queue.currentIndex >= queue.items.lastIndex) {
+                Text(
+                    text = "End of queue",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp),
+                )
             } else {
-                LazyColumn(Modifier.weight(1f, fill = false)) {
+                LazyColumn(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                ) {
                     val current = queue.items.getOrNull(queue.currentIndex)
                     if (current != null) {
                         item(key = "now") {

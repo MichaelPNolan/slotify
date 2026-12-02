@@ -244,33 +244,22 @@ class AppState(
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
     /**
-     * App-private playlists, with fallback to `Music/Slotify/playlists.json`
-     * (the portable copy users move to a phone). When music-dir import is
-     * used, we persist into app storage and rematch once the library is ready.
+     * App-private playlists, with fallback to `Music/Slotify/playlists.json`.
+     * **Loaded off the main thread** after first frame (see bootstrapStores).
      */
-    private val playlistsFromMusicDir: Boolean
-    private val _playlists: MutableStateFlow<List<AppPlaylist>>
-    val playlists: StateFlow<List<AppPlaylist>>
+    private var playlistsFromMusicDir = false
+    private val _playlists = MutableStateFlow<List<AppPlaylist>>(emptyList())
+    val playlists: StateFlow<List<AppPlaylist>> = _playlists.asStateFlow()
 
-    init {
-        val fromApp = repository.loadPlaylists()
-        if (fromApp.isNotEmpty()) {
-            _playlists = MutableStateFlow(fromApp)
-            playlistsFromMusicDir = false
-        } else {
-            val fromMusic = repository.loadPlaylistsFromMusicDir()
-            _playlists = MutableStateFlow(fromMusic ?: emptyList())
-            playlistsFromMusicDir = fromMusic != null && fromMusic.isNotEmpty()
-            if (playlistsFromMusicDir) {
-                // Persist into app data so the next cold start does not depend on Music.
-                runCatching { repository.savePlaylists(_playlists.value) }
-            }
-        }
-        playlists = _playlists.asStateFlow()
-    }
+    /**
+     * False until [bootstrapStores] finishes loading library/playlists/pins.
+     * The shell shows a loading screen for this gap (first frame is instant).
+     */
+    private val _storesReady = MutableStateFlow(false)
+    val storesReady: StateFlow<Boolean> = _storesReady.asStateFlow()
 
-    /** Playback-failed files held out of the index — see [quarantineFailedPlayback]. */
-    private val quarantine = Quarantine(repository.loadQuarantine())
+    /** Playback-failed files — filled in [bootstrapStores] on IO. */
+    private var quarantine = Quarantine(emptyList())
 
     /** Open/play failures since the last time audio actually ran — cap so a fully-broken queue cannot thrash. */
     private var consecutivePlayFailures = 0
@@ -290,26 +279,12 @@ class AppState(
         const val WATCHDOG_GRACE_MS = 4_000L
     }
 
-    private val _library = MutableStateFlow(
-        repository.loadLibrary().filterNot { quarantine.contains(it.filePath) },
-    )
+    // Empty until bootstrapStores fills them — keeps first composition off
+    // multi-hundred-KB JSON parses (library.json / playlists.json / Music I/O).
+    private val _library = MutableStateFlow<List<LocalTrack>>(emptyList())
     val library: StateFlow<List<LocalTrack>> = _library.asStateFlow()
 
-    /**
-     * App pins merged with portable pins from `Music/Slotify/manual_links.json`
-     * (paths remapped for this device). Without these, rematch after a phone
-     * import is fuzzy-only and drops high-confidence desktop pins.
-     */
-    private val _manualLinks = MutableStateFlow(
-        repository.loadManualLinks().let { appPins ->
-            val portable = runCatching { repository.loadManualLinksFromMusicDir() }.getOrNull()
-            if (portable == null || portable.byPlaylist.isEmpty()) {
-                appPins
-            } else {
-                appPins.mergedWith(portable)
-            }
-        },
-    )
+    private val _manualLinks = MutableStateFlow(ManualLinks())
     /** User-pinned playlist track → file paths (survive rematch). */
     val manualLinks: StateFlow<ManualLinks> = _manualLinks.asStateFlow()
 
@@ -1140,9 +1115,31 @@ class AppState(
             artist = artist,
             album = album,
             entry = BrowseArtEntry(url = url, provider = "manual", notFound = false),
+            trackKeys = libraryTrackKeysForAlbum(artist, album),
         )
         _browseArtRevision.value++
         showMessage("Album art updated")
+    }
+
+    /** Song keys under this artist (library index) for artists.json. */
+    private fun libraryTrackKeysForArtist(artist: String): List<String> {
+        val name = artist.trim()
+        if (name.isEmpty()) return emptyList()
+        return _library.value
+            .filter { it.displayArtist.equals(name, ignoreCase = true) }
+            .map { "lib:${it.filePath}" }
+            .distinct()
+    }
+
+    /** Song keys for this artist+album (library index) for albums.json. */
+    private fun libraryTrackKeysForAlbum(artist: String, album: String): List<String> {
+        val a = artist.trim()
+        val al = album.trim()
+        if (a.isEmpty() || al.isEmpty()) return emptyList()
+        return _library.value.filter { t ->
+            t.displayArtist.equals(a, ignoreCase = true) &&
+                (effectiveAlbumName(t) ?: t.album ?: "").equals(al, ignoreCase = true)
+        }.map { "lib:${it.filePath}" }.distinct()
     }
 
     /**
@@ -1195,6 +1192,7 @@ class AppState(
                             prev.bio.isNullOrBlank()
                         },
                     ).copy(fetchedAtEpochMs = 0L),
+                    trackKeys = libraryTrackKeysForArtist(name),
                 )
                 _browseArtRevision.value++
                 val photoVia = stored.provider ?: "provider"
@@ -1245,6 +1243,7 @@ class AppState(
                 artist,
                 title,
                 BrowseArtEntry(url = fromTracks, provider = "track"),
+                trackKeys = libraryTrackKeysForAlbum(artist, title),
             )
             _browseArtRevision.value++
             return
@@ -1273,6 +1272,7 @@ class AppState(
                         artist,
                         title,
                         BrowseArtEntry(url = localUrl, provider = "local"),
+                        trackKeys = libraryTrackKeysForAlbum(artist, title),
                     )
                     _browseArtRevision.value++
                     return@launch
@@ -1287,8 +1287,38 @@ class AppState(
                     provider = artworkProviderOf(url) ?: url?.let { hostProvider(it) },
                     notFound = url == null,
                 ),
+                trackKeys = libraryTrackKeysForAlbum(artist, title),
             )
             _browseArtRevision.value++
+        }
+    }
+
+    /**
+     * After [player.load]: resolve this track’s sidecar metadata (one shard
+     * read). If missing, enrich just this track — never the whole library file.
+     */
+    private fun kickPlaybackMetadata(entry: QueueEntry) {
+        scope.launch {
+            val key = entry.trackKey
+            val hit = metadataStore.get(key)
+                ?: metadataStore.get("lib:${entry.path}")
+            if (hit != null) {
+                // Already have sidecar — make sure browse art is persisted.
+                val track = _library.value.find { t ->
+                    t.filePath == entry.path ||
+                        com.slotify.app.data.resolveSymlinkTarget(t.filePath) == entry.path
+                }
+                if (track != null) {
+                    runCatching { ensureArtworkForRow(panelRow(track)) }
+                }
+                return@launch
+            }
+            val track = _library.value.find { t ->
+                t.filePath == entry.path ||
+                    com.slotify.app.data.resolveSymlinkTarget(t.filePath) == entry.path
+            } ?: return@launch
+            // Audio is already loading — fetch sidecar for this track only.
+            ensureLibraryTracksMeta(listOf(track))
         }
     }
 
@@ -1607,6 +1637,8 @@ class AppState(
     val loudnessStatus: StateFlow<String?> = _loudnessStatus.asStateFlow()
 
     private var loudnessJob: Job? = null
+    /** Debounced playback.json write after lock-screen / UI scrub seeks. */
+    private var seekPersistJob: Job? = null
 
     /** Fire-and-forget analysis for one new download (no status UI). */
     fun analyseLoudnessAsync(path: String) {
@@ -1971,10 +2003,8 @@ class AppState(
                 if (player.snapshot.value.isPlaying) persistPlaybackProgress()
             }
         }
-        // Cover backdrop: follow the loaded track. Never throws into playback;
-        // a missing/corrupt picture is null → plain background (spec S4/S5).
-        // Also kick metadata/artwork for the playing library track so the
-        // backdrop has a provider art URL when the file has no embedded cover.
+        // Cover backdrop + waveform for the loaded track (metadata is kicked from
+        // playAt after player.load — shard lookup, not a full-file parse).
         scope.launch {
             nowPlaying
                 .map { it?.path }
@@ -1982,32 +2012,84 @@ class AppState(
                 .collect { path ->
                     reloadCoverArt(path)
                     ensureWaveform(path)
-                    if (path == null) return@collect
-                    val track = _library.value.find { t ->
-                        t.filePath == path ||
-                            com.slotify.app.data.resolveSymlinkTarget(t.filePath) == path
-                    } ?: return@collect
-                    val key = panelTrackKey(track)
-                    val hasMeta = metadataStore.get(key) != null ||
-                        metadataStore.get("lib:${track.filePath}") != null
-                    if (!hasMeta) {
-                        ensureLibraryTracksMeta(listOf(track))
-                    } else {
-                        runCatching { ensureArtworkForRow(panelRow(track)) }
-                    }
                 }
         }
-        // Cold start with no index yet (first run or cleared cache): index now,
-        // so the library is ready without requiring a manual Scan click.
-        if (_library.value.isEmpty() && _settings.value.libraryRoots.isNotEmpty()) {
-            scanLibrary()
-        } else if (playlistsFromMusicDir && _library.value.isNotEmpty() && _playlists.value.isNotEmpty()) {
-            // Playlists arrived from Music/Slotify — rematch against local files
-            // (desktop paths in the JSON won’t resolve on the phone).
-            scope.launch { rematchAll() }
-        }
+        // Heavy JSON (library / playlists / pins) loads after the first frame
+        // so cold start is not blocked on multi-hundred-KB parses.
+        bootstrapStores()
         // Apply the persisted volume to the fresh player instance.
         player.setVolume(_volume.value)
+    }
+
+    /**
+     * Load library, playlists, quarantine, and pins on [Dispatchers.IO], then
+     * publish them. **Never uses Dispatchers.Main** (desktop has none — the
+     * loading screen would hang forever). StateFlow writes are thread-safe.
+     * First-run scan / Music-dir rematch run after the UI is marked ready.
+     */
+    private fun bootstrapStores() {
+        scope.launch(Dispatchers.IO) {
+            try {
+                val hadIndex = repository.hasLibraryIndex()
+                val quarantined: List<com.slotify.app.data.QuarantinedFile> =
+                    repository.loadQuarantine()
+                val loaded: List<LocalTrack> = repository.loadLibrary()
+                val qPaths: Set<String> = quarantined.map { file -> file.path }.toSet()
+                val library = loaded.filterNot { track -> track.filePath in qPaths }
+
+                val fromApp: List<AppPlaylist> = repository.loadPlaylists()
+                var fromMusicDir = false
+                val playlists: List<AppPlaylist> = if (fromApp.isNotEmpty()) {
+                    fromApp
+                } else {
+                    val fromMusic: List<AppPlaylist>? = repository.loadPlaylistsFromMusicDir()
+                    fromMusicDir = fromMusic != null && fromMusic.isNotEmpty()
+                    if (fromMusicDir && fromMusic != null) {
+                        runCatching { repository.savePlaylists(fromMusic) }
+                    }
+                    fromMusic ?: emptyList()
+                }
+
+                val appPins = repository.loadManualLinks()
+                val portablePins =
+                    runCatching { repository.loadManualLinksFromMusicDir() }.getOrNull()
+                val manual = if (portablePins == null || portablePins.byPlaylist.isEmpty()) {
+                    appPins
+                } else {
+                    appPins.mergedWith(portablePins)
+                }
+
+                val playback = repository.loadPlayback()
+
+                // Sharded metadata split (legacy metadata.json) — background only.
+                metadataStore.migrateLegacyIfNeeded()
+
+                quarantine = Quarantine(quarantined)
+                _library.value = library
+                _playlists.value = playlists
+                playlistsFromMusicDir = fromMusicDir
+                _manualLinks.value = manual
+                playbackStore = playback
+                _playbackMode.value = playback.initialMode()
+                _shuffleEnabled.value = _playbackMode.value != PlaybackMode.LINEAR
+                _activePlaylistId.value = playback.activePlaylistId
+                // Unblock the loading screen BEFORE any scan/match work.
+                _storesReady.value = true
+
+                // First run with no index: scan. Music-dir playlists: rematch off the UI thread.
+                if (!hadIndex && _settings.value.libraryRoots.isNotEmpty()) {
+                    scanLibrary()
+                } else if (fromMusicDir && library.isNotEmpty() && playlists.isNotEmpty()) {
+                    rematchAll()
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                _storesReady.value = true
+                throw e
+            } catch (_: Exception) {
+                // Never leave the shell stuck on the loading screen.
+                _storesReady.value = true
+            }
+        }
     }
 
     // ── Navigation ───────────────────────────────────────────────────
@@ -4009,11 +4091,11 @@ class AppState(
     }
 
     /**
-     * Playback failed (corrupt/unreadable file): heal off the hot path —
-     * quarantine + reset rows in the background — then skip to the next
-     * track immediately so playback never pauses on the bad file.
-     * A short failure cap stops a fully-broken queue from thrashing; the
-     * streak clears as soon as any track actually plays (see snapshot collector).
+     * Playback failed (corrupt/unreadable file): skip ahead. Quarantine +
+     * reset rows only after [MAX_CONSECUTIVE_PLAY_FAILURES] so a transient
+     * MediaPlayer error (rapid taps, pause glitch) never deletes a good file.
+     * The audio file is **never** auto-deleted — only dropped from the index
+     * and held for re-link (removeDamagedFile is not used here).
      */
     private fun handlePlaybackFailure(event: PlayerEvent.Failed) {
         val currentPath = _nowPlaying.value?.path
@@ -4024,8 +4106,6 @@ class AppState(
         if (eventPath != null && currentPath != null && !pathsReferToSameFile(eventPath, currentPath)) {
             return
         }
-        // Only heal a path the platform actually named — a null-path error
-        // cannot be attributed safely, so never quarantine on it.
         val healPath = eventPath
         val failedName = _nowPlaying.value?.title
             ?: healPath?.substringAfterLast('/')
@@ -4034,8 +4114,7 @@ class AppState(
         consecutivePlayFailures++
         _messages.tryEmit(event.message)
 
-        // Purge the dead path *before* advancing so a shuffle-cycle reshuffle
-        // cannot put the file we are about to delete back into play order.
+        // Soft-skip first: drop from queue only (file stays on disk).
         var purgedCurrent = false
         if (healPath != null) {
             purgedCurrent = queueIndex in queue.indices &&
@@ -4043,28 +4122,21 @@ class AppState(
             dropQueuePaths(healPath)
         }
 
-        if (consecutivePlayFailures >= MAX_CONSECUTIVE_PLAY_FAILURES) {
+        // Full quarantine (index + playlist hold) only after a real failure streak.
+        if (consecutivePlayFailures >= MAX_CONSECUTIVE_PLAY_FAILURES && healPath != null) {
             intentionalPause = true
             player.pause()
-            if (healPath != null) {
-                scope.launch { quarantineFailedPlayback(healPath, failedName) }
-            }
+            scope.launch { quarantineFailedPlayback(healPath, failedName) }
             emit("Too many files failed to play — stopped")
             return
         }
 
-        if (healPath != null) {
-            scope.launch { quarantineFailedPlayback(healPath, failedName) }
-        }
-
         when {
-            // Dropping the current entry left queueIndex on the next track.
             purgedCurrent && queueIndex in queue.indices -> {
                 playAt(queueIndex)
                 persistPlaybackProgress()
             }
             purgedCurrent -> {
-                // Nothing left after the purge.
                 intentionalPause = true
                 player.pause()
             }
@@ -4095,12 +4167,9 @@ class AppState(
 
     /**
      * Playback failed (corrupt/unreadable file): drop it from the library
-     * index, clear every playlist row matched to it, and HOLD those rows for
-     * manual sourcing — **no fuzzy rematch** until the user links or
-     * downloads a replacement (spec: reset to *To be sourced*). The damaged
-     * file itself is deleted; if delete fails it is renamed with a `.corrupt`
-     * suffix so scanners ignore it. Called with the failed path captured
-     * before any skip.
+     * index and HOLD playlist rows for manual sourcing — **never delete the
+     * audio file** (false MediaPlayer errors used to destroy good tracks).
+     * Content URIs skip FS work. Called only after the failure streak cap.
      */
     private suspend fun quarantineFailedPlayback(path: String, name: String) {
         val isContentUri = path.startsWith("content://")
@@ -4115,7 +4184,7 @@ class AppState(
             if (!isContentUri) {
                 _library.value = _library.value.filterNot { pathsReferToSameFile(it.filePath, path) }
                 repository.saveLibrary(_library.value)
-                removeDamagedFile(path)
+                // File stays on disk so Link file / re-download can still see it.
             }
         }
 
@@ -4155,9 +4224,9 @@ class AppState(
         }
         if (rowsChanged) {
             withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
-            emit("“$name” couldn't play — reset to To be sourced")
+            emit("“$name” couldn't play — reset to To be sourced (file kept)")
         } else if (!isContentUri) {
-            emit("“$name” couldn't play — removed from the library index")
+            emit("“$name” couldn't play — removed from the library index (file kept)")
         }
     }
 
@@ -4349,9 +4418,9 @@ class AppState(
                     probe.writeText("ok")
                     probe.delete()
                 }.onFailure {
-                    withContext(Dispatchers.Main) {
-                        _scanStatus.value = "Move failed — destination not writable"
-                    }
+                    // StateFlow is thread-safe — do not hop to Dispatchers.Main
+                    // (absent on desktop).
+                    _scanStatus.value = "Move failed — destination not writable"
                     return@withContext
                 }
                 val destCanonical = runCatching { dest.canonicalPath }.getOrDefault(dest.absolutePath)
@@ -5158,12 +5227,11 @@ class AppState(
                 .takeIf { it >= 0 } ?: 0
         }
         artistSession = null
-        // ARTIST_* fresh start: queue is history only; picks append the future.
-        queue = if (mode.isArtistMode() && savedProgress == null) {
-            listOf(fullQueue[resolvedIndex.coerceIn(0, fullQueue.lastIndex)])
-        } else {
-            fullQueue
-        }
+        // Playlists always get a full materialized queue so Up Next shows every
+        // remaining track (at least UP_NEXT_MIN_TRACKS when the playlist is long enough).
+        // Artist-mode history-only applies to artist/library sessions, not
+        // playlist detail (a stuck ARTIST_* mode used to leave 1 track = empty Next).
+        queue = fullQueue
         publishQueue()
         val startPos = savedProgress?.positionMs?.coerceAtLeast(0L) ?: 0L
         // Playlist owns the queue — Radio is library-only (user, 0.3.0).
@@ -5173,14 +5241,7 @@ class AppState(
         radioLookaheadJob?.cancel()
         radioLookaheadJob = null
         _activePlaylistId.value = playlistId
-        queueIndex = if (mode.isArtistMode() && savedProgress == null) {
-            0
-        } else {
-            resolvedIndex.coerceIn(0, queue.lastIndex)
-        }
-        if (mode.isArtistMode() && savedProgress == null) {
-            anchorArtistSessionToCurrent()
-        }
+        queueIndex = resolvedIndex.coerceIn(0, queue.lastIndex)
         playAt(queueIndex, seekToMs = startPos)
         persistPlaybackProgress()
     }
@@ -5359,6 +5420,44 @@ class AppState(
         val items = artistItems().takeIf { it.isNotEmpty() } ?: return null
         val per = if (_playbackMode.value == PlaybackMode.ARTIST_2) 2 else Int.MAX_VALUE
         return ArtistSession(items, per).also { artistSession = it }
+    }
+
+    /**
+     * Materialize at least [minAhead] artist-session picks into the queue so
+     * Up Next shows the rest of this artist’s block **and** the next artists
+     * (ARTIST_2 → two per artist until the window is full). Stops early only
+     * when the source has fewer than [minAhead] playable tracks left.
+     *
+     * Library/artist sessions only — playlists already hold the full list
+     * (Up Next = every remaining track, capped by playlist length).
+     */
+    private fun prefillArtistUpcoming(minAhead: Int = UP_NEXT_MIN_TRACKS) {
+        if (!_playbackMode.value.isArtistMode()) return
+        if (_activePlaylistId.value != null) return
+        val session = ensureArtistSession() ?: return
+        val skipped = markedSkipKeys()
+        // Total playable in this session — never invent more than the library has.
+        val sourceSize = artistItems().size
+        val targetUpcoming = minOf(minAhead, (sourceSize - 1).coerceAtLeast(0))
+        var guard = 0
+        val maxAdds = targetUpcoming * 3 + 8
+        while (queue.size - (queueIndex + 1) < targetUpcoming && guard++ < maxAdds) {
+            val already = queue.drop(queueIndex).map { it.trackKey }.toSet()
+            // Include the playing track so restartAround’s current song is not re-queued.
+            var excluded = playedSessionKeys() + already
+            var key = session.next(excluded)
+            if (key == null) {
+                session.reshuffle()
+                _playedKeys.value = emptySet()
+                excluded = already + setOfNotNull(queue.getOrNull(queueIndex)?.trackKey)
+                key = session.next(excluded)
+            }
+            if (key == null) break
+            if (key in skipped || key in already) continue
+            val entry = queue.find { it.trackKey == key } ?: queueEntryForKey(key) ?: break
+            queue = queue + entry
+        }
+        publishQueue()
     }
 
     private fun restartArtistSessionAroundCurrent() {
@@ -5684,6 +5783,10 @@ class AppState(
             anchorArtistSessionToCurrent()
         }
         playAt(queueIndex)
+        // Artist mode: fill Up Next with the rest of the album/artist block.
+        if (mode.isArtistMode()) {
+            prefillArtistUpcoming()
+        }
         // Always (re)ensure the worker is running for this library session.
         if (_isRadioMode.value) {
             kickRadioLookahead()
@@ -5718,7 +5821,13 @@ class AppState(
 
     fun seekTo(positionMs: Long) {
         player.seekTo(positionMs)
-        persistPlaybackProgress()
+        // Debounced — lock-screen scrub fires seekTo many times per second and
+        // each one used to rewrite playback.json immediately.
+        seekPersistJob?.cancel()
+        seekPersistJob = scope.launch {
+            delay(500)
+            persistPlaybackProgress()
+        }
     }
 
     /** Jump to a queue slot from the Up Next sheet. */
@@ -5753,8 +5862,14 @@ class AppState(
     private fun advance(delta: Int, auto: Boolean) {
         if (queue.isEmpty()) return
         val mode = _playbackMode.value
+        // Artist session only owns the **library/artist** queue. Playlists
+        // always walk the materialized list so Up Next / next() keep working.
+        val useArtistSession = mode.isArtistMode() && _activePlaylistId.value == null
         val skipped = if (delta > 0) markedSkipKeys() else emptySet()
-        if (mode.isArtistMode() && delta > 0) {
+        if (useArtistSession && delta > 0) {
+            // Top Up Next back up to [UP_NEXT_MIN_TRACKS] before walking —
+            // ARTIST_2 already knows the next artist’s two tracks, etc.
+            prefillArtistUpcoming()
             // Walk history past rows marked skip/delete (possibly marked mid-session).
             var target = queueIndex + 1
             while (target in queue.indices && queue[target].trackKey in skipped) target++
@@ -5809,6 +5924,7 @@ class AppState(
             }
             queue = queue + entry
             publishQueue()
+            prefillArtistUpcoming()
             playAt(queue.lastIndex)
             persistPlaybackProgress()
             return
@@ -5833,6 +5949,20 @@ class AppState(
                     emit("Shuffle cycle complete — starting a new pass")
                     return
                 }
+            }
+        }
+        // Linear playlist: loop to the first playable track at the end.
+        if (auto && target > queue.lastIndex &&
+            mode == PlaybackMode.LINEAR &&
+            _activePlaylistId.value != null
+        ) {
+            var wrap = 0
+            while (wrap in queue.indices && queue[wrap].trackKey in skipped) wrap++
+            if (wrap in queue.indices) {
+                playAt(wrap)
+                persistPlaybackProgress()
+                emit("Playlist loop — starting from the beginning")
+                return
             }
         }
         if (target !in queue.indices) {
@@ -5874,7 +6004,14 @@ class AppState(
         // Android stores pending* and applies on prepare (unchanged).
         applyLoudnessToPlayer(entry.path)
         player.load(entry.path, startPaused = seekToMs > 0)
+        // Audio is loading — look up sidecar metadata for this track only
+        // (sharded store; never parse the whole library file here).
+        kickPlaybackMetadata(entry)
         kickRadioLookahead()
+        // Keep artist-mode Up Next stocked as the playhead moves.
+        if (_playbackMode.value.isArtistMode() && _activePlaylistId.value == null) {
+            prefillArtistUpcoming()
+        }
         if (seekToMs > 0) {
             // Loaded paused for resume — user must press Play; watchdog stands down.
             intentionalPause = true

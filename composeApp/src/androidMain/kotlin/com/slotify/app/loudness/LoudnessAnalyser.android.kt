@@ -1,6 +1,7 @@
 package com.slotify.app.loudness
 
 import android.os.Build
+import android.util.Log
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.slotify.app.data.androidAppContext
@@ -13,8 +14,15 @@ actual fun usesAndroidDynamicsEngine(): Boolean = true
 
 actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
     val src = File(path)
-    if (!src.isFile || src.length() == 0L) return null
-    val ctx = androidAppContext ?: return null
+    if (!src.isFile || src.length() == 0L) {
+        Log.w(TAG, "missing/empty file: ${src.name} exists=${src.isFile} len=${src.length()}")
+        return null
+    }
+    val ctx = androidAppContext
+    if (ctx == null) {
+        Log.w(TAG, "androidAppContext null")
+        return null
+    }
     val pcm = File(ctx.cacheDir, "loudness_${src.nameWithoutExtension.hashCode()}.f32")
     try {
         if (pcm.exists()) pcm.delete()
@@ -31,6 +39,13 @@ actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
         }
         val session = FFmpegKit.execute(command)
         if (!ReturnCode.isSuccess(session.returnCode) || !pcm.isFile || pcm.length() < 8L) {
+            val code = session.returnCode
+            val logs = (session.allLogsAsString ?: "").takeLast(500)
+            Log.w(
+                TAG,
+                "ffmpeg decode failed (code=$code) " +
+                    "file=${src.name} pcmLen=${pcm.length()} logs=$logs",
+            )
             pcm.delete()
             return null
         }
@@ -58,6 +73,8 @@ actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
     } finally {
         pcm.delete()
     }
+}.onFailure { e ->
+    Log.w(TAG, "analyse threw for ${File(path).name}: ${e.message}", e)
 }.getOrNull()
 
 /**
@@ -70,3 +87,5 @@ private fun probeSampleRate(path: String): Int? {
     val m = Regex("""(\d+) Hz""").find(text) ?: return null
     return m.groupValues[1].toIntOrNull()
 }
+
+private const val TAG = "SlotifyLoud"

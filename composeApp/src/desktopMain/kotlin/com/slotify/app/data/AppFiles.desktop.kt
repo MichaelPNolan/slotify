@@ -17,9 +17,9 @@ actual object AppFiles {
     actual fun writeText(name: String, content: String) {
         val f = File(dataDir(), name)
         f.parentFile?.mkdirs()
-        // Atomic replace: write temp then rename, so concurrent writers can't
-        // interleave into a torn file (observed corrupting settings.json).
-        val tmp = File(f.parentFile, "$name.tmp")
+        // Temp file must sit beside the target — not re-embed `name` (which
+        // already contains `metadata/…` and used to create nested junk paths).
+        val tmp = File(f.parentFile, f.name + ".tmp")
         tmp.writeText(content)
         if (!tmp.renameTo(f)) {
             f.writeText(content)

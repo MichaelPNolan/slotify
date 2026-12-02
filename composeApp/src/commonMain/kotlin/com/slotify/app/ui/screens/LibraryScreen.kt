@@ -35,9 +35,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
@@ -258,8 +256,14 @@ fun LibraryScreen(state: AppState) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Library", style = MaterialTheme.typography.headlineSmall)
+            Column(modifier = Modifier.weight(1f, fill = true)) {
+                Text(
+                    text = "Library",
+                    style = MaterialTheme.typography.headlineSmall,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 Text(
                     text = when (mode) {
                         LibraryMode.TRACKS ->
@@ -300,52 +304,19 @@ fun LibraryScreen(state: AppState) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
             }
+            // Compact header: Radio only (Find current = tap playing row; Scan lives in Settings).
             if (mode == LibraryMode.TRACKS) {
-                FilledTonalButton(onClick = {
-                    val path = nowPlaying?.path
-                    if (path == null) {
-                        state.showMessage("Nothing playing")
-                        return@FilledTonalButton
-                    }
-                    val idx = playingIndex(filtered)
-                    if (idx < 0) {
-                        state.showMessage("Playing track is hidden by search")
-                    } else {
-                        scope.launch { listState.animateScrollToItem(idx) }
-                    }
-                }) {
-                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Find current")
-                }
-                Spacer(Modifier.width(8.dp))
-                FilledTonalButton(onClick = { state.startRadioMode() }) {
+                FilledTonalButton(
+                    onClick = { state.startRadioMode() },
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = 10.dp,
+                        vertical = 6.dp,
+                    ),
+                ) {
                     Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Radio")
+                    Spacer(Modifier.width(4.dp))
+                    Text("Radio", maxLines = 1, softWrap = false)
                 }
-                Spacer(Modifier.width(8.dp))
-            }
-            FilledTonalButton(onClick = { state.scanLibrary() }) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Scan")
-            }
-            // Narrow scan: pick a sub-folder; merge — never wipes the rest of the library.
-            IconButton(
-                onClick = {
-                    openFolderPicker(
-                        title = "Scan folder",
-                        initial = settings.libraryRoots.firstOrNull() ?: "",
-                    ) { path -> state.scanLibrary(listOf(path)) }
-                },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    Icons.Default.FolderOpen,
-                    contentDescription = "Scan folder…",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
             }
         }
 

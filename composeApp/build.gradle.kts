@@ -1,5 +1,8 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
@@ -8,6 +11,48 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+// ── BuildInfo: branch + timestamp written into the loading screen ─────────
+val generateBuildInfo = tasks.register("generateBuildInfo") {
+    val buildInfoFile = layout.projectDirectory
+        .file("src/commonMain/kotlin/com/slotify/app/BuildInfo.kt").asFile
+    val branch = providers.exec {
+        commandLine("git", "rev-parse", "--abbrev-ref", "HEAD")
+        workingDir = rootProject.projectDir
+        isIgnoreExitValue = true
+    }.standardOutput.asText.map { it.trim().ifBlank { "unknown" } }.orElse("unknown")
+    val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+    val versionFile = rootProject.projectDir.resolve("VERSION")
+    val version = if (versionFile.isFile) versionFile.readText().trim() else "0.0.0"
+    outputs.file(buildInfoFile)
+    doLast {
+        val b = branch.get()
+        buildInfoFile.writeText(
+            """
+            |package com.slotify.app
+            |
+            |/** Injected by :composeApp:generateBuildInfo — shown on the loading screen. */
+            |object BuildInfo {
+            |    const val BRANCH: String = "$b"
+            |    const val BUILD_TIME: String = "$stamp"
+            |    const val VERSION: String = "$version"
+            |}
+            |
+            """.trimMargin(),
+        )
+        println("BuildInfo: branch=$b version=$version time=$stamp")
+    }
+}
+
+// Every Kotlin compile that reads commonMain must wait for BuildInfo rewrite.
+tasks.matching {
+    it.name.startsWith("compile") && it.name.contains("Kotlin", ignoreCase = true)
+}.configureEach {
+    dependsOn(generateBuildInfo)
+}
+// Explicit Android hook (AGP/KMP task names vary across Gradle versions).
+tasks.matching { it.name == "compileAndroidMain" || it.name == "compileKotlinDesktop" }
+    .configureEach { dependsOn(generateBuildInfo) }
 
 kotlin {
     // AGP 9 supported KMP Android target (not com.android.application/library).

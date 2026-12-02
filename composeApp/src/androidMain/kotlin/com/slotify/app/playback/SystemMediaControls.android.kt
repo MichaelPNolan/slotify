@@ -4,15 +4,20 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.slotify.app.data.androidAppContext
 
 actual fun createSystemMediaControls(
@@ -36,6 +41,10 @@ private object NoopSystemMediaControls : SystemMediaControls {
  * around the app's existing MediaPlayer — playback itself is never touched.
  * Also pauses playback when a Bluetooth output disappears so audio cannot
  * fall through to the phone speakers mid-song.
+ *
+ * While a track is loaded, the media notification is owned by
+ * [PlaybackService] (foreground) so prepare/start still run with the screen
+ * locked on devices that freeze cached processes.
  */
 private class AndroidSystemMediaControls(
     context: Context,
@@ -52,6 +61,12 @@ private class AndroidSystemMediaControls(
         appContext.getSystemService(NotificationManager::class.java)
 
     private var last = SystemMediaState()
+    private var serviceBound = false
+    /** After an explicit seek, ignore stale position pushes for a short window. */
+    private var seekBarrierAtMs = 0L
+    private var seekBarrierPosMs = 0L
+    private var seekUiJob: Runnable? = null
+    private var seekUiGeneration = 0
 
     private val session = MediaSession(appContext, "Slotify").apply {
         setFlags(
@@ -59,6 +74,8 @@ private class AndroidSystemMediaControls(
                 MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS,
         )
         setCallback(object : MediaSession.Callback() {
+            // Qualified invokes: unqualified onSeekTo/onStop resolve to *this*
+            // override (self-recursion) and never reach the app callbacks.
             override fun onPlay() {
                 mainHandler.post { if (!last.isPlaying) onPlayPause() }
             }
@@ -76,13 +93,40 @@ private class AndroidSystemMediaControls(
             }
 
             override fun onSeekTo(posMs: Long) {
-                mainHandler.post { onSeekTo(posMs) }
+                // Coalesce scrub bursts — one seek + one PlaybackState per gesture.
+                seekUiJob?.let { mainHandler.removeCallbacks(it) }
+                seekUiGeneration++
+                val gen = seekUiGeneration
+                val job = Runnable {
+                    if (seekUiGeneration != gen) return@Runnable
+                    seekUiJob = null
+                    this@AndroidSystemMediaControls.onSeekTo(posMs)
+                    if (last.title.isNotEmpty()) {
+                        last = last.copy(positionMs = posMs)
+                        seekBarrierAtMs = android.os.SystemClock.uptimeMillis()
+                        seekBarrierPosMs = posMs
+                        publishPlaybackState(last)
+                    }
+                }
+                seekUiJob = job
+                mainHandler.postDelayed(job, SEEK_UI_DEBOUNCE_MS)
             }
 
             override fun onStop() {
-                mainHandler.post(onStop)
+                mainHandler.post(this@AndroidSystemMediaControls.onStop)
             }
         })
+    }
+
+    // Notification shade buttons → same paths as MediaSession callbacks.
+    private val actionReceiver = object : BroadcastReceiver() {
+        override fun onReceive(ctx: Context?, intent: Intent?) {
+            when (intent?.action) {
+                ACTION_PLAY_PAUSE -> mainHandler.post { onPlayPause() }
+                ACTION_NEXT -> mainHandler.post(onNext)
+                ACTION_PREVIOUS -> mainHandler.post(onPrevious)
+            }
+        }
     }
 
     // Bluetooth disconnect mid-song → pause instead of switching to the speaker.
@@ -103,18 +147,51 @@ private class AndroidSystemMediaControls(
 
     init {
         audioManager.registerAudioDeviceCallback(deviceCallback, mainHandler)
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                appContext.registerReceiver(
+                    actionReceiver,
+                    IntentFilter().apply {
+                        addAction(ACTION_PLAY_PAUSE)
+                        addAction(ACTION_NEXT)
+                        addAction(ACTION_PREVIOUS)
+                    },
+                    Context.RECEIVER_NOT_EXPORTED,
+                )
+            } else {
+                @Suppress("UnspecifiedRegisterReceiverFlag")
+                appContext.registerReceiver(
+                    actionReceiver,
+                    IntentFilter().apply {
+                        addAction(ACTION_PLAY_PAUSE)
+                        addAction(ACTION_NEXT)
+                        addAction(ACTION_PREVIOUS)
+                    },
+                )
+            }
+        }.onFailure { Log.w("SlotifyMedia", "action receiver: ${it.message}") }
     }
 
     override fun update(state: SystemMediaState) {
         mainHandler.post { apply(state) }
     }
 
-    private fun apply(state: SystemMediaState) {
+    private fun apply(stateIn: SystemMediaState) {
         val old = last
+        // Drop pre-seek position packets that were already on the main queue.
+        val state = if (android.os.SystemClock.uptimeMillis() - seekBarrierAtMs < SEEK_BARRIER_MS) {
+            stateIn.copy(positionMs = seekBarrierPosMs)
+        } else {
+            stateIn
+        }
         last = state
         if (state.title.isEmpty()) {
             session.isActive = false
-            notificationManager.cancel(NOTIFICATION_ID)
+            if (serviceBound) {
+                serviceBound = false
+                PlaybackService.stop(appContext)
+            }
+            notificationManager.cancel(PlaybackService.NOTIFICATION_ID)
             return
         }
         session.setMetadata(
@@ -124,6 +201,24 @@ private class AndroidSystemMediaControls(
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, state.durationMs)
                 .build(),
         )
+        publishPlaybackState(state)
+        session.setActive(true)
+        val artistLine =
+            if (state.radioMode && state.artist.isNotEmpty()) "Radio mode · ${state.artist}"
+            else if (state.radioMode) "Radio mode"
+            else state.artist
+        // Repost the notification only on real changes; position-only updates
+        // just refresh PlaybackState (lock-screen seek bar).
+        if (old.title != state.title ||
+            old.artist != state.artist ||
+            old.radioMode != state.radioMode ||
+            old.isPlaying != state.isPlaying
+        ) {
+            postNotification(state, artistLine)
+        }
+    }
+
+    private fun publishPlaybackState(state: SystemMediaState) {
         session.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(
@@ -143,20 +238,6 @@ private class AndroidSystemMediaControls(
                 )
                 .build(),
         )
-        session.setActive(true)
-        val artistLine =
-            if (state.radioMode && state.artist.isNotEmpty()) "Radio mode · ${state.artist}"
-            else if (state.radioMode) "Radio mode"
-            else state.artist
-        // Repost the notification only on real changes; position-only updates
-        // just refresh PlaybackState (lock-screen seek bar).
-        if (old.title != state.title ||
-            old.artist != state.artist ||
-            old.radioMode != state.radioMode ||
-            old.isPlaying != state.isPlaying
-        ) {
-            postNotification(state, artistLine)
-        }
     }
 
     private fun postNotification(state: SystemMediaState, artistLine: String) {
@@ -169,32 +250,86 @@ private class AndroidSystemMediaControls(
                 ),
             )
         }
+        val notification = buildNotification(state, artistLine)
+        if (!serviceBound || !FgState.running) {
+            serviceBound = true
+            PlaybackService.start(appContext, notification)
+        } else {
+            notificationManager.notify(PlaybackService.NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(state: SystemMediaState, artistLine: String): Notification {
         val launchIntent =
             appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
         val contentIntent = launchIntent?.let {
             PendingIntent.getActivity(appContext, 0, it, PendingIntent.FLAG_IMMUTABLE)
         }
-        val notification = Notification.Builder(appContext, CHANNEL_ID)
+        return Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(appContext.applicationInfo.icon)
             .setContentTitle(state.title)
             .setContentText(artistLine)
             .setContentIntent(contentIntent)
+            // Keep pinned while a track is loaded (paused included) so the
+            // foreground service is not swipe-dismissed mid-session.
             .setOngoing(state.isPlaying)
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_previous,
+                    "Previous",
+                    actionPendingIntent(ACTION_PREVIOUS, 1),
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    if (state.isPlaying) android.R.drawable.ic_media_pause
+                    else android.R.drawable.ic_media_play,
+                    if (state.isPlaying) "Pause" else "Play",
+                    actionPendingIntent(ACTION_PLAY_PAUSE, 2),
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_next,
+                    "Next",
+                    actionPendingIntent(ACTION_NEXT, 3),
+                ).build(),
+            )
             .setStyle(
-                Notification.MediaStyle().setMediaSession(session.sessionToken),
+                Notification.MediaStyle()
+                    .setMediaSession(session.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2),
             )
             .build()
-        notificationManager.notify(NOTIFICATION_ID, notification)
+    }
+
+    private fun actionPendingIntent(action: String, requestCode: Int): PendingIntent {
+        val intent = Intent(action).setPackage(appContext.packageName)
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return PendingIntent.getBroadcast(appContext, requestCode, intent, flags)
     }
 
     override fun release() {
+        seekUiJob?.let { mainHandler.removeCallbacks(it) }
+        seekUiJob = null
+        runCatching { appContext.unregisterReceiver(actionReceiver) }
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching { session.release() }
-        notificationManager.cancel(NOTIFICATION_ID)
+        if (serviceBound) {
+            serviceBound = false
+            PlaybackService.stop(appContext)
+        }
+        notificationManager.cancel(PlaybackService.NOTIFICATION_ID)
     }
 
     private companion object {
         const val CHANNEL_ID = "slotify_playback"
-        const val NOTIFICATION_ID = 0x5107
+        const val ACTION_PLAY_PAUSE = "com.slotify.app.action.PLAY_PAUSE"
+        const val ACTION_NEXT = "com.slotify.app.action.NEXT"
+        const val ACTION_PREVIOUS = "com.slotify.app.action.PREVIOUS"
+        /** Window where stale pre-seek PlaybackState packets are ignored. */
+        const val SEEK_BARRIER_MS = 1_200L
+        /** Coalesce lock-screen scrub onSeekTo bursts. */
+        const val SEEK_UI_DEBOUNCE_MS = 60L
     }
 }

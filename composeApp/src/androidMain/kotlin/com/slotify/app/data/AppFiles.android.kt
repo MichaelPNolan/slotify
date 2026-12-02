@@ -22,8 +22,8 @@ actual object AppFiles {
         if (androidBaseDir.isEmpty()) return
         val f = File(androidBaseDir, name)
         f.parentFile?.mkdirs()
-        // Atomic replace: write temp then rename (see desktop actual).
-        val tmp = File(f.parentFile, "$name.tmp")
+        // Beside the target — `name` may contain `metadata/…`.
+        val tmp = File(f.parentFile, f.name + ".tmp")
         tmp.writeText(content)
         if (!tmp.renameTo(f)) {
             f.writeText(content)

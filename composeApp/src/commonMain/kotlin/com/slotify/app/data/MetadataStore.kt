@@ -7,7 +7,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/** Legacy single-file store (migrated once into [METADATA_DIR] shards). */
 const val METADATA_FILE = "metadata.json"
+
+/** Directory under AppFiles for sharded metadata (`metadata/00.json` …). */
+const val METADATA_DIR = "metadata"
+
+/** Power of two — enough that each shard stays small (~50–80 KB at 2k tracks). */
+const val METADATA_SHARD_COUNT = 32
+
+/**
+ * Stable shard for a trackKey (simple string hash, always in 0 until count).
+ * Same key always hits the same file — no full-document parse on get().
+ */
+fun metadataShardName(trackKey: String, shardCount: Int = METADATA_SHARD_COUNT): String {
+    var h = 0
+    for (ch in trackKey) {
+        h = 31 * h + ch.code
+    }
+    val idx = (h % shardCount + shardCount) % shardCount
+    return "$METADATA_DIR/%02x.json".format(idx)
+}
 
 /**
  * Non-mandatory sidecar metadata for a track — fetched from MusicMeta
@@ -58,52 +78,142 @@ data class MetadataDocument(
     val tracks: Map<String, TrackMetadata> = emptyMap(),
 )
 
-/** App-private `metadata.json` — trackKey → enriched sidecar metadata. */
+/**
+ * Sharded track metadata: **one small JSON per hash bucket**, never the whole
+ * library in one parse. First access migrates legacy `metadata.json` once
+ * (background-friendly if the caller hops threads); after that [get]/[put]
+ * only touch a single shard.
+ *
+ * Playback loads audio first ([AppState.playAt] → player.load), then looks up
+ * this store — browse UI can still [get] cheaply per key without a 1.8 MB parse.
+ */
 class MetadataStore(
-    private val read: () -> String?,
-    private val write: (String) -> Unit,
+    private val readShard: (name: String) -> String?,
+    private val writeShard: (name: String, content: String) -> Unit,
     private val now: () -> Long,
+    private val readLegacy: () -> String? = { null },
+    private val clearLegacy: () -> Unit = {},
+    private val shardCount: Int = METADATA_SHARD_COUNT,
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-    private var doc: MetadataDocument? = null
+
+    /** shard file name → parsed map (only shards touched this session). */
+    private val shardCache = mutableMapOf<String, MutableMap<String, TrackMetadata>>()
+    private var migrated = false
 
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
-    fun load(): MetadataDocument {
-        doc?.let { return it }
-        val parsed = read()?.let { text ->
-            runCatching { json.decodeFromString<MetadataDocument>(text) }.getOrNull()
-        } ?: MetadataDocument()
-        doc = parsed
-        return parsed
+    /** Split legacy metadata.json → shards once; no-op if already migrated. */
+    private fun ensureMigrated() {
+        if (migrated) return
+        val legacy = runCatching { readLegacy() }.getOrNull()
+        if (legacy.isNullOrBlank()) {
+            migrated = true
+            return
+        }
+        val doc = runCatching { json.decodeFromString<MetadataDocument>(legacy) }.getOrNull()
+        if (doc == null || doc.tracks.isEmpty()) {
+            // Unreadable legacy — do not mark migrated (retry next launch).
+            return
+        }
+        val buckets = HashMap<String, MutableMap<String, TrackMetadata>>()
+        for ((k, v) in doc.tracks) {
+            val name = metadataShardName(k, shardCount)
+            buckets.getOrPut(name) { mutableMapOf() }[k] = v
+        }
+        var wrote = 0
+        for ((name, map) in buckets) {
+            val ok = runCatching {
+                writeShard(
+                    name,
+                    json.encodeToString(MetadataDocument.serializer(), MetadataDocument(map)),
+                )
+            }.isSuccess
+            if (ok) wrote++
+        }
+        // Only lock migration when every shard landed — otherwise retry next launch.
+        if (wrote == buckets.size && wrote > 0) {
+            migrated = true
+            println("SlotifyMeta: migrated ${doc.tracks.size} tracks → $wrote shards")
+        }
     }
 
-    fun get(trackKey: String): TrackMetadata? = load().tracks[trackKey]
+    /** Public: run legacy split on a background thread (call once at bootstrap). */
+    fun migrateLegacyIfNeeded() {
+        runCatching { ensureMigrated() }
+        // One-shot bootstrap diagnostic (logcat / desktop stdout).
+        runCatching {
+            var present = 0
+            for (i in 0 until shardCount) {
+                val name = "$METADATA_DIR/%02x.json".format(i)
+                if (readShard(name) != null) present++
+            }
+            val legacyHere = runCatching { readLegacy() }.getOrNull()?.isNotBlank() == true
+            println("SlotifyMeta: shards=$present/$shardCount legacy=$legacyHere")
+        }
+    }
+
+    private fun shardFor(trackKey: String): MutableMap<String, TrackMetadata> {
+        ensureMigrated()
+        val name = metadataShardName(trackKey, shardCount)
+        shardCache[name]?.let { return it }
+        val map = readShard(name)?.let { text ->
+            runCatching { json.decodeFromString<MetadataDocument>(text) }.getOrNull()?.tracks
+                ?.toMutableMap()
+        } ?: mutableMapOf()
+        shardCache[name] = map
+        return map
+    }
+
+    fun get(trackKey: String): TrackMetadata? = shardFor(trackKey)[trackKey]
 
     fun put(meta: TrackMetadata): TrackMetadata {
-        val stored = meta.copy(fetchedAtEpochMs = if (meta.fetchedAtEpochMs > 0) meta.fetchedAtEpochMs else now())
-        val d = load()
-        doc = d.copy(tracks = d.tracks + (stored.trackKey to stored))
-        persist()
+        val stored = meta.copy(
+            fetchedAtEpochMs = if (meta.fetchedAtEpochMs > 0) meta.fetchedAtEpochMs else now(),
+        )
+        val map = shardFor(stored.trackKey)
+        map[stored.trackKey] = stored
+        persistShard(stored.trackKey)
         _revision.value = _revision.value + 1
         return stored
     }
 
     fun clear() {
-        doc = MetadataDocument()
-        persist()
+        ensureMigrated()
+        for (i in 0 until shardCount) {
+            val hex = "%02x".format(i)
+            val fileName = "$METADATA_DIR/$hex.json"
+            shardCache[fileName] = mutableMapOf()
+            runCatching {
+                writeShard(
+                    fileName,
+                    json.encodeToString(MetadataDocument.serializer(), MetadataDocument()),
+                )
+            }
+        }
+        _revision.value = _revision.value + 1
     }
 
-    private fun persist() {
-        val d = load()
-        runCatching { write(json.encodeToString(MetadataDocument.serializer(), d)) }
+    private fun persistShard(trackKey: String) {
+        val name = metadataShardName(trackKey, shardCount)
+        val map = shardCache[name] ?: return
+        runCatching {
+            writeShard(name, json.encodeToString(MetadataDocument.serializer(), MetadataDocument(map)))
+        }
     }
+
+    /**
+     * Number of tracks across **cached** shards only (tests / diagnostics).
+     * Does not force-load every shard.
+     */
+    fun cachedTrackCount(): Int = shardCache.values.sumOf { it.size }
 }
 
-/** Production store bound to [AppFiles] (`metadata.json`). */
+/** Production store: sharded under `metadata/`, migrates from `metadata.json`. */
 fun appMetadataStore(): MetadataStore = MetadataStore(
-    read = { AppFiles.readTextOrNull(METADATA_FILE) },
-    write = { AppFiles.writeText(METADATA_FILE, it) },
+    readShard = { name -> AppFiles.readTextOrNull(name) },
+    writeShard = { name, content -> AppFiles.writeText(name, content) },
     now = { nowEpochMs() },
+    readLegacy = { AppFiles.readTextOrNull(METADATA_FILE) },
 )

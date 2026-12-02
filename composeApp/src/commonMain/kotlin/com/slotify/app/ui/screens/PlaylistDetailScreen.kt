@@ -116,6 +116,13 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
     var searchTouch by remember(playlistId) { mutableStateOf(0) }
     val searchFocus = remember(playlistId) { FocusRequester() }
     val nowPlaying by state.nowPlaying.collectAsState()
+    val queueView by state.queueView.collectAsState()
+    val activePlId by state.activePlaylistId.collectAsState()
+    val currentQueueKey = if (activePlId == playlistId) {
+        queueView.items.getOrNull(queueView.currentIndex)?.trackKey
+    } else {
+        null
+    }
     val scope = rememberCoroutineScope()
 
     findTarget?.let { target ->
@@ -344,11 +351,19 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
         // While the panel is open, follow playback: switch it to the track
         // that starts playing (row click, next, auto-advance). Keyed on the
         // path only so a row click's own infoRow change never races back.
-        LaunchedEffect(nowPlaying?.path) {
+        LaunchedEffect(nowPlaying?.path, currentQueueKey) {
             val current = infoRow ?: return@LaunchedEffect
             val np = nowPlaying ?: return@LaunchedEffect
             val match = playlist.resolvedTracks.find { row ->
-                rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+                isPlaylistRowCurrent(
+                    row = row,
+                    playlistId = playlistId,
+                    activePlaylistId = activePlId,
+                    queueTrackKey = currentQueueKey,
+                    nowPlayingPath = np.path,
+                    nowPlayingTitle = np.title,
+                    nowPlayingArtist = np.artist,
+                )
             }
             if (match != null &&
                 Matcher.trackKey(match.remote) != Matcher.trackKey(current.remote)
@@ -522,7 +537,17 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             if (unmatchedAll.isNotEmpty()) {
                 offset += 1 // header
                 val uIdx = unmatchedFiltered.indexOfFirst { (_, row) ->
-                    rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+                    isPlaylistRowCurrent(
+                        row = row,
+                        playlistId = playlistId,
+                        activePlaylistId = state.activePlaylistId.value,
+                        queueTrackKey = state.queueView.value.items
+                            .getOrNull(state.queueView.value.currentIndex)?.trackKey
+                            ?.takeIf { state.activePlaylistId.value == playlistId },
+                        nowPlayingPath = np.path,
+                        nowPlayingTitle = np.title,
+                        nowPlayingArtist = np.artist,
+                    )
                 }
                 if (uIdx >= 0) {
                     listState.animateScrollToItem(offset + uIdx)
@@ -532,7 +557,17 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             }
             offset += 1 // matched header
             val mIdx = matchedFiltered.indexOfFirst { (_, row) ->
-                rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+                isPlaylistRowCurrent(
+                    row = row,
+                    playlistId = playlistId,
+                    activePlaylistId = state.activePlaylistId.value,
+                    queueTrackKey = state.queueView.value.items
+                        .getOrNull(state.queueView.value.currentIndex)?.trackKey
+                        ?.takeIf { state.activePlaylistId.value == playlistId },
+                    nowPlayingPath = np.path,
+                    nowPlayingTitle = np.title,
+                    nowPlayingArtist = np.artist,
+                )
             }
             if (mIdx >= 0) {
                 listState.animateScrollToItem(offset + mIdx)
@@ -628,8 +663,15 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                         onTextClick = {
                             val mark = TimeSource.Monotonic.markNow()
                             val np = nowPlaying
-                            val isCurrentRow = np != null &&
-                                rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+                            val isCurrentRow = np != null && isPlaylistRowCurrent(
+                                row = row,
+                                playlistId = playlist.id,
+                                activePlaylistId = activePlId,
+                                queueTrackKey = currentQueueKey,
+                                nowPlayingPath = np.path,
+                                nowPlayingTitle = np.title,
+                                nowPlayingArtist = np.artist,
+                            )
                             val forcePlay = pendingPlayIndex == index &&
                                 pendingPlayMark != null &&
                                 (mark - pendingPlayMark!!) < 1.seconds
@@ -844,6 +886,12 @@ private fun MatchedRow(
     val activePlaylistId by state.activePlaylistId.collectAsState()
     val playerSnap by state.player.snapshot.collectAsState()
     val nowPlaying by state.nowPlaying.collectAsState()
+    val queueView by state.queueView.collectAsState()
+    val currentQueueKey = if (activePlaylistId == playlistId) {
+        queueView.items.getOrNull(queueView.currentIndex)?.trackKey
+    } else {
+        null
+    }
     val slotifyRoot = remember(settings.libraryRoots) {
         com.slotify.app.data.defaultSlotifyMusicDir().trimEnd('/')
     }
@@ -992,7 +1040,15 @@ private fun MatchedRow(
     val dimmed = row.mark == RowMark.DELETE || row.mark == RowMark.SKIP
     // Playing row: crystal sheen + normal theme text (no full invert).
     val np = nowPlaying
-    val isCurrent = np != null && rowMatchesNowPlaying(row, np.path, np.title, np.artist)
+    val isCurrent = isPlaylistRowCurrent(
+        row = row,
+        playlistId = playlistId,
+        activePlaylistId = activePlaylistId,
+        queueTrackKey = currentQueueKey,
+        nowPlayingPath = np?.path,
+        nowPlayingTitle = np?.title.orEmpty(),
+        nowPlayingArtist = np?.artist.orEmpty(),
+    )
     // Selection is a lighter mark than now-playing — info still opens via “i”.
     val selectedTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     val titleColor = when {
@@ -1266,20 +1322,4 @@ private fun modeLabel(mode: CorrectionMode): String = when (mode) {
     CorrectionMode.RECOMMENDED -> "Recommended"
     CorrectionMode.BYPASS -> "Bypass"
     CorrectionMode.CUSTOM -> "Custom"
-}
-
-private fun rowMatchesNowPlaying(
-    row: ResolvedPlaylistTrack,
-    path: String?,
-    title: String,
-    artist: String,
-): Boolean {
-    val local = row.match?.local?.filePath
-    if (local != null && path != null) {
-        if (local == path) return true
-        if (com.slotify.app.data.resolveSymlinkTarget(local) == path) return true
-    }
-    return row.remote.name == title &&
-        (artist.isBlank() || artist == row.remote.artistNames ||
-            row.remote.artistNames.contains(artist))
 }

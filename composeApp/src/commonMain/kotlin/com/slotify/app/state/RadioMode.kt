@@ -6,6 +6,12 @@ const val RADIO_LOUDNESS_ID = "__radio__"
 /** How many upcoming queue tracks to pre-analyse while Radio is playing. */
 const val RADIO_LOOKAHEAD = 10
 
+/**
+ * Minimum tracks Up Next should hold ahead of the playhead when the source
+ * has enough (playlist length or artist-session pool may be smaller).
+ */
+const val UP_NEXT_MIN_TRACKS = 10
+
 /** Idle poll while the window is already full (job stays alive for Radio). */
 const val RADIO_LOOKAHEAD_IDLE_MS = 2_000L
 

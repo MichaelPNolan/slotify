@@ -115,7 +115,8 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        initYoutubeRuntime(applicationContext)
+        // YouTube runtime starts lazily on first Find-on-YouTube (YtDlp.init /
+        // Chaquopy is too slow to block cold start — see initYoutubeRuntime).
         requestAudioPermissionIfMissing()
         requestNotificationPermissionIfMissing()
         // One-shot: if music folder isn’t writable yet, open All files access.

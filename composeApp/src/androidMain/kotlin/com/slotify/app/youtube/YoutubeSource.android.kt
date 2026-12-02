@@ -262,39 +262,55 @@ object ChaquopyYoutubeSource : YoutubeSource {
 
     private fun remuxToWhitelisted(src: File): File {
         val ext = src.extension.lowercase()
-        // mp4 is in AUDIO_EXTENSIONS for library scans, but a yt-dlp `.mp4`
-        // often still has a video stream. Always stream-copy to audio-only
-        // `.m4a` and delete the source so Downloads never keeps video temps.
+        // 0.2.3 kept any whitelisted extension as-is (mp4 included). Forcing
+        // `-f ipod` on a video-bearing yt-dlp mp4 failed (code=1) and used to
+        // DELETE the download — never do that. Prefer audio-only strip when
+        // possible; on any remux failure keep the original if it’s already
+        // a library audio extension.
         if (ext == "mp4" || ext == "mov") {
             val dest = File(src.parentFile, src.nameWithoutExtension + ".m4a")
-            if (dest.absolutePath != src.absolutePath) {
-                return runFfmpegCopy(src, dest, container = "ipod")
+            if (dest.absolutePath != src.absolutePath && dest.extension != src.extension) {
+                val remuxed = runCatching {
+                    runFfmpegCopy(src, dest, container = null, dropVideo = true)
+                }.getOrNull()
+                if (remuxed != null) return remuxed
+                // Fallback: keep original (whitelisted) rather than fail the download.
+                if (ext in AUDIO_EXTENSIONS) return src
             }
         }
         if (ext in AUDIO_EXTENSIONS) return src
 
         return when (ext) {
-            // YouTube audio-only 251 → webm/opus → .opus (copy)
+            // YouTube audio-only 251 → webm/ogg/mkv → .opus (copy)
             "webm", "ogg", "mkv" -> {
                 val dest = File(src.parentFile, src.nameWithoutExtension + ".opus")
                 runFfmpegCopy(src, dest, container = "opus")
             }
-            // 140 → m4a/aac → keep .m4a (whitelisted 2026-12-01)
             "m4a" -> src
             else -> src
         }
     }
 
-    private fun runFfmpegCopy(src: File, dest: File, container: String?): File {
+    private fun runFfmpegCopy(
+        src: File,
+        dest: File,
+        container: String?,
+        dropVideo: Boolean = false,
+    ): File {
         if (dest.exists()) dest.delete()
         val args = buildList {
             add("-y")
             add("-i"); add(src.absolutePath)
+            if (dropVideo) add("-vn")
             add("-c:a"); add("copy")
             if (container != null) {
                 add("-f"); add(container)
             }
-            if (container == null) {
+            if (container == null && !dropVideo) {
+                add("-movflags"); add("+faststart")
+            }
+            if (container == null && dropVideo) {
+                // m4a/audio-only without forcing the ipod muxer (that failed on video mp4).
                 add("-movflags"); add("+faststart")
             }
             add(dest.absolutePath)
@@ -307,7 +323,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
         val code = session.returnCode
         if (!ReturnCode.isSuccess(code) || !dest.isFile || dest.length() == 0L) {
             val log = session.allLogsAsString?.takeLast(400).orEmpty()
-            src.delete()
+            // NEVER delete src on failure — that destroyed the user’s download.
             dest.delete()
             throw IllegalStateException(
                 "ffmpeg remux failed (code=$code) for ${src.name}:\n$log",

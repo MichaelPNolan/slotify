@@ -1,14 +1,19 @@
 package com.slotify.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -26,9 +31,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.slotify.app.BuildInfo
 import com.slotify.app.state.AppState
 import com.slotify.app.state.Tab
 import com.slotify.app.ui.screens.LibraryScreen
@@ -49,6 +58,7 @@ private val SlotifyColors = darkColorScheme(
 fun App(state: AppState) {
     val ui by state.ui.collectAsState()
     val settings by state.settings.collectAsState()
+    val storesReady by state.storesReady.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val saveableStateHolder = rememberSaveableStateHolder()
     // First run shows the legal notice until acknowledged; Settings can re-open it.
@@ -60,6 +70,10 @@ fun App(state: AppState) {
 
     MaterialTheme(colorScheme = SlotifyColors) {
         Surface(modifier = Modifier.fillMaxSize()) {
+            if (!storesReady) {
+                ColdStartLoading()
+                return@Surface
+            }
             // Full-window shell: fills the desktop tile (no fixed phone column).
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -130,6 +144,62 @@ fun App(state: AppState) {
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Full-screen splash while library/playlists load off the main thread.
+ * Shows branch + build timestamp so a device APK can be identified.
+ */
+@Composable
+private fun ColdStartLoading() {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.padding(32.dp),
+        ) {
+            Text(
+                text = "Slotify",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            CircularProgressIndicator(modifier = Modifier.size(36.dp))
+            Text(
+                text = "Loading library & playlists…",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            // Indeterminate bar — always moving while stores load.
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .size(width = 200.dp, height = 4.dp),
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "v${BuildInfo.VERSION} · ${BuildInfo.BRANCH}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                )
+                Text(
+                    text = "built ${BuildInfo.BUILD_TIME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }

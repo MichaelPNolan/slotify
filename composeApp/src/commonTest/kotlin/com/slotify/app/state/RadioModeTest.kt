@@ -91,6 +91,11 @@ class RadioModeTest {
     }
 
     @Test
+    fun upNextMinimumIsTenTracks() {
+        assertEquals(10, UP_NEXT_MIN_TRACKS)
+    }
+
+    @Test
     fun radioSingleTapViewsOnlyDoubleTapPlaysAlbum() {
         assertEquals(
             LibraryRowClick.VIEW_ONLY,

@@ -4,6 +4,9 @@ import android.media.MediaPlayer
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.Visualizer
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.slotify.app.state.LIMITER_ATTACK_MS
 import com.slotify.app.state.LIMITER_POST_GAIN_DB
@@ -31,6 +34,10 @@ actual fun createAudioPlayer(): AudioPlayer = AndroidAudioPlayer()
  * Android player over android.media.MediaPlayer — handles mp3/flac/ogg/m4a/wav
  * natively. Position is polled while playing (MediaPlayer has no time events).
  *
+ * **All MediaPlayer / audiofx calls run on the main thread.** MediaPlayer is
+ * not thread-safe: lock-screen seekTo used to race load/reset from a background
+ * dispatcher and could deadlock the native player (UI + audio hard-freeze).
+ *
  * Dynamics: Android's built-in [DynamicsProcessing] (input gain + optional
  * limiter) attached to the MediaPlayer session. Attach outcomes are non-silent:
  * logcat tag `SlotifyDyn` + [dynamicsStatus].
@@ -38,6 +45,7 @@ actual fun createAudioPlayer(): AudioPlayer = AndroidAudioPlayer()
 class AndroidAudioPlayer : AudioPlayer {
 
     private val player = MediaPlayer()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var pollJob: Job? = null
     private var meterJob: Job? = null
@@ -51,6 +59,17 @@ class AndroidAudioPlayer : AudioPlayer {
     /** Bumped on every [load] so late native errors cannot blame the next track. */
     private var loadGen = 0
     private var loadPath: String? = null
+    /**
+     * Async seek target. MediaPlayer.seekTo does not move currentPosition until
+     * the native seek finishes — the 400 ms poll would otherwise push the
+     * pre-seek position back to the lock screen and the scrubber snaps back.
+     */
+    @Volatile
+    private var seekHoldTarget: Long? = null
+    @Volatile
+    private var seekHoldDeadlineMs: Long = 0L
+    /** Coalesce lock-screen scrub bursts into one native seek. */
+    private var seekDebounceJob: Job? = null
 
     private val _snapshot = MutableStateFlow(PlayerSnapshot())
     override val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
@@ -73,7 +92,27 @@ class AndroidAudioPlayer : AudioPlayer {
         _dynamicsStatus.value = msg
     }
 
+    /**
+     * Run [block] on the thread that owns [player] (main). Never call MediaPlayer
+     * from Dispatchers.Default/IO — that is what froze the device on lock-screen seek.
+     */
+    private fun onPlayerThread(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     init {
+        // Keep the CPU partially awake while preparing/playing so start still
+        // works with the screen locked (Doze / deep sleep on older phones).
+        runCatching {
+            val ctx = com.slotify.app.data.androidAppContext
+            if (ctx != null) {
+                player.setWakeMode(ctx, android.os.PowerManager.PARTIAL_WAKE_LOCK)
+            }
+        }
         player.setOnPreparedListener {
             _snapshot.value = _snapshot.value.copy(
                 durationMs = player.duration.toLong(),
@@ -128,15 +167,29 @@ class AndroidAudioPlayer : AudioPlayer {
     }
 
     override fun load(path: String, startPaused: Boolean) {
+        // Gen/path must advance on the player thread with reset/prepareAsync.
+        onPlayerThread { loadOnPlayerThread(path, startPaused) }
+    }
+
+    private fun loadOnPlayerThread(path: String, startPaused: Boolean) {
         loadGen++
         loadPath = path
         val gen = loadGen
         pendingPlay = !startPaused
+        seekHoldTarget = null
+        seekDebounceJob?.cancel()
         stopPositionPolling()
         stopMeter()
         clearDynamics("load")
         installErrorListener()
         runCatching {
+            // Context may have been null at construction (player is created
+            // before Activity attaches) — bind wake mode before every prepare.
+            runCatching {
+                com.slotify.app.data.androidAppContext?.let {
+                    player.setWakeMode(it, android.os.PowerManager.PARTIAL_WAKE_LOCK)
+                }
+            }
             player.reset()
             when {
                 path.startsWith("content://") -> {
@@ -163,34 +216,53 @@ class AndroidAudioPlayer : AudioPlayer {
 
     override fun play() {
         pendingPlay = true
-        runCatching {
-            player.start()
-            _snapshot.value = _snapshot.value.copy(isPlaying = true)
-            startPositionPolling()
-            ensureMeter()
-        }.onFailure {
-            _snapshot.value = _snapshot.value.copy(isPlaying = true)
+        onPlayerThread {
+            runCatching {
+                player.start()
+                _snapshot.value = _snapshot.value.copy(isPlaying = true)
+                startPositionPolling()
+                ensureMeter()
+            }.onFailure {
+                _snapshot.value = _snapshot.value.copy(isPlaying = true)
+            }
         }
     }
 
     override fun pause() {
         pendingPlay = false
-        runCatching { player.pause() }
-        _snapshot.value = _snapshot.value.copy(isPlaying = false)
-        stopPositionPolling()
-        stopMeter()
+        onPlayerThread {
+            runCatching { player.pause() }
+            _snapshot.value = _snapshot.value.copy(isPlaying = false)
+            stopPositionPolling()
+            stopMeter()
+        }
     }
 
     override fun seekTo(positionMs: Long) {
-        runCatching {
-            player.seekTo(positionMs.toInt())
-            _snapshot.value = _snapshot.value.copy(positionMs = positionMs)
+        val target = positionMs.coerceAtLeast(0L)
+        // Optimistic UI position immediately (snapshot is thread-safe).
+        seekHoldTarget = target
+        seekHoldDeadlineMs = SystemClock.uptimeMillis() + SEEK_HOLD_MS
+        _snapshot.value = _snapshot.value.copy(positionMs = target)
+        // Scrub gestures emit a burst of onSeekTo — only issue one native seek.
+        seekDebounceJob?.cancel()
+        seekDebounceJob = scope.launch {
+            delay(SEEK_DEBOUNCE_MS)
+            val latest = seekHoldTarget ?: return@launch
+            onPlayerThread {
+                runCatching {
+                    player.setOnSeekCompleteListener {
+                        if (seekHoldTarget == latest) seekHoldTarget = null
+                    }
+                    player.seekTo(latest.toInt())
+                }
+            }
         }
     }
 
     override fun setVolume(volume: Float) {
         val v = volume.coerceIn(0f, 1f)
-        runCatching { player.setVolume(v, v) }
+        onPlayerThread { runCatching { player.setVolume(v, v) } }
     }
 
     override fun setLoudnessCorrection(
@@ -206,11 +278,13 @@ class AndroidAudioPlayer : AudioPlayer {
                 "limiter=$pendingLimiter thr=${fmtDb(pendingLimiterThresholdDb)} " +
                 "sid=${safeSid()}",
         )
-        applyDynamics()
-        if (pendingLimiter && _snapshot.value.isPlaying) {
-            ensureMeter()
-        } else if (!pendingLimiter) {
-            stopMeter()
+        onPlayerThread {
+            applyDynamics()
+            if (pendingLimiter && _snapshot.value.isPlaying) {
+                ensureMeter()
+            } else if (!pendingLimiter) {
+                stopMeter()
+            }
         }
     }
 
@@ -384,31 +458,40 @@ class AndroidAudioPlayer : AudioPlayer {
     }
 
     override fun stop() {
-        stopPositionPolling()
-        stopMeter()
-        clearDynamics("stop")
-        runCatching {
-            player.stop()
-            player.reset()
+        onPlayerThread {
+            seekHoldTarget = null
+            seekDebounceJob?.cancel()
+            stopPositionPolling()
+            stopMeter()
+            clearDynamics("stop")
+            runCatching {
+                player.stop()
+                player.reset()
+            }
+            _snapshot.value = PlayerSnapshot()
+            dynLog("stop")
         }
-        _snapshot.value = PlayerSnapshot()
-        dynLog("stop")
     }
 
     override fun release() {
-        stopPositionPolling()
-        stopMeter()
-        clearDynamics("release")
-        runCatching { player.release() }
-        _snapshot.value = PlayerSnapshot()
-        dynLog("release")
+        onPlayerThread {
+            seekDebounceJob?.cancel()
+            stopPositionPolling()
+            stopMeter()
+            clearDynamics("release")
+            runCatching { player.release() }
+            _snapshot.value = PlayerSnapshot()
+            dynLog("release")
+        }
     }
 
     private fun startPositionPolling() {
         if (pollJob?.isActive == true) return
         pollJob = scope.launch {
             while (true) {
-                val pos = runCatching { player.currentPosition.toLong() }.getOrNull()
+                val hold = seekHoldTarget
+                val hardwarePos = runCatching { player.currentPosition.toLong() }.getOrNull()
+                val pos = resolvePosition(hold, hardwarePos)
                 if (pos != null) {
                     _snapshot.value = _snapshot.value.copy(
                         positionMs = pos,
@@ -421,6 +504,26 @@ class AndroidAudioPlayer : AudioPlayer {
         }
     }
 
+    /**
+     * While a seek is in flight, report the target — not [hardwarePos] — so
+     * the lock-screen scrubber does not jump back to the pre-seek position.
+     * Drop the hold when native catches up, the one-shot listener fires, or
+     * [SEEK_HOLD_MS] elapses.
+     */
+    private fun resolvePosition(hold: Long?, hardwarePos: Long?): Long? {
+        if (hold == null) return hardwarePos
+        val now = SystemClock.uptimeMillis()
+        if (now >= seekHoldDeadlineMs) {
+            seekHoldTarget = null
+            return hardwarePos
+        }
+        if (hardwarePos != null && kotlin.math.abs(hardwarePos - hold) <= SEEK_CATCHUP_TOLERANCE_MS) {
+            seekHoldTarget = null
+            return hardwarePos
+        }
+        return hold
+    }
+
     private fun stopPositionPolling() {
         pollJob?.cancel()
         pollJob = null
@@ -428,5 +531,8 @@ class AndroidAudioPlayer : AudioPlayer {
 
     private companion object {
         const val DYN_TAG = "SlotifyDyn"
+        const val SEEK_HOLD_MS = 2_000L
+        const val SEEK_CATCHUP_TOLERANCE_MS = 400L
+        const val SEEK_DEBOUNCE_MS = 80L
     }
 }
