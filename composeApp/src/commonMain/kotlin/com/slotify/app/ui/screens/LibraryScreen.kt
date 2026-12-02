@@ -512,7 +512,7 @@ fun LibraryScreen(state: AppState) {
                         row = state.panelRow(info),
                         batchStatus = metadataBatchStatus,
                         onBatch = {},
-                        onFindEmpty = { state.toggleFindEmptyFields(null) },
+                        onFindEmpty = { state.findEmptyFieldsForTrack(info) },
                         onClose = { infoTrack = null },
                     )
                 }
@@ -1445,7 +1445,55 @@ private fun LibraryTrackRow(
     val loudnessRev by state.loudnessStore.revision.collectAsState()
     @Suppress("UNUSED_EXPRESSION") loudnessRev
     val chip = state.loudnessChipForPath(track.filePath)
-    val isRadio = state.isRadioMode.collectAsState().value
+    val trackLoudness = if (chip != null) {
+        state.loudnessStore.track(track.filePath)
+            ?: state.loudnessStore.track(
+                com.slotify.app.data.resolveSymlinkTarget(track.filePath),
+            )
+    } else {
+        null
+    }
+    val settings by state.settings.collectAsState()
+    val playerSnap by state.player.snapshot.collectAsState()
+    val liveNowPlaying by state.nowPlaying.collectAsState()
+    val isRadio by state.isRadioMode.collectAsState()
+    var showLoudnessSheet by remember { mutableStateOf(false) }
+    if (showLoudnessSheet && trackLoudness != null) {
+        val resolvedPath = com.slotify.app.data.resolveSymlinkTarget(track.filePath)
+        val meanLufs = if (isRadio) {
+            state.playlistMeanLufs(com.slotify.app.state.RADIO_LOUDNESS_ID)
+        } else {
+            null
+        }
+        LoudnessDetailDialog(
+            track = trackLoudness,
+            meanLufs = meanLufs,
+            maxBoostDb = settings.loudnessMaxBoostDb,
+            balanceEnabled = settings.loudnessBalance,
+            isPlaying = playerSnap.isPlaying,
+            onDismiss = { showLoudnessSheet = false },
+            onMode = { mode, gain, limitThreshold ->
+                state.loudnessStore.setCorrection(
+                    resolvedPath,
+                    mode,
+                    gain,
+                    customLimitThresholdDb = limitThreshold,
+                )
+                if (mode == com.slotify.app.loudness.CorrectionMode.CUSTOM &&
+                    !settings.loudnessBalance
+                ) {
+                    state.updateSettings { it.copy(loudnessBalance = true) }
+                }
+                val np = liveNowPlaying?.path
+                if (np != null &&
+                    com.slotify.app.loudness.loudnessKey(np) ==
+                    com.slotify.app.loudness.loudnessKey(resolvedPath)
+                ) {
+                    state.refreshLoudnessForCurrentTrack()
+                }
+            },
+        )
+    }
     // Radio browse: first tap arms ~1s “view only”; second tap plays the album.
     var pendingAlbumPath by remember(track.filePath) { mutableStateOf<String?>(null) }
     var pendingAlbumMark by remember {
@@ -1560,7 +1608,9 @@ private fun LibraryTrackRow(
             Text(
                 text = chip.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (chip < 40) {
+                color = if (trackLoudness?.correction ==
+                    com.slotify.app.loudness.CorrectionMode.CUSTOM || chip < 40
+                ) {
                     MaterialTheme.colorScheme.tertiary
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -1568,10 +1618,17 @@ private fun LibraryTrackRow(
                 modifier = Modifier
                     .padding(horizontal = 4.dp)
                     .background(
-                        MaterialTheme.colorScheme.surfaceVariant,
+                        if (trackLoudness?.correction ==
+                            com.slotify.app.loudness.CorrectionMode.CUSTOM
+                        ) {
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.22f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
                         MaterialTheme.shapes.small,
                     )
-                    .padding(horizontal = 4.dp, vertical = 1.dp),
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .clickable { showLoudnessSheet = true },
             )
         }
         if (onShowInfo != null && !selectMode) {

@@ -371,7 +371,14 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                     row = row,
                     batchStatus = metadataBatchStatus,
                     onBatch = { state.togglePlaylistMetadataBackfill(playlist.id) },
-                    onFindEmpty = { state.toggleFindEmptyFields(playlist.id) },
+                    onFindEmpty = {
+                        val local = row.match?.local
+                        if (local != null) {
+                            state.findEmptyFieldsForTrack(local)
+                        } else {
+                            state.showMessage("No local file for this row")
+                        }
+                    },
                     onClose = { infoRow = null },
                 )
             }
@@ -1158,8 +1165,9 @@ private fun MatchedRow(
     }
 }
 
+/** Shared by playlist rows and library/album rows (custom dynamics editor). */
 @Composable
-private fun LoudnessDetailDialog(
+fun LoudnessDetailDialog(
     track: TrackLoudness,
     meanLufs: Double?,
     maxBoostDb: Float,

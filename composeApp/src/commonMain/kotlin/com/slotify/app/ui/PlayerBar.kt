@@ -24,7 +24,6 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -60,6 +59,7 @@ fun PlayerBar(state: AppState) {
     val playbackMode by state.playbackMode.collectAsState()
     val queueView by state.queueView.collectAsState()
     val metaRevision by state.metadataStore.revision.collectAsState()
+    val waveformData by state.waveformData.collectAsState()
     val now = nowPlaying ?: return
 
     var seekValue by remember { mutableStateOf<Float?>(null) }
@@ -67,6 +67,7 @@ fun PlayerBar(state: AppState) {
     val duration = snapshot.durationMs.coerceAtLeast(0L)
     val position = (seekValue?.let { (it * duration).toLong() } ?: snapshot.positionMs)
         .coerceIn(0L, duration.takeIf { it > 0 } ?: Long.MAX_VALUE)
+    val progressFraction = if (duration > 0) position.toFloat() / duration else 0f
 
     // Display-only: reads whatever the info panel already stored. Playback
     // never triggers a fetch (user opens "i" for that).
@@ -82,16 +83,15 @@ fun PlayerBar(state: AppState) {
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp),
     ) {
-        Slider(
-            value = if (duration > 0) position.toFloat() / duration else 0f,
-            onValueChange = { seekValue = it },
-            onValueChangeFinished = {
-                seekValue?.let { fraction ->
-                    if (duration > 0) state.seekTo((fraction * duration).toLong())
-                }
+        WaveformSlider(
+            valueFraction = progressFraction,
+            waveformData = waveformData,
+            enabled = duration > 0,
+            onSeek = { seekValue = it },
+            onSeekFinished = { fraction ->
+                if (duration > 0) state.seekTo((fraction * duration).toLong())
                 seekValue = null
             },
-            enabled = duration > 0,
             modifier = Modifier.fillMaxWidth(),
         )
         Row(

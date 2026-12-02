@@ -317,7 +317,19 @@ class MusicMetaService(
             // search lands on various-artists compilations and their covers.
             identifiers = identifiers,
             types = activeWanted,
+            forceRefresh = true,
         )
+        // Title-only search: identity suggestions often carry the credited artist.
+        val resolvedArtist = when {
+            knownArtistName(storedArtist) != null -> storedArtist
+            else -> profile.suggestions
+                .mapNotNull { s -> s.artist?.trim()?.takeIf { knownArtistName(it) != null } }
+                .firstOrNull()
+                ?: profile.credits?.credits
+                    ?.mapNotNull { c -> c.name.trim().takeIf { knownArtistName(it) != null } }
+                    ?.firstOrNull()
+                ?: storedArtist
+        }
         val lyrics = profile.lyrics
         val providerAlbum = allowed(profile.trackMetadata?.albumTitle)
         val storedAlbum = when {
@@ -332,6 +344,7 @@ class MusicMetaService(
         val thaiDisambiguation = profile.trackMetadata?.disambiguation
         val year = com.slotify.app.data.parseReleaseYear(profile.results.releaseDate())
             ?: parseThaiDisambiguationYear(thaiDisambiguation)
+            ?: profile.suggestions.mapNotNull { it.year }.maxOrNull()
             ?: existing?.year
         val artUrl = if (existing?.artworkRejected == true) {
             null
@@ -352,7 +365,7 @@ class MusicMetaService(
                 // Drop (Audio)/(Official)/(Official Audio) after the search —
                 // remaster wording stays (query-only via searchTitle).
                 title = stripOfficialNoise(title),
-                artist = storedArtist,
+                artist = resolvedArtist,
                 album = storedAlbum,
                 artworkUrl = artUrl,
                 artworkProvider = if (artUrl == null) {
