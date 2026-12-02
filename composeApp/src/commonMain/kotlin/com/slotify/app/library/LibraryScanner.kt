@@ -25,10 +25,22 @@ expect fun createLibraryScanner(): LibraryScanner
  * Audio file extensions both platform scanners accept (user-approved list).
  * `opus` added 2026-10-27 for quality-preserving YouTube downloads
  * (stream copy, no re-encode) — user-sanctioned change.
+ * `m4a` added 2026-12-01: required for a complete `/Music/backup` clone
+ * (e.g. Howard Jones is all `.m4a`; Android MediaPlayer already plays m4a).
  */
 val AUDIO_EXTENSIONS: Set<String> = setOf(
-    "aac", "mp3", "mp4", "flac", "wav", "aif", "aiff", "opus",
+    "aac", "mp3", "mp4", "m4a", "flac", "wav", "aif", "aiff", "opus",
 )
+
+/**
+ * AppleDouble / macOS resource-fork sidecars (`._Song.m4a`). They match the
+ * audio extension but are ~4KB junk — never scan or keep them in the library.
+ */
+fun isAppleDoubleName(fileName: String): Boolean = fileName.startsWith("._")
+
+/** True when [path]’s basename is an AppleDouble sidecar (`…/._track.mp3`). */
+fun isAppleDoublePath(path: String): Boolean =
+    isAppleDoubleName(path.substringAfterLast('/').substringAfterLast('\\'))
 
 /**
  * Collapse library roots so the same tree is never walked twice.
@@ -78,6 +90,7 @@ fun collectAudioFiles(
             }
             .filter { f ->
                 f.isFile &&
+                    !isAppleDoubleName(f.name) &&
                     (!skipHidden || !f.name.startsWith(".")) &&
                     f.extension.lowercase() in audioExtensions
             }

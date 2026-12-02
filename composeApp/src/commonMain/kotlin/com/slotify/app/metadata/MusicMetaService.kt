@@ -16,6 +16,7 @@ import com.landofoz.musicmeta.provider.itunes.ITunesProvider
 import com.landofoz.musicmeta.provider.lastfm.LastFmProvider
 import com.landofoz.musicmeta.provider.lrclib.LrcLibProvider
 import com.landofoz.musicmeta.provider.musicbrainz.MusicBrainzProvider
+import com.landofoz.musicmeta.provider.thaimus.ThaiMusicTimelineProvider
 import com.landofoz.musicmeta.provider.wikipedia.WikipediaProvider
 import com.landofoz.musicmeta.provider.wikidata.WikidataProvider
 import com.landofoz.musicmeta.trackProfile
@@ -80,6 +81,31 @@ private val compilationAlbum = Regex(
 fun isCompilationAlbumName(name: String): Boolean =
     compilationAlbum.containsMatchIn(name)
 
+/**
+ * True when [name] means the artist’s eponymous / self-titled album
+ * (`Self Titled`, `Self-Titled`, `Self titled`, optional brackets).
+ * Those titles are useless as provider queries — use the artist name instead.
+ */
+fun isSelfTitledAlbumName(name: String?): Boolean {
+    val t = name?.trim() ?: return false
+    if (t.isEmpty()) return false
+    val bare = t.trim('[', ']', '(', ')').trim()
+    return bare.equals("Self Titled", ignoreCase = true) ||
+        bare.equals("Self-Titled", ignoreCase = true) ||
+        bare.equals("Self titled", ignoreCase = true)
+}
+
+/**
+ * Album name to send to art/metadata providers: when [album] is self-titled,
+ * query with [artist] (the eponymous release is filed under the artist name).
+ * Otherwise the usual [searchTitle] cleanup of [album].
+ */
+fun albumArtQueryTitle(album: String?, artist: String): String {
+    val a = artist.trim()
+    if (isSelfTitledAlbumName(album) && a.isNotEmpty()) return a
+    return searchTitle(album.orEmpty())
+}
+
 /** Which art provider a URL came from (host-based), or null when unknown. */
 fun artworkProviderOf(url: String?): String? {
     if (url.isNullOrBlank()) return null
@@ -90,6 +116,18 @@ fun artworkProviderOf(url: String?): String? {
         "dzcdn" in host || "deezer" in host -> "deezer"
         else -> null
     }
+}
+
+/** First http(s) URL embedded in free text (Thai page credit in disambiguation). */
+internal fun extractHttpUrl(text: String?): String? {
+    if (text.isNullOrBlank()) return null
+    val idx = text.indexOf("https://")
+    if (idx < 0) {
+        val httpIdx = text.indexOf("http://")
+        if (httpIdx < 0) return null
+        return text.substring(httpIdx).trim().substringBefore(' ').trim()
+    }
+    return text.substring(idx).trim().substringBefore(' ').trim().ifBlank { null }
 }
 
 /** Result of an alternate-source artwork fetch. */
@@ -110,6 +148,7 @@ class MusicMetaService(
     private val store: MetadataStore,
     private val discogsToken: () -> String = { "" },
     private val lastfmApiKey: () -> String = { "" },
+    private val thaimusApiKey: () -> String = { "" },
 ) {
 
     private fun buildEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
@@ -126,6 +165,9 @@ class MusicMetaService(
         return EnrichmentEngine.Builder()
             // Primary metadata: artist bio/photo, album meta/desc/art, track album name.
             .addProvider(LastFmProvider(lastfmApiKey, http, RateLimiter(200)))
+            // Thai catalog — only answers Thai-script / isThai-flagged requests.
+            // Sandbox key ≈10 req/min → 6s spacing.
+            .addProvider(ThaiMusicTimelineProvider(thaimusApiKey, http, RateLimiter(6_000)))
             .addProvider(MusicBrainzProvider(http, RateLimiter(1_100)))
             .addProvider(CoverArtArchiveProvider(http, RateLimiter(1_000)))
             .addProvider(LrcLibProvider(http, RateLimiter(1_000)))
@@ -209,13 +251,24 @@ class MusicMetaService(
             ?: knownArtistName(artist)
             ?: artist.trim().takeIf { it.isNotEmpty() }
             ?: artist
+        // Thai detection: Thai script in title/artist/album, or a manual mark.
+        val isThai = existing?.isThai == true ||
+            looksThai(title = title, artist = storedArtist, album = queryAlbum)
+        val identifiers = EnrichmentIdentifiers(
+            isrc = isrc.takeIf { it.isNotBlank() },
+            extra = if (isThai) {
+                mapOf(ThaiMusicTimelineProvider.FLAG_IS_THAI to "1")
+            } else {
+                emptyMap()
+            },
+        )
         val profile = engine.trackProfile(
             title = searchTitle(title),
             artist = storedArtist,
             album = queryAlbum,
             // ISRC pins MusicBrainz to the exact recording — without it the
             // search lands on various-artists compilations and their covers.
-            identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
+            identifiers = identifiers,
             types = wanted,
         )
         val lyrics = profile.lyrics
@@ -233,6 +286,13 @@ class MusicMetaService(
             null
         } else {
             profile.artwork?.url ?: existing?.artworkUrl
+        }
+        val thaiHit = (profile.results.result(EnrichmentType.TRACK_METADATA) as? EnrichmentResult.Success)
+            ?.takeIf { it.provider == "thaimus" }
+        val thaiUrl = if (thaiHit != null) {
+            extractHttpUrl(profile.trackMetadata?.disambiguation) ?: existing?.thaiSourceUrl
+        } else {
+            existing?.thaiSourceUrl
         }
         store.put(
             TrackMetadata(
@@ -255,6 +315,8 @@ class MusicMetaService(
                 artworkRejected = existing?.artworkRejected ?: false,
                 lyrics = newLyrics ?: existing?.lyrics,
                 genres = newGenres.ifEmpty { existing?.genres ?: emptyList() },
+                isThai = isThai,
+                thaiSourceUrl = thaiUrl,
             ),
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -317,11 +379,13 @@ class MusicMetaService(
         album: String?,
         isrc: String,
     ): ArtworkRefetch? = try {
+        // Self-titled albums: providers need the artist name, not “Self Titled”.
+        val albumQuery = albumArtQueryTitle(album, artist)
         // Manual exhaustive pass: accept weaker matches (reject button exists).
         val profile = buildEngine(EnrichmentConfig(minConfidence = 0.35f)).trackProfile(
             title = searchTitle(title),
             artist = artist,
-            album = album,
+            album = albumQuery,
             identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
             types = setOf(EnrichmentType.ALBUM_ART, EnrichmentType.TRACK_METADATA),
             forceRefresh = true,
@@ -479,8 +543,11 @@ class MusicMetaService(
         if (album.isEmpty() || album.equals(UNKNOWN_ALBUM_BROWSE, ignoreCase = true)) {
             return null
         }
+        // “Self Titled” → query as the artist name (eponymous release).
+        val query = albumArtQueryTitle(album, artist)
+        if (query.isEmpty()) return null
         val profile = engine.albumProfile(
-            title = searchTitle(album),
+            title = query,
             artist = artist.trim(),
             types = setOf(EnrichmentType.ALBUM_ART),
         )

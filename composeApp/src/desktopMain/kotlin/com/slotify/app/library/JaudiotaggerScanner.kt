@@ -29,7 +29,8 @@ class JaudiotaggerScanner(
 
     override suspend fun readTrack(path: String): LocalTrack? = withContext(Dispatchers.IO) {
         val file = java.io.File(path)
-        if (!file.isFile || file.name.startsWith(".")) return@withContext null
+        if (!file.isFile || isAppleDoubleName(file.name)) return@withContext null
+        if (file.name.startsWith(".")) return@withContext null
         if (file.extension.lowercase() !in audioExtensions) return@withContext null
         readTrack(file)
     }

@@ -351,6 +351,7 @@ class AppState(
         metadataStore,
         discogsToken = { _settings.value.discogsToken },
         lastfmApiKey = { _settings.value.lastfmApiKey },
+        thaimusApiKey = { _settings.value.thaimusApiKey },
     )
 
     /** Artist photos + album covers for Library Artist/Album browse views. */
@@ -1019,6 +1020,19 @@ class AppState(
         return true
     }
 
+    /**
+     * Manual Thai mark on a track’s metadata (info panel). Clears/sets
+     * [TrackMetadata.isThai]; next enrich will prefer Thai Music Timeline
+     * when a key is configured.
+     */
+    fun setTrackIsThai(row: ResolvedPlaylistTrack, thai: Boolean) {
+        val key = Matcher.trackKey(row.remote)
+        val existing = metadataStore.get(key) ?: TrackMetadata(trackKey = key)
+        if (existing.isThai == thai) return
+        metadataStore.put(existing.copy(isThai = thai))
+        showMessage(if (thai) "Marked as Thai" else "Thai mark cleared")
+    }
+
     /** Re-read cover art for [path] when it is the current track (post-fetch). */
     private fun refreshCoverArtIfCurrent(path: String) {
         val current = _nowPlaying.value?.path ?: return
@@ -1165,15 +1179,17 @@ class AppState(
                     ).copy(fetchedAtEpochMs = 0L),
                 )
                 _browseArtRevision.value++
+                val photoVia = stored.provider ?: "provider"
+                val bioVia = stored.bioSource ?: "Wikipedia"
                 val outcome = when {
                     hasPhoto && !stored.bio.isNullOrBlank() ->
-                        "Artist info · photo+bio via ${stored.provider ?: "lastfm"}"
+                        "Photo via $photoVia · bio via $bioVia"
                     hasPhoto ->
-                        "Photo via ${stored.provider ?: "provider"} · no bio found"
+                        "Photo via $photoVia · no bio (Last.fm key may need Pro · Wikipedia miss)"
                     !stored.bio.isNullOrBlank() ->
-                        "Bio via ${stored.bioSource ?: "Last.fm"} · no photo found"
+                        "Bio via $bioVia · no photo"
                     else ->
-                        "No artist info from Last.fm · Wikipedia · Deezer"
+                        "No artist info — Last.fm key may need Pro · Wikipedia/Deezer had nothing"
                 }
                 _artistLookupStatus.value = outcome
                 emit(outcome)
@@ -1836,13 +1852,16 @@ class AppState(
             } else {
                 marked.distinctBy { it.fileIdentity() }
             }
-            _library.value = library
-            repository.saveLibrary(library)
+            // Drop AppleDouble `._*` junk that a prior scan (Android skipHidden=false)
+            // may have indexed — next scan removes them from the library.
+            val cleaned = library.filterNot { com.slotify.app.library.isAppleDoublePath(it.filePath) }
+            _library.value = cleaned
+            repository.saveLibrary(cleaned)
             // Fingerprint every file (content identity + tags) before rematch.
             // ensure() keeps an existing fingerprint — never overwrites sidecars.
             runCatching {
                 withContext(Dispatchers.IO) {
-                    library.forEach { t ->
+                    cleaned.forEach { t ->
                         fingerprintsStore.ensure(t.filePath, TrackTags.from(t))
                     }
                 }
@@ -1856,17 +1875,17 @@ class AppState(
                 rematchAll()
                 setTransientScanStatus(
                     if (partial) {
-                        "Folder scan done · ${library.size} file(s) · matches refreshed"
+                        "Folder scan done · ${cleaned.size} file(s) · matches refreshed"
                     } else {
-                        "Indexed ${library.size} file(s) · matches refreshed"
+                        "Indexed ${cleaned.size} file(s) · matches refreshed"
                     },
                 )
             } else {
                 setTransientScanStatus(
                     if (partial) {
-                        "Indexed ${library.size} file(s) · folder scan kept the rest"
+                        "Indexed ${cleaned.size} file(s) · folder scan kept the rest"
                     } else {
-                        "Indexed ${library.size} file(s)"
+                        "Indexed ${cleaned.size} file(s)"
                     },
                 )
             }

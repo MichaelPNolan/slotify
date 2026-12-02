@@ -435,6 +435,14 @@ fun SettingsScreen(state: AppState) {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Text(
+                    text = "If artist bio stays empty: Last.fm may return “Pro Required” for " +
+                        "this key (artist methods need a paid plan). Wikipedia is used as a " +
+                        "fallback (English articles; title search on miss). Deezer supplies " +
+                        "photos only.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
 
                 HorizontalDivider()
 
@@ -453,6 +461,30 @@ fun SettingsScreen(state: AppState) {
                         state.updateSettings { it.copy(discogsToken = v.trim()) }
                     },
                     label = { Text("Personal access token") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+
+                HorizontalDivider()
+
+                // ── Thai Music Timeline — Thai track metadata ──
+                SectionTitle("Thai Music Timeline")
+                Text(
+                    text = "API key from thaimusictimeline.com/developers (email to request; " +
+                        "sandbox keys start tmt_test_). Used only when a track looks Thai " +
+                        "(Thai script in title/artist/filename) or is marked Thai in the " +
+                        "info panel. Stored in local app settings only — do not commit a " +
+                        "real key. Vendor terms: call from a trusted client and credit " +
+                        "“ข้อมูลจาก thaimusictimeline.com”.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = settings.thaimusApiKey,
+                    onValueChange = { v ->
+                        state.updateSettings { it.copy(thaimusApiKey = v.trim()) }
+                    },
+                    label = { Text("API key (tmt_…)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

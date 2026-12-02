@@ -41,6 +41,13 @@ data class TrackMetadata(
     val artworkRejected: Boolean = false,
     val lyrics: String? = null,
     val genres: List<String> = emptyList(),
+    /**
+     * Thai music piece — set when filename/title/artist contains Thai script,
+     * or marked manually. Routes metadata search toward Thai Music Timeline.
+     */
+    val isThai: Boolean = false,
+    /** Credit/link for Thai Music Timeline when that source answered. */
+    val thaiSourceUrl: String? = null,
     val fetchedAtEpochMs: Long = 0L,
 )
 

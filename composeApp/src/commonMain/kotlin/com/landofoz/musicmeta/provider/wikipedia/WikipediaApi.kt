@@ -58,6 +58,25 @@ internal class WikipediaApi(
     }
 
     /**
+     * Best English article title for a free-text artist name when the exact
+     * title is missing (`list=search`). Null when nothing usable is found.
+     */
+    suspend fun searchPageTitle(query: String): String? = rateLimiter.execute {
+        val json = httpClient.fetchJsonResult(searchUrl(query)).bodyOrThrowTransient()
+            ?: return@execute null
+        throwIfActionApiError(json)
+        val hits = json.optJSONObject("query")?.optJSONArray("search") ?: return@execute null
+        for (i in 0 until hits.length()) {
+            val title = hits.optJSONObject(i)?.optString("title").takeIf { !it.isNullOrBlank() }
+                ?: continue
+            // Skip obvious non-artist disambiguation / list pages when searching.
+            if (title.contains("(disambiguation)", ignoreCase = true)) continue
+            return@execute title
+        }
+        null
+    }
+
+    /**
      * What `imageinfo` says about one file: its description page and its `extmetadata` fields.
      *
      * Returns null when the answer names no such file (a title the wiki does not know carries no
@@ -209,6 +228,11 @@ internal class WikipediaApi(
             "$ACTION_API?action=query&format=json&formatversion=2&redirects=1" +
                 "&prop=extracts%7Cpageimages%7Cpageprops&exintro=1&explaintext=1" +
                 "&piprop=thumbnail&pithumbsize=$THUMBNAIL_SIZE&titles=${encodePathSegment(title)}"
+
+        /** Free-text search when the artist name is not the exact article title. */
+        fun searchUrl(query: String): String =
+            "$ACTION_API?action=query&format=json&formatversion=2&list=search" +
+                "&srnamespace=0&srlimit=5&srsearch=${encodePathSegment(query)}"
 
         /**
          * The URL [getFileInfo] requests. `extmetadatafilter` names only the fields

@@ -72,4 +72,22 @@ class SearchTitleTest {
             searchTitle("Smoke On The Water (Official Audio) - 2024 Remaster"),
         )
     }
+
+    @Test
+    fun selfTitledAlbumUsesArtistForArtQuery() {
+        // Detection
+        kotlin.test.assertTrue(isSelfTitledAlbumName("Self Titled"))
+        kotlin.test.assertTrue(isSelfTitledAlbumName("Self-Titled"))
+        kotlin.test.assertTrue(isSelfTitledAlbumName("  self titled  "))
+        kotlin.test.assertTrue(isSelfTitledAlbumName("(Self Titled)"))
+        kotlin.test.assertFalse(isSelfTitledAlbumName("Greatest Hits"))
+        kotlin.test.assertFalse(isSelfTitledAlbumName(null))
+
+        // Query title
+        assertEquals("Queen", albumArtQueryTitle("Self Titled", "Queen"))
+        assertEquals("Queen", albumArtQueryTitle("Self-Titled", "  Queen  "))
+        assertEquals("A Night at the Opera", albumArtQueryTitle("A Night at the Opera", "Queen"))
+        // Empty artist falls back to cleaning the album string
+        assertEquals("Self Titled", albumArtQueryTitle("Self Titled", ""))
+    }
 }

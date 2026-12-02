@@ -52,6 +52,12 @@ data class AppSettings(
      */
     val lastfmApiKey: String = "eab315dd742b6b6d5cc2154c154c90a7",
     /**
+     * Thai Music Timeline API key (thaimusictimeline.com/developers — email
+     * for key; sandbox `tmt_test_…` or live `tmt_…`). Blank = source skipped.
+     * Stored only in local app settings — never commit a real key.
+     */
+    val thaimusApiKey: String = "",
+    /**
      * Absolute folder where Slotify stores finished YouTube/other app downloads.
      * Blank = default managed folder (`defaultSlotifyMusicDir()`, e.g. `~/Music/Slotify`).
      * Separate from [libraryRoots] (what gets scanned), so the user can point

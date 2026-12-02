@@ -270,8 +270,10 @@ object ChaquopyYoutubeSource : YoutubeSource {
                 val dest = File(src.parentFile, src.nameWithoutExtension + ".opus")
                 runFfmpegCopy(src, dest, container = "opus")
             }
-            // 140 → m4a/aac → .mp4 (AAC in MP4, copy; .m4a is not whitelisted)
+            // 140 → m4a/aac → keep .m4a (whitelisted 2026-12-01) or copy as mp4
             "m4a" -> {
+                // Already in AUDIO_EXTENSIONS — remuxToWhitelisted returns early;
+                // this branch stays for safety if the whitelist changes.
                 val dest = File(src.parentFile, src.nameWithoutExtension + ".mp4")
                 runFfmpegCopy(src, dest, container = null)
             }

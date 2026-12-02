@@ -39,7 +39,8 @@ class AndroidLibraryScanner(
             return@withContext readContentUri(path)
         }
         val file = File(path)
-        if (!file.isFile || file.extension.lowercase() !in audioExtensions) return@withContext null
+        if (!file.isFile || isAppleDoubleName(file.name)) return@withContext null
+        if (file.extension.lowercase() !in audioExtensions) return@withContext null
         readFileTags(file)
     }
 

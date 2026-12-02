@@ -56,14 +56,14 @@ private val OPEN_HEIGHT_DP = 740.dp
  *   X surface reports as **client** (titlebar/inset delta). Adopting a
  *   slightly-smaller X reading is the **pointless border** that stops the
  *   window filling the niri tile.
- * - **Never ±inset arithmetic** (reversion trap). Instead: if AWT is larger
- *   than X by ≤ [MAX_INSET_LIKE_PX] on both axes, **keep AWT** (skip setSize).
- *   Real tile grow/shrink is larger than that and still applies.
+ * - **Never ±inset arithmetic** (reversion trap). **Never** a “skip if AWT is
+ *   larger by ≤N px” guard either (that was a 2026-12-01 regression: real tile
+ *   shrinks of 10–60px were treated as inset noise and ignored). Adopt
+ *   [XGetGeometry] when it differs from AWT by more than 2px only — the
+ *   user-verified 2026-11-27 rule (“worked perfectly, resized up and down”).
  * - Never write `windowState` from a side channel. After `setSize`, briefly
  *   ignore ConfigureNotify echo. Event-driven only — no timer/poll.
  */
-private const val MAX_INSET_LIKE_PX = 64
-
 fun main() = application {
     val state = remember { createAppState() }
     val windowState = rememberWindowState(size = DpSize(OPEN_WIDTH_DP, OPEN_HEIGHT_DP))
@@ -101,6 +101,18 @@ fun main() = application {
 @Volatile private var ignoreXUntilMs: Long = 0
 
 /**
+ * Epoch ms until which **shrinks** from X are skipped after map/open.
+ * Grows always apply. Catches the post-map ConfigureNotify that reports
+ * client size (outer − titlebar ≈ 10×30) after our tile-fill setSize —
+ * observed live: map → 1256×1374, cfg → 1246×1344. Not a poll; event-driven
+ * with a one-shot grace (rule 14: no ±inset band, no heartbeat).
+ */
+@Volatile private var noShrinkUntilMs: Long = 0
+
+/** One-shot: allow X-driven shrinks again after this many ms post-map. */
+private const val OPEN_SHRINK_GRACE_MS = 2_000L
+
+/**
  * Block on X11 ConfigureNotify (event-driven — not a poll).
  *
  * One-shot geometry adopt after map (AWT may still be at soft-open with no
@@ -132,6 +144,9 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
 
             // One-shot unstick: AWT may still be at soft-open with no ComponentEvent.
             // XWayland surface size only (niri has no X frame to walk).
+            // After this adopt, block X-driven *shrinks* briefly (see noShrinkUntilMs)
+            // so the client-size ConfigureNotify cannot undo the tile fill.
+            noShrinkUntilMs = System.currentTimeMillis() + OPEN_SHRINK_GRACE_MS
             readGeom(dpy, wid)?.let { applyAwtSize(awt, it.w, it.h, source = "map") }
 
             // StructureNotifyMask — our Display connection; does not steal AWT’s mask.
@@ -153,7 +168,11 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
                     val cfgW = buf.getInt(56)
                     val cfgH = buf.getInt(60)
                     if (System.currentTimeMillis() < ignoreXUntilMs) {
-                        println("RESIZE[x11-cfg] ${cfgW}x${cfgH} (ignore echo)")
+                        val g = readGeom(dpy, wid)
+                        println(
+                            "RESIZE[x11-cfg] ${cfgW}x${cfgH} " +
+                                "xgeom=${g?.w}x${g?.h} (ignore echo)",
+                        )
                         continue
                     }
                     // XWayland surface size (XGetGeometry), not raw cfg fields
@@ -185,27 +204,25 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
 }
 
 /**
- * Adopt XWayland surface size on AWT so Compose reflows (grow **and** shrink).
- * [w]/[h] from XGetGeometry (never raw ConfigureNotify client fields).
- * Never write windowState.
+ * Adopt compositor size on AWT so Compose reflows (real grow **and** shrink).
+ * [w]/[h] from XGetGeometry (same space as niri window_size), not raw
+ * ConfigureNotify client fields. Never write windowState.
  *
- * **Inset guard (rule 14, user 2026-12-01):** niri is Wayland; AWT can still
- * report an outer size slightly larger than the X surface (titlebar/inset
- * delta). Writing the smaller X size left a pointless border and stopped the
- * window filling the tile. If AWT is larger than X by ≤ [MAX_INSET_LIKE_PX]
- * on **both** axes, keep AWT. Real tile changes exceed that and still apply.
- * ±2px already matches (no-op). No ±inset arithmetic.
+ * Skip only when already matching within ±2px — user-verified 2026-11-27
+ * (“worked perfectly, resized up and down”). **Do not** add a larger
+ * “inset-like” skip band: that treated real tile shrinks as noise (regression
+ * 2026-12-01, rule 14).
  */
 private fun applyAwtSize(awt: java.awt.Window, w: Int, h: Int, source: String) {
     SwingUtilities.invokeLater {
-        val dw = awt.width - w
-        val dh = awt.height - h
-        if (abs(dw) <= 2 && abs(dh) <= 2) return@invokeLater
-        // AWT larger by an inset-scale delta → do not shrink the tile-filling window.
-        if (dw in 1..MAX_INSET_LIKE_PX && dh in 1..MAX_INSET_LIKE_PX) {
+        if (abs(awt.width - w) <= 2 && abs(awt.height - h) <= 2) return@invokeLater
+        // Post-open grace: reject X-driven shrinks only (client-size cfg after
+        // map). Grows still apply so the window can fill the niri tile.
+        val shrinking = w < awt.width - 2 || h < awt.height - 2
+        if (shrinking && System.currentTimeMillis() < noShrinkUntilMs) {
             println(
-                "RESIZE[$source] skip inset-like x=${w}x${h} " +
-                    "awt=${awt.width}x${awt.height} (keep tile fill)",
+                "RESIZE[$source] skip open-shrink ${w}x${h} " +
+                    "awt=${awt.width}x${awt.height} (grace)",
             )
             return@invokeLater
         }

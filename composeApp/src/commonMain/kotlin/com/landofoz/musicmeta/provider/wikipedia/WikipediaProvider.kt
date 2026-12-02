@@ -108,7 +108,12 @@ public class WikipediaProvider internal constructor(
 
     private suspend fun enrichBio(title: String, type: EnrichmentType): EnrichmentResult {
         val summary = try {
-            api.getPageExtract(title) ?: return EnrichmentResult.NotFound(type, id)
+            // Exact title first (seeded artist name), then free-text search —
+            // artist names often differ from the English article title, and
+            // Last.fm may be unavailable (Pro-required key).
+            api.getPageExtract(title)
+                ?: api.searchPageTitle(title)?.let { api.getPageExtract(it) }
+                ?: return EnrichmentResult.NotFound(type, id)
         } catch (e: Exception) {
             return mapError(type, e)
         }
@@ -122,7 +127,12 @@ public class WikipediaProvider internal constructor(
 
     private suspend fun enrichArtistPhoto(title: String, type: EnrichmentType): EnrichmentResult {
         val mediaItems = try {
-            api.getPageMediaList(title)
+            val direct = api.getPageMediaList(title)
+            if (direct.isNotEmpty()) {
+                direct
+            } else {
+                api.searchPageTitle(title)?.let { api.getPageMediaList(it) }.orEmpty()
+            }
         } catch (e: Exception) {
             return mapError(type, e)
         }

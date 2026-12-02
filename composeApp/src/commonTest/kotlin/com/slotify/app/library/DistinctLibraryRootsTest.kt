@@ -16,6 +16,15 @@ class DistinctLibraryRootsTest {
     }
 
     @Test
+    fun appleDoubleSidecarsAreDetected() {
+        assertTrue(isAppleDoubleName("._track.m4a"))
+        assertTrue(isAppleDoublePath("/sdcard/Music/backup/Howard Jones/._song.m4a"))
+        assertTrue(!isAppleDoubleName("song.m4a"))
+        assertTrue(!isAppleDoublePath("/sdcard/Music/backup/Howard Jones/song.m4a"))
+        assertTrue(!isAppleDoublePath("/sdcard/Music/.hidden/song.mp3"))
+    }
+
+    @Test
     fun dropsNestedRoot() {
         val music = tempDir("Music")
         val slotify = music.resolve("Slotify").apply { mkdirs() }

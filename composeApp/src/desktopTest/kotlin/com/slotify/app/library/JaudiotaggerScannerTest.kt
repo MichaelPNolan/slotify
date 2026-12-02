@@ -108,15 +108,16 @@ class JaudiotaggerScannerTest {
             val real = File(dir, "real.mp3")
             assertEquals(0, runFfmpeg(listOf("ffmpeg", "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", real.absolutePath)))
 
-            // Hidden AppleDouble-style sidecar with an audio extension → skipped.
+            // AppleDouble sidecar with an audio extension → skipped (not just
+            // "hidden" — Android scan uses skipHidden=false but must still drop these).
             File(dir, "._real.mp3").writeBytes(byteArrayOf(0, 1, 2, 3))
+            File(dir, "._Howard.m4a").writeBytes(byteArrayOf(0, 1, 2, 3))
             // Hidden directory with audio inside → whole subtree skipped.
             val hiddenDir = File(dir, ".hidden").apply { mkdirs() }
             File(hiddenDir, "secret.mp3").writeBytes(byteArrayOf(0, 1, 2, 3))
             // Extensions outside the approved list → skipped even if valid-looking.
-            // (opus IS approved — see AUDIO_EXTENSIONS — so use wma/ogg/m4a here.)
+            // (opus and m4a ARE approved — see AUDIO_EXTENSIONS — so use wma/ogg here.)
             File(dir, "track.ogg").writeText("not really vorbis")
-            File(dir, "track.m4a").writeText("not really alac")
             File(dir, "track.wma").writeText("not really wma")
 
             val tracks = runBlocking { JaudiotaggerScanner().scan(listOf(dir.absolutePath)) }
@@ -129,9 +130,10 @@ class JaudiotaggerScannerTest {
     @Test
     fun approvedExtensionListIsExactlyTheUserSpecifiedSet() {
         // aac/mp3/mp4/flac/wav/aif/aiff per user spec; opus added later for
-        // no-re-encode YouTube downloads (user-sanctioned).
+        // no-re-encode YouTube downloads (user-sanctioned); m4a 2026-12-01 so
+        // a full Music/backup clone (大量 .m4a) indexes in Folders view.
         assertEquals(
-            setOf("aac", "mp3", "mp4", "flac", "wav", "aif", "aiff", "opus"),
+            setOf("aac", "mp3", "mp4", "m4a", "flac", "wav", "aif", "aiff", "opus"),
             AUDIO_EXTENSIONS,
         )
     }

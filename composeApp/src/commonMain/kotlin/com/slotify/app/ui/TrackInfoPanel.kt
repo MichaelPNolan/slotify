@@ -333,6 +333,27 @@ private fun TrackInfoActionsMenu(
             text = { Text("Edit album", fontSize = 13.sp) },
             onClick = onEditAlbum,
         )
+        DropdownMenuItem(
+            text = {
+                Text(
+                    if (meta.isThai) "Clear Thai mark" else "Mark as Thai",
+                    fontSize = 13.sp,
+                )
+            },
+            onClick = {
+                onDismiss()
+                state.setTrackIsThai(row, !meta.isThai)
+            },
+        )
+        if (meta.isThai && !meta.thaiSourceUrl.isNullOrBlank()) {
+            DropdownMenuItem(
+                text = { Text("Thai source link", fontSize = 13.sp) },
+                onClick = {
+                    onDismiss()
+                    state.showMessage(meta.thaiSourceUrl!!)
+                },
+            )
+        }
         if (meta.album.isNotBlank() && !meta.albumRejected) {
             DropdownMenuItem(
                 text = {
@@ -553,6 +574,7 @@ private fun MetadataFields(
     ) {
         InfoLine("Title", title)
         InfoLine("Artist", artist)
+        if (meta.isThai) InfoLine("Thai", "Yes — Thai Music Timeline when keyed")
         if (meta.album.isNotBlank()) InfoLine("Album", meta.album)
         if (meta.isrc.isNotBlank()) InfoLine("ISRC", meta.isrc)
         if (meta.genres.isNotEmpty()) InfoLine("Genres", meta.genres.joinToString(", "))
