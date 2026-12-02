@@ -69,6 +69,7 @@ fun TrackInfoPanel(
     row: ResolvedPlaylistTrack,
     batchStatus: String?,
     onBatch: () -> Unit,
+    onFindEmpty: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     val key = remember(row) { Matcher.trackKey(row.remote) }
@@ -245,6 +246,7 @@ fun TrackInfoPanel(
                             artBitmap = artBitmap,
                             albumSearchStatus = albumSearchStatus,
                             onBatch = onBatch,
+                            onFindEmpty = onFindEmpty,
                             onEditTitle = {
                                 actionsMenuOpen = false
                                 showTitleEdit = true
@@ -316,6 +318,7 @@ private fun TrackInfoActionsMenu(
     artBitmap: ImageBitmap?,
     albumSearchStatus: String?,
     onBatch: () -> Unit,
+    onFindEmpty: () -> Unit,
     onEditTitle: () -> Unit,
     onEditArtist: () -> Unit,
     onEditAlbum: () -> Unit,
@@ -444,6 +447,13 @@ private fun TrackInfoActionsMenu(
                 },
             )
         }
+        DropdownMenuItem(
+            text = { Text("Find empty fields", fontSize = 13.sp) },
+            onClick = {
+                onDismiss()
+                onFindEmpty()
+            },
+        )
         DropdownMenuItem(
             text = { Text("Playlist metadata…", fontSize = 13.sp) },
             onClick = {
@@ -577,6 +587,7 @@ private fun MetadataFields(
         if (meta.isThai) InfoLine("Thai", "Yes — Thai Music Timeline when keyed")
         if (meta.album.isNotBlank()) InfoLine("Album", meta.album)
         if (meta.isrc.isNotBlank()) InfoLine("ISRC", meta.isrc)
+        if (meta.year != null) InfoLine("Year", meta.year.toString())
         if (meta.genres.isNotEmpty()) InfoLine("Genres", meta.genres.joinToString(", "))
         if (showArtworkUrl && !meta.artworkUrl.isNullOrBlank()) {
             InfoLine("Art", meta.artworkUrl)

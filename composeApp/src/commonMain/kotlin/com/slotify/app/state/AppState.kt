@@ -28,9 +28,14 @@ import com.slotify.app.data.BrowseArtEntry
 import com.slotify.app.data.isUsableArtistPhotoUrl
 import com.slotify.app.data.isUsableAlbumArtUrl
 import com.slotify.app.data.BrowseArtStore
+import com.slotify.app.data.EmptyField
+import com.slotify.app.data.isMissingArtistName
+import com.slotify.app.data.missingEmptyFields
 import com.slotify.app.metadata.MusicMetaService
 import com.slotify.app.metadata.artworkProviderOf
 import com.slotify.app.metadata.isCompilationAlbumName
+import com.slotify.app.metadata.looksThai
+import com.slotify.app.metadata.shouldSkipThaiEnrichmentWithoutKey
 import com.slotify.app.metadata.stripOfficialNoise
 import com.slotify.app.net.createHttpClient
 import com.slotify.app.ui.importLocalBrowseArt
@@ -51,8 +56,10 @@ import com.slotify.app.library.isSongFileNameMisnamed
 import com.slotify.app.library.proposeSongFileName
 import com.slotify.app.library.LibraryScanner
 import com.slotify.app.library.createLibraryScanner
+import com.slotify.app.library.parseFilename
 import com.slotify.app.library.writeAudioMetadata
 import com.slotify.app.loudness.CorrectionMode
+import com.slotify.app.loudness.TrackLoudness
 import com.slotify.app.loudness.analyseFileLoudness
 import com.slotify.app.loudness.appLoudnessStore
 import com.slotify.app.loudness.loudnessKey
@@ -69,6 +76,7 @@ import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.model.RowMark
 import com.slotify.app.model.TrackMatch
 import com.slotify.app.model.cycleMark
+import com.slotify.app.platform.localDayKey
 import com.slotify.app.platform.nowEpochMs
 import com.slotify.app.platform.pickAudioFile
 import com.slotify.app.platform.pickDirectory
@@ -1402,6 +1410,165 @@ class AppState(
         }
     }
 
+    /**
+     * “Find empty fields” — fill Artist first (file tags + filename parse),
+     * then re-enrich anything still missing year / genre / album / title /
+     * lyrics / artwork. [playlistId] null = whole library.
+     * Toggle: a second press cancels the running job.
+     */
+    fun toggleFindEmptyFields(playlistId: String? = null) {
+        val running = metadataBatchJob
+        if (running?.isActive == true) {
+            running.cancel()
+            _metadataBatchStatus.value = null
+            emit("Find empty fields cancelled")
+            return
+        }
+        metadataBatchJob = scope.launch {
+            val targets: List<LocalTrack> = if (playlistId != null) {
+                val playlist = _playlists.value.find { it.id == playlistId } ?: return@launch
+                playlist.resolvedTracks.mapNotNull { it.match?.local }.distinctBy { it.filePath }
+            } else {
+                _library.value.filter { it.mark == null }
+            }
+            if (targets.isEmpty()) {
+                emit("No tracks to scan")
+                return@launch
+            }
+
+            // ── Pass 1: empty Artist (filename → file tags → sidecar) ──
+            var artistFilled = 0
+            targets.forEachIndexed { i, track ->
+                ensureActive()
+                val key = panelTrackKey(track)
+                val meta = metadataStore.get(key) ?: metadataStore.get("lib:${track.filePath}")
+                val fileOk = !isMissingArtistName(track.artist)
+                val metaOk = !isMissingArtistName(meta?.artist)
+                if (fileOk && metaOk) return@forEachIndexed
+                _metadataBatchStatus.value =
+                    "Find empty · artist ${i + 1}/${targets.size} · ${track.displayTitle}"
+
+                // Prefer an already-known sidecar artist; else parse `Artist - Title`.
+                val fromMeta = meta?.artist?.takeIf { !isMissingArtistName(it) }
+                val fromFile = track.artist?.takeIf { !isMissingArtistName(it) }
+                val fromName = parseFilename(track.nameForFilenameParse).artist
+                    ?.takeIf { !isMissingArtistName(it) }
+                val artist = fromMeta ?: fromFile ?: fromName ?: return@forEachIndexed
+
+                if (!fileOk && !track.filePath.startsWith("content://")) {
+                    withContext(Dispatchers.IO) {
+                        writeAudioMetadata(
+                            path = track.filePath,
+                            title = null,
+                            artist = artist,
+                            album = null,
+                            isrc = null,
+                        )
+                    }
+                    _library.value = _library.value.map { t ->
+                        if (t.filePath == track.filePath) t.copy(artist = artist) else t
+                    }
+                }
+                val stored = meta ?: TrackMetadata(trackKey = key)
+                if (isMissingArtistName(stored.artist)) {
+                    metadataStore.put(stored.copy(artist = artist, trackKey = key))
+                }
+                listOf("lib:${track.filePath}").forEach { legacyKey ->
+                    val m = metadataStore.get(legacyKey) ?: return@forEach
+                    if (isMissingArtistName(m.artist)) {
+                        metadataStore.put(m.copy(artist = artist, trackKey = legacyKey))
+                    }
+                }
+                artistFilled++
+            }
+            if (playlistId == null) {
+                withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
+            }
+
+            // ── Pass 2: everything else still empty (year, genre, …) ──
+            // Thai tracks: only Thai Music Timeline (or skip if unkeyed) —
+            // never burn Last.fm / MB / Deezer / iTunes / Discogs on them.
+            val tmtKey = _settings.value.thaimusApiKey
+            val needOther = targets.filter { t ->
+                val meta = metadataStore.get(panelTrackKey(t))
+                    ?: metadataStore.get("lib:${t.filePath}")
+                val isThai = meta?.isThai == true ||
+                    looksThai(
+                        title = t.title ?: t.displayTitle,
+                        artist = t.artist,
+                        album = t.album,
+                        pathHint = t.nameForFilenameParse,
+                    )
+                if (isThai && shouldSkipThaiEnrichmentWithoutKey(true, tmtKey)) {
+                    // No TMT key — Western APIs would waste time; leave gaps.
+                    return@filter false
+                }
+                missingEmptyFields(t.artist, t.title, meta).any { it != EmptyField.ARTIST }
+            }
+            var enriched = 0
+            var thaiSkipped = 0
+            needOther.forEachIndexed { i, track ->
+                ensureActive()
+                val metaBefore = metadataStore.get(panelTrackKey(track))
+                val trackIsThai = metaBefore?.isThai == true ||
+                    looksThai(
+                        title = track.title ?: track.displayTitle,
+                        artist = track.artist,
+                        album = track.album,
+                        pathHint = track.nameForFilenameParse,
+                    )
+                val statusTag = if (trackIsThai) "Thai·" else ""
+                _metadataBatchStatus.value =
+                    "Find empty · ${statusTag}${i + 1}/${needOther.size} · ${track.displayTitle}"
+                if (trackIsThai && shouldSkipThaiEnrichmentWithoutKey(true, tmtKey)) {
+                    thaiSkipped++
+                    return@forEachIndexed
+                }
+                val key = panelTrackKey(track)
+                val before = metadataStore.get(key)
+                val artistQuery = (before?.artist?.takeIf { !isMissingArtistName(it) })
+                    ?: track.artist?.takeIf { !isMissingArtistName(it) }
+                    ?: parseFilename(track.nameForFilenameParse).artist
+                    ?: ""
+                val albumQuery = before?.album?.takeIf { it.isNotBlank() } ?: track.album
+                musicMeta.enrichTrack(
+                    trackKey = key,
+                    title = before?.title?.takeIf { it.isNotBlank() } ?: track.displayTitle,
+                    artist = artistQuery,
+                    album = albumQuery,
+                    isrc = before?.isrc ?: track.isrc ?: "",
+                )
+                val after = metadataStore.get(key)
+                if (after != null) {
+                    val still = missingEmptyFields(track.artist, track.title, after)
+                        .filter { it != EmptyField.ARTIST }
+                    if (still.size < (before?.let {
+                            missingEmptyFields(track.artist, track.title, it)
+                                .filter { f -> f != EmptyField.ARTIST }
+                        }?.size ?: Int.MAX_VALUE)) {
+                        enriched++
+                    }
+                }
+            }
+
+            _metadataBatchStatus.value = null
+            val missingLeft = targets.count { t ->
+                val meta = metadataStore.get(panelTrackKey(t))
+                    ?: metadataStore.get("lib:${t.filePath}")
+                missingEmptyFields(t.artist, t.title, meta).isNotEmpty()
+            }
+            val thaiNote = if (thaiSkipped > 0) {
+                " · $thaiSkipped Thai skipped (set TMT key)"
+            } else {
+                ""
+            }
+            emit(
+                "Find empty: artist +$artistFilled · filled $enriched · " +
+                    "$missingLeft still incomplete$thaiNote",
+            )
+        }
+    }
+
     private val _loudnessStatus = MutableStateFlow<String?>(null)
     /** Backfill progress (Playlist detail line). Terminal statuses start with “Loudness”. */
     val loudnessStatus: StateFlow<String?> = _loudnessStatus.asStateFlow()
@@ -1519,6 +1686,36 @@ class AppState(
     private val _playedKeys = MutableStateFlow<Set<String>>(emptySet())
     val playedKeys: StateFlow<Set<String>> = _playedKeys.asStateFlow()
 
+    /**
+     * Full-library Radio session: shuffle the whole library, lookahead loudness,
+     * and (once per local day) start from a clean played set. Cleared when a
+     * playlist owns the queue or the user leaves for artist modes.
+     */
+    private val _isRadioMode = MutableStateFlow(false)
+    val isRadioMode: StateFlow<Boolean> = _isRadioMode.asStateFlow()
+
+    private var radioLookaheadJob: Job? = null
+
+    /** Per-path analyse failure counts for the current Radio session. */
+    private val radioPathFails = mutableMapOf<String, Int>()
+
+    /** Paths that hit [RADIO_MAX_PATH_FAILS] — skipped until Radio restarts. */
+    private val radioSkipPaths = mutableSetOf<String>()
+
+    /** Epoch ms of the last successful putTrack (stall watchdog). */
+    private var radioLastProgressAtMs = 0L
+
+    /**
+     * Live Radio lookahead line for Up Next / volume row:
+     * “Analysing · song.mp3 · 3/10 ready”, “Radio loudness ready”, or null.
+     */
+    private val _radioLoudnessStatus = MutableStateFlow<String?>(null)
+    val radioLoudnessStatus: StateFlow<String?> = _radioLoudnessStatus.asStateFlow()
+
+    /** Paths currently inside the Radio lookahead window (for “…” placeholders). */
+    private val _radioLookaheadPaths = MutableStateFlow<Set<String>>(emptySet())
+    val radioLookaheadPaths: StateFlow<Set<String>> = _radioLookaheadPaths.asStateFlow()
+
     /** Auto-scroll the Library to the playing song; a user drag releases it. */
     private val _libraryFollow = MutableStateFlow(false)
     val libraryFollow: StateFlow<Boolean> = _libraryFollow.asStateFlow()
@@ -1553,7 +1750,8 @@ class AppState(
 
     /**
      * Player-bar title tap: highlight the song in the current playlist when
-     * it belongs there; otherwise fall back to Library follow.
+     * it belongs there; otherwise jump Library to the playing track’s
+     * Artist/Album location (view only — playback never changes here).
      */
     fun engageCurrentFollow() {
         val plId = _activePlaylistId.value
@@ -1572,11 +1770,14 @@ class AppState(
         engageLibraryFollow()
     }
 
-    /** Player-bar title tap (library-only path): lock follow, jump to Library. */
+    /**
+     * Player-bar title tap (library path): lock follow and open Library.
+     * LibraryScreen reacts by switching to ARTISTS → artist/album of the
+     * now-playing track and scrolling to the row — navigation only.
+     */
     fun engageLibraryFollow() {
         _libraryFollow.value = true
         _libraryFollowTick.value++
-        // Show the list so the scroll is visible (no-op if already on Library).
         if (_ui.value.tab != Tab.LIBRARY) {
             selectTab(Tab.LIBRARY)
         }
@@ -1585,6 +1786,34 @@ class AppState(
     /** User dragged the library list — stop auto-following until re-engaged. */
     fun releaseLibraryFollow() {
         _libraryFollow.value = false
+    }
+
+    /**
+     * End Radio and play [tracks] as a playlist-like queue (album order from
+     * the caller) starting at [fromIndex]. Lookahead stops; stored chips stay.
+     */
+    fun playAlbumEndingRadio(tracks: List<LocalTrack>, fromIndex: Int) {
+        if (tracks.isEmpty()) return
+        _isRadioMode.value = false
+        _radioLoudnessStatus.value = null
+        _radioLookaheadPaths.value = emptySet()
+        radioLookaheadJob?.cancel()
+        radioLookaheadJob = null
+        radioPathFails.clear()
+        radioSkipPaths.clear()
+        playLibrary(tracks, fromIndex, enableRadio = false)
+        emit("Album queue · radio off")
+    }
+
+    /** Library rows for the same artist+album as [track], in album track order. */
+    fun albumTracksFor(track: LocalTrack): List<LocalTrack> {
+        val artist = track.displayArtist
+        val album = effectiveAlbumName(track) ?: com.slotify.app.library.UNKNOWN_ALBUM
+        val albumRows = _library.value.filter { t ->
+            t.displayArtist == artist &&
+                (effectiveAlbumName(t) ?: com.slotify.app.library.UNKNOWN_ALBUM) == album
+        }
+        return com.slotify.app.library.albumTracksInOrder(albumRows)
     }
 
     /** Artist-mode state; (re)built lazily, dropped on source/mode changes. */
@@ -1660,6 +1889,27 @@ class AppState(
                 }
             }
         }
+        // Radio prep watchdog: if the job died, start it again. If it claims to
+        // analyse but made no progress for RADIO_STALL_MS, cancel + restart
+        // (skip-set keeps broken paths from blocking the window).
+        scope.launch {
+            while (isActive) {
+                delay(RADIO_WATCHDOG_MS)
+                if (!_isRadioMode.value || !supportsLoudnessBalance()) continue
+                val jobAlive = radioLookaheadJob?.isActive == true
+                val analysing = _radioLoudnessStatus.value?.startsWith("Analysing") == true
+                val stalled = jobAlive && analysing &&
+                    radioIsStalled(radioLastProgressAtMs, nowMs())
+                when {
+                    !jobAlive -> kickRadioLookahead()
+                    stalled -> {
+                        radioLookaheadJob?.cancel()
+                        radioLookaheadJob = null
+                        kickRadioLookahead()
+                    }
+                }
+            }
+        }
         // Custom threshold / correction changes must hit the *current* track
         // without requiring a restart — playAt alone would leave a stale limiter.
         scope.launch {
@@ -1670,13 +1920,14 @@ class AppState(
         }
         // Keep OS media controls (lock screen / notification) in step.
         scope.launch {
-            combine(_nowPlaying, player.snapshot) { np, snap ->
+            combine(_nowPlaying, player.snapshot, _isRadioMode) { np, snap, radio ->
                 SystemMediaState(
                     title = np?.title ?: "",
                     artist = np?.artist ?: "",
                     isPlaying = snap.isPlaying,
                     positionMs = snap.positionMs,
                     durationMs = snap.durationMs,
+                    radioMode = radio && _activePlaylistId.value == null,
                 )
             }.distinctUntilChanged().collect { systemMediaControls.update(it) }
         }
@@ -1689,11 +1940,28 @@ class AppState(
         }
         // Cover backdrop: follow the loaded track. Never throws into playback;
         // a missing/corrupt picture is null → plain background (spec S4/S5).
+        // Also kick metadata/artwork for the playing library track so the
+        // backdrop has a provider art URL when the file has no embedded cover.
         scope.launch {
             nowPlaying
                 .map { it?.path }
                 .distinctUntilChanged()
-                .collect { path -> reloadCoverArt(path) }
+                .collect { path ->
+                    reloadCoverArt(path)
+                    if (path == null) return@collect
+                    val track = _library.value.find { t ->
+                        t.filePath == path ||
+                            com.slotify.app.data.resolveSymlinkTarget(t.filePath) == path
+                    } ?: return@collect
+                    val key = panelTrackKey(track)
+                    val hasMeta = metadataStore.get(key) != null ||
+                        metadataStore.get("lib:${track.filePath}") != null
+                    if (!hasMeta) {
+                        ensureLibraryTracksMeta(listOf(track))
+                    } else {
+                        runCatching { ensureArtworkForRow(panelRow(track)) }
+                    }
+                }
         }
         // Cold start with no index yet (first run or cleared cache): index now,
         // so the library is ready without requiring a manual Scan click.
@@ -1992,6 +2260,48 @@ class AppState(
             "Music folder not writable: $musicRoot. " +
                 "Allow All files access for Slotify (Settings → Apps → Slotify → Permissions), then retry.",
         )
+    }
+
+    /**
+     * Delete leftover staging temps under `Music/Slotify/downloads` (and the
+     * custom download folder) for a finished download: video containers,
+     * `.part`/`.ytdl`, cover sidecars — anything that is not the promoted
+     * audio file itself. Never touches files outside staging dirs.
+     */
+    private fun purgeStagingLeftovers(finalPath: String, baseName: String) {
+        val keep = runCatching {
+            java.io.File(finalPath).canonicalPath
+        }.getOrDefault(finalPath)
+        val musicRoot = musicRootFromSettings()
+        val roots = buildList {
+            add(java.io.File(musicRoot, "downloads"))
+            add(java.io.File(musicRoot, "conversions"))
+            val custom = _settings.value.downloadFolder.trim().trimEnd('/')
+            if (custom.isNotEmpty()) add(java.io.File(custom))
+        }
+        val base = baseName.trim()
+        val videoish = setOf(
+            "mp4", "webm", "mkv", "mov", "part", "ytdl", "temp", "tmp",
+            "png", "webp", "jpg", "jpeg",
+        )
+        for (dir in roots) {
+            if (!dir.isDirectory) continue
+            dir.listFiles()?.forEach { f ->
+                if (!f.isFile) return@forEach
+                val path = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
+                if (path == keep) return@forEach
+                val ext = f.extension.lowercase()
+                val sameBase = base.isNotEmpty() && (
+                    f.nameWithoutExtension == base ||
+                        f.name.startsWith(base)
+                    )
+                // Only clear temps that clearly belong to this download (or
+                // generic staging junk like .part) — never other users’ files.
+                if (ext in videoish && (sameBase || ext in setOf("part", "ytdl"))) {
+                    runCatching { f.delete() }
+                }
+            }
+        }
     }
 
     /**
@@ -2398,6 +2708,11 @@ class AppState(
         _youtubeStatus.value = "Indexing new file…"
         val finalPath = withContext(Dispatchers.IO) {
             retitleDownloadedFile(path, remoteTrack, preferredBase)
+        }
+        // Staging often still holds the pre-demux video / failed sidecars —
+        // drop anything that is not the promoted audio file.
+        withContext(Dispatchers.IO) {
+            purgeStagingLeftovers(finalPath, preferredBase ?: result.videoId)
         }
         val local = withContext(Dispatchers.IO) { scanner.readTrack(finalPath) }
         if (local != null) {
@@ -4817,6 +5132,12 @@ class AppState(
         }
         publishQueue()
         val startPos = savedProgress?.positionMs?.coerceAtLeast(0L) ?: 0L
+        // Playlist owns the queue — Radio is library-only (user, 0.3.0).
+        _isRadioMode.value = false
+        _radioLoudnessStatus.value = null
+        _radioLookaheadPaths.value = emptySet()
+        radioLookaheadJob?.cancel()
+        radioLookaheadJob = null
         _activePlaylistId.value = playlistId
         queueIndex = if (mode.isArtistMode() && savedProgress == null) {
             0
@@ -4901,6 +5222,14 @@ class AppState(
     }
 
     private fun applyMode(next: PlaybackMode) {
+        // Artist modes abandon the full-library Radio window (lazy future picks).
+        if (next.isArtistMode()) {
+            _isRadioMode.value = false
+            _radioLoudnessStatus.value = null
+            _radioLookaheadPaths.value = emptySet()
+            radioLookaheadJob?.cancel()
+            radioLookaheadJob = null
+        }
         _playbackMode.value = next
         _shuffleEnabled.value = next != PlaybackMode.LINEAR
         playbackStore = playbackStore.copy(shuffle = next != PlaybackMode.LINEAR, mode = next.name)
@@ -5069,12 +5398,229 @@ class AppState(
         scope.launch { repository.savePlayback(playbackStore) }
     }
 
-    /** Play the local library starting at [fromIndex] (search-filtered view passes its own index). */
-    fun playLibrary(tracks: List<LocalTrack>, fromIndex: Int = 0) {
+    /**
+     * Full-library Radio: shuffle every playable track, enable Radio session
+     * (lookahead loudness + lock-screen label), and on the first start of each
+     * local day clear all library played marks so greyed rows open up again.
+     * Same-day restarts keep the current played set.
+     */
+    fun startRadioMode() {
+        val playable = _library.value.filter { it.mark == null }
+        if (playable.isEmpty()) {
+            emit("Library is empty — nothing to radio")
+            return
+        }
+        val today = localDayKey()
+        val s = repository.loadSettings()
+        val resetPlayed = shouldResetRadioPlayed(s.radioPlayedResetDayKey, today)
+        if (resetPlayed) {
+            _playedKeys.value = emptySet()
+            resetAskSuppressed = false
+            updateSettings { it.copy(radioPlayedResetDayKey = today) }
+        }
+        _isRadioMode.value = true
+        _radioLoudnessStatus.value = null
+        _radioLookaheadPaths.value = emptySet()
+        radioPathFails.clear()
+        radioSkipPaths.clear()
+        radioLastProgressAtMs = 0L
+        recomputeRadioProfile()
+        // Force shuffle so the mode button / cycle stay consistent with Radio.
+        if (_playbackMode.value != PlaybackMode.SHUFFLE) {
+            _playbackMode.value = PlaybackMode.SHUFFLE
+            _shuffleEnabled.value = true
+            playbackStore = playbackStore.copy(shuffle = true, mode = PlaybackMode.SHUFFLE.name)
+            scope.launch { repository.savePlayback(playbackStore) }
+        }
+        val startIndex = playable.indices.random()
+        playLibrary(playable, startIndex)
+        kickRadioLookahead()
+        emit(
+            if (resetPlayed) "Radio mode · played reset for today"
+            else "Radio mode",
+        )
+    }
+
+    /**
+     * Radio prep worker: keep filling the next [RADIO_LOOKAHEAD] tracks with
+     * loudness (then light metadata). Stays alive for the whole Radio session.
+     *
+     * Policy: one bad file → count and **move to the next file immediately**;
+     * after [RADIO_MAX_PATH_FAILS] hard-skip that path only. Never abort the
+     * window; the watchdog restarts this job if it dies or stalls.
+     */
+    private fun kickRadioLookahead() {
+        if (!_isRadioMode.value || !supportsLoudnessBalance()) return
+        if (radioLookaheadJob?.isActive == true) return
+        radioLookaheadJob = scope.launch(Dispatchers.Default) {
+            while (isActive && _isRadioMode.value) {
+                try {
+                    val windowPaths = queue
+                        .drop(queueIndex + 1)
+                        .map { it.path }
+                        .take(RADIO_LOOKAHEAD)
+                    val todo = radioLookaheadTodo(
+                        windowPaths,
+                        RADIO_LOOKAHEAD,
+                        skip = radioSkipPaths,
+                        alreadyAnalysed = { p -> loudnessStore.track(p) != null },
+                    )
+                    _radioLookaheadPaths.value = windowPaths.toSet()
+
+                    fun progress(): String {
+                        val n = radioWindowAnalysedCount(windowPaths) { p ->
+                            loudnessStore.track(p) != null || p in radioSkipPaths
+                        }
+                        return radioProgressLabel(n, windowPaths.size)
+                    }
+
+                    if (todo.isEmpty()) {
+                        _radioLoudnessStatus.value = "Radio loudness ready · ${progress()}"
+                        delay(RADIO_LOOKAHEAD_IDLE_MS)
+                        continue
+                    }
+
+                    var progressed = false
+                    for (path in todo) {
+                        if (!_isRadioMode.value || !isActive) break
+                        if (path in radioSkipPaths) continue
+                        if (loudnessStore.track(path) != null) continue
+
+                        val name = path.substringAfterLast('/')
+                        _radioLoudnessStatus.value =
+                            "Analysing loudness · $name · ${progress()}"
+
+                        // Direct call (same path that produced chips before).
+                        val r = runCatching { analyseFileLoudness(path) }.getOrNull()
+                        if (r == null) {
+                            // Fail → next track now; hard-skip only after N tries.
+                            if (radioNotePathFailure(radioPathFails, path)) {
+                                radioSkipPaths += path
+                                _radioLoudnessStatus.value =
+                                    "Skipped $name · ${progress()}"
+                            }
+                            continue
+                        }
+
+                        val stored = runCatching {
+                            loudnessStore.putTrack(path, r)
+                            runCatching { fingerprintsStore.ensure(path) }
+                            recomputeRadioProfile()
+                        }.isSuccess
+                        if (stored) {
+                            progressed = true
+                            radioLastProgressAtMs = nowMs()
+                            radioPathFails.remove(path)
+                        } else if (radioNotePathFailure(radioPathFails, path)) {
+                            radioSkipPaths += path
+                        }
+                    }
+
+                    if (!_isRadioMode.value) break
+
+                    // Loudness window full → fill one missing metadata row per idle tick.
+                    if (!progressed && todo.all { loudnessStore.track(it) != null || it in radioSkipPaths }) {
+                        val metaTarget = windowPaths.firstOrNull { p -> pathNeedsRadioMeta(p) }
+                        if (metaTarget != null) {
+                            _radioLoudnessStatus.value =
+                                "Radio metadata · ${metaTarget.substringAfterLast('/')} · ${progress()}"
+                            fetchRadioMeta(metaTarget)
+                        }
+                    }
+
+                    if (!progressed) delay(RADIO_LOOKAHEAD_RETRY_MS)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    delay(RADIO_LOOKAHEAD_RETRY_MS)
+                }
+            }
+            if (!_isRadioMode.value) {
+                _radioLoudnessStatus.value = null
+                _radioLookaheadPaths.value = emptySet()
+            }
+        }
+    }
+
+    private fun pathNeedsRadioMeta(path: String): Boolean {
+        val track = _library.value.find { t ->
+            t.filePath == path ||
+                com.slotify.app.data.resolveSymlinkTarget(t.filePath) == path
+        } ?: return false
+        return metadataStore.get(panelTrackKey(track)) == null &&
+            metadataStore.get("lib:${track.filePath}") == null
+    }
+
+    /** One metadata enrich for a library path — failures never kill Radio. */
+    private suspend fun fetchRadioMeta(path: String) {
+        val track = _library.value.find { t ->
+            t.filePath == path ||
+                com.slotify.app.data.resolveSymlinkTarget(t.filePath) == path
+        } ?: return
+        runCatching {
+            musicMeta.enrichTrack(
+                trackKey = panelTrackKey(track),
+                title = stripOfficialNoise(track.displayTitle),
+                artist = track.displayArtist.takeIf { it != "Unknown artist" } ?: "",
+                album = track.album,
+                isrc = track.isrc ?: "",
+            )
+        }
+    }
+
+    /** 0–99 chip for a queue path when chips are enabled and the track is analysed. */
+    fun loudnessChipForPath(path: String): Int? {
+        if (!_settings.value.showLoudnessChips) return null
+        if (!supportsLoudnessBalance()) return null
+        loudnessStore.track(path)?.let { return it.chip0_99 }
+        // Queue paths are symlink-resolved; library rows may still hold the raw path.
+        return loudnessStore.track(com.slotify.app.data.resolveSymlinkTarget(path))?.chip0_99
+    }
+
+    private var ensureLoudnessJob: Job? = null
+
+    /**
+     * Background-fill loudness for a visible list (album / folder) without a
+     * full-library batch. Skip-if-analysed; one file at a time; never blocks UI.
+     */
+    fun ensureLoudnessForTracks(tracks: List<LocalTrack>) {
+        if (!supportsLoudnessBalance()) return
+        if (ensureLoudnessJob?.isActive == true) return
+        val todo = tracks
+            .map { it.filePath }
+            .distinct()
+            .filter { loudnessStore.track(it) == null }
+        if (todo.isEmpty()) return
+        ensureLoudnessJob = scope.launch(Dispatchers.Default) {
+            for (path in todo) {
+                if (!isActive) break
+                if (loudnessStore.track(path) != null) continue
+                val r = runCatching { analyseFileLoudness(path) }.getOrNull() ?: continue
+                runCatching {
+                    loudnessStore.putTrack(path, r)
+                    runCatching { fingerprintsStore.ensure(path) }
+                }
+            }
+        }
+    }
+
+    /** Play the local library starting at [fromIndex] (search-filtered view passes its own index).
+     *  [enableRadio=false] plays a non-Radio queue (album-as-playlist) without lookahead. */
+    fun playLibrary(tracks: List<LocalTrack>, fromIndex: Int = 0, enableRadio: Boolean = true) {
         if (tracks.isEmpty()) return
         persistPlaybackProgress()
         _activePlaylistId.value = null
         val mode = _playbackMode.value
+        // Tracks view (and any full library queue) IS Radio mode — lookahead
+        // loudness must start even when the user never presses the Radio button.
+        // Artist modes stay out (lazy future picks; no materialized window).
+        if (enableRadio && !mode.isArtistMode()) {
+            _isRadioMode.value = true
+        } else {
+            _isRadioMode.value = false
+            _radioLoudnessStatus.value = null
+            _radioLookaheadPaths.value = emptySet()
+        }
         val startKey = tracks.getOrNull(fromIndex)?.let { "lib:${it.filePath}" }
         val playable = tracks.filter { it.mark == null }
         if (playable.isEmpty()) {
@@ -5104,6 +5650,13 @@ class AppState(
             anchorArtistSessionToCurrent()
         }
         playAt(queueIndex)
+        // Always (re)ensure the worker is running for this library session.
+        if (_isRadioMode.value) {
+            kickRadioLookahead()
+            if (_radioLoudnessStatus.value == null) {
+                _radioLoudnessStatus.value = "Radio · preparing loudness…"
+            }
+        }
     }
 
     fun next() = advance(1, auto = false)
@@ -5147,6 +5700,7 @@ class AppState(
         queue = queue.toMutableList().also { it.removeAt(index) }
         if (index < queueIndex) queueIndex--
         publishQueue()
+        kickRadioLookahead()
     }
 
     /** Reorder the queue from the Up Next sheet; the playing item keeps its slot. */
@@ -5286,6 +5840,7 @@ class AppState(
         // Android stores pending* and applies on prepare (unchanged).
         applyLoudnessToPlayer(entry.path)
         player.load(entry.path, startPaused = seekToMs > 0)
+        kickRadioLookahead()
         if (seekToMs > 0) {
             // Loaded paused for resume — user must press Play; watchdog stands down.
             intentionalPause = true
@@ -5315,9 +5870,17 @@ class AppState(
      * Updates [loudnessBar] for the volume-row status.
      */
     private fun applyLoudnessToPlayer(path: String) {
+        val radioActive = _isRadioMode.value && _activePlaylistId.value == null
+        fun chipOrNull(track: TrackLoudness?): Int? =
+            if (_settings.value.showLoudnessChips) track?.chip0_99 else null
+
         fun neutral(balanceOff: Boolean = false) {
             player.setLoudnessCorrection(0f, enableLimiter = false)
-            _loudnessBar.value = LoudnessBar(balanceOff = balanceOff)
+            _loudnessBar.value = LoudnessBar(
+                balanceOff = balanceOff,
+                chip0_99 = chipOrNull(loudnessStore.track(path)),
+                radioMode = radioActive,
+            )
         }
         if (!supportsLoudnessBalance()) {
             neutral()
@@ -5338,7 +5901,12 @@ class AppState(
             neutral()
             return
         }
-        val mean = _activePlaylistId.value?.let { playlistMeanLufs(it) }
+        // Playlist mean when a playlist owns the queue; Radio uses its own
+        // library-window mean (library play has no active playlist id).
+        val mean = when {
+            radioActive -> playlistMeanLufs(RADIO_LOUDNESS_ID)
+            else -> _activePlaylistId.value?.let { playlistMeanLufs(it) }
+        }
         val boost = when (track.correction) {
             CorrectionMode.RECOMMENDED ->
                 recommendedBoostDb(
@@ -5373,7 +5941,12 @@ class AppState(
             enableLimiter = limiting,
             limiterThresholdDb = threshold,
         )
-        _loudnessBar.value = LoudnessBar(boostDb = boost, limiting = limiting)
+        _loudnessBar.value = LoudnessBar(
+            boostDb = boost,
+            limiting = limiting,
+            chip0_99 = chipOrNull(track),
+            radioMode = radioActive,
+        )
     }
 
     /** Last dynamics attach line from the player (Settings diagnostics). */
@@ -5486,6 +6059,27 @@ class AppState(
             loudnessStore.putPlaylist(
                 id = playlistId,
                 meanLufs = lufs.average(),
+                analysedCount = lufs.size,
+                totalMembers = paths.size,
+            )
+        }
+    }
+
+    /**
+     * Radio mean over analysed library-queue tracks (skip-if-analysed already
+     * stored). Drives Recommended boost while [RADIO_LOUDNESS_ID] owns the mean.
+     */
+    private fun recomputeRadioProfile() {
+        if (!_isRadioMode.value) return
+        val source = librarySource.ifEmpty { _library.value.filter { it.mark == null } }
+        val paths = source.map { it.filePath }.distinct()
+        if (paths.isEmpty()) return
+        val lufs = paths.mapNotNull { loudnessStore.track(it)?.integratedLufs }
+        val mean = radioMeanLufs(lufs) ?: return
+        runCatching {
+            loudnessStore.putPlaylist(
+                id = RADIO_LOUDNESS_ID,
+                meanLufs = mean,
                 analysedCount = lufs.size,
                 totalMembers = paths.size,
             )

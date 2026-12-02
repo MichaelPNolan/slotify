@@ -262,6 +262,15 @@ object ChaquopyYoutubeSource : YoutubeSource {
 
     private fun remuxToWhitelisted(src: File): File {
         val ext = src.extension.lowercase()
+        // mp4 is in AUDIO_EXTENSIONS for library scans, but a yt-dlp `.mp4`
+        // often still has a video stream. Always stream-copy to audio-only
+        // `.m4a` and delete the source so Downloads never keeps video temps.
+        if (ext == "mp4" || ext == "mov") {
+            val dest = File(src.parentFile, src.nameWithoutExtension + ".m4a")
+            if (dest.absolutePath != src.absolutePath) {
+                return runFfmpegCopy(src, dest, container = "ipod")
+            }
+        }
         if (ext in AUDIO_EXTENSIONS) return src
 
         return when (ext) {
@@ -270,13 +279,8 @@ object ChaquopyYoutubeSource : YoutubeSource {
                 val dest = File(src.parentFile, src.nameWithoutExtension + ".opus")
                 runFfmpegCopy(src, dest, container = "opus")
             }
-            // 140 → m4a/aac → keep .m4a (whitelisted 2026-12-01) or copy as mp4
-            "m4a" -> {
-                // Already in AUDIO_EXTENSIONS — remuxToWhitelisted returns early;
-                // this branch stays for safety if the whitelist changes.
-                val dest = File(src.parentFile, src.nameWithoutExtension + ".mp4")
-                runFfmpegCopy(src, dest, container = null)
-            }
+            // 140 → m4a/aac → keep .m4a (whitelisted 2026-12-01)
+            "m4a" -> src
             else -> src
         }
     }

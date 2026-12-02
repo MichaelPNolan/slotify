@@ -184,7 +184,28 @@ class MusicMetaService(
             .build()
     }
 
+    /**
+     * Thai-only engine: Thai Music Timeline and nothing else. Western catalogs
+     * (Last.fm, MB, Deezer, iTunes, Discogs, …) have no useful Thai catalog —
+     * Find empty fields and enrich must not waste requests on them.
+     */
+    private fun buildThaiOnlyEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
+        val http = DefaultHttpClient(
+            userAgent = "Slotify/0.3.0 (local music player; metadata speed-tuned)",
+            timeoutMs = 5_000,
+            maxRetries = 1,
+        )
+        return EnrichmentEngine.Builder()
+            .addProvider(ThaiMusicTimelineProvider(thaimusApiKey, http, RateLimiter(6_000)))
+            .config(config)
+            .build()
+    }
+
+    /** Types worth requesting on a Thai track (TMT only supplies track metadata). */
+    private val thaiWanted = setOf(EnrichmentType.TRACK_METADATA)
+
     private val engine: EnrichmentEngine by lazy { buildEngine() }
+    private val thaiOnlyEngine: EnrichmentEngine by lazy { buildThaiOnlyEngine() }
 
     /**
      * Artist browse engine **without MusicBrainz**. Identity resolution is off;
@@ -212,6 +233,7 @@ class MusicMetaService(
         EnrichmentType.LYRICS_SYNCED,
         EnrichmentType.GENRE,
         EnrichmentType.TRACK_METADATA,
+        EnrichmentType.RELEASE_DATE,
     )
 
     /**
@@ -262,14 +284,39 @@ class MusicMetaService(
                 emptyMap()
             },
         )
-        val profile = engine.trackProfile(
+
+        // Thai tracks: never hit Last.fm / MB / Deezer / iTunes / Discogs.
+        // With a TMT key → Thai-only engine; without → store what we know, no network.
+        if (isThai && !shouldUseThaiOnlyEnrichment(isThai, thaimusApiKey())) {
+            val base = existing ?: TrackMetadata(trackKey = trackKey)
+            store.put(
+                base.copy(
+                    trackKey = trackKey,
+                    title = stripOfficialNoise(title),
+                    artist = storedArtist,
+                    album = when {
+                        existing?.albumLocked == true -> existing.album
+                        existing?.albumRejected == true -> existing.album
+                        preferred != null -> preferred
+                        !existing?.album.isNullOrBlank() -> existing.album
+                        else -> base.album
+                    },
+                    isThai = true,
+                ),
+            )
+            return store.get(trackKey)
+        }
+
+        val activeEngine = if (isThai) thaiOnlyEngine else engine
+        val activeWanted = if (isThai) thaiWanted else wanted
+        val profile = activeEngine.trackProfile(
             title = searchTitle(title),
             artist = storedArtist,
             album = queryAlbum,
             // ISRC pins MusicBrainz to the exact recording — without it the
             // search lands on various-artists compilations and their covers.
             identifiers = identifiers,
-            types = wanted,
+            types = activeWanted,
         )
         val lyrics = profile.lyrics
         val providerAlbum = allowed(profile.trackMetadata?.albumTitle)
@@ -282,6 +329,10 @@ class MusicMetaService(
         }
         val newLyrics = lyrics?.syncedLyrics ?: lyrics?.plainLyrics
         val newGenres = profile.genres.map { it.name }
+        val thaiDisambiguation = profile.trackMetadata?.disambiguation
+        val year = com.slotify.app.data.parseReleaseYear(profile.results.releaseDate())
+            ?: parseThaiDisambiguationYear(thaiDisambiguation)
+            ?: existing?.year
         val artUrl = if (existing?.artworkRejected == true) {
             null
         } else {
@@ -290,7 +341,7 @@ class MusicMetaService(
         val thaiHit = (profile.results.result(EnrichmentType.TRACK_METADATA) as? EnrichmentResult.Success)
             ?.takeIf { it.provider == "thaimus" }
         val thaiUrl = if (thaiHit != null) {
-            extractHttpUrl(profile.trackMetadata?.disambiguation) ?: existing?.thaiSourceUrl
+            extractHttpUrl(thaiDisambiguation) ?: existing?.thaiSourceUrl
         } else {
             existing?.thaiSourceUrl
         }
@@ -315,6 +366,7 @@ class MusicMetaService(
                 artworkRejected = existing?.artworkRejected ?: false,
                 lyrics = newLyrics ?: existing?.lyrics,
                 genres = newGenres.ifEmpty { existing?.genres ?: emptyList() },
+                year = year,
                 isThai = isThai,
                 thaiSourceUrl = thaiUrl,
             ),

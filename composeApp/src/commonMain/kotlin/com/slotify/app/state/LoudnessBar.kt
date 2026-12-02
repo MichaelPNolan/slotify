@@ -25,21 +25,33 @@ fun gainReductionDb(peakDb: Float, thresholdDb: Float, ratio: Float): Float {
  *
  * [balanceOff] — Settings → Loudness balance is disabled (nothing is applied).
  * [boostDb] may be negative (Custom cut); positive is makeup boost.
+ * [chip0_99] — stored 0–99 chip when the current track has been analysed.
  */
 data class LoudnessBar(
     val boostDb: Float = 0f,
     val limiting: Boolean = false,
     val balanceOff: Boolean = false,
+    val chip0_99: Int? = null,
+    val radioMode: Boolean = false,
 ) {
     val label: String
-        get() = when {
-            balanceOff -> "Balance off"
-            boostDb > 0.05f && limiting -> "Boost +${fmt(boostDb)} · Limiting"
-            boostDb > 0.05f -> "Boost +${fmt(boostDb)} dB"
-            boostDb < -0.05f && limiting -> "Cut −${fmt(-boostDb)} · Limiting"
-            boostDb < -0.05f -> "Cut −${fmt(-boostDb)} dB"
-            limiting -> "Limiting"
-            else -> "Neutral"
+        get() {
+            val core = when {
+                balanceOff -> "Balance off"
+                boostDb > 0.05f && limiting -> "Boost +${fmt(boostDb)} · Limiting"
+                boostDb > 0.05f -> "Boost +${fmt(boostDb)} dB"
+                boostDb < -0.05f && limiting -> "Cut −${fmt(-boostDb)} · Limiting"
+                boostDb < -0.05f -> "Cut −${fmt(-boostDb)} dB"
+                limiting -> "Limiting"
+                else -> "Neutral"
+            }
+            val chip = chip0_99?.let { "Chip $it" }
+            val parts = listOfNotNull(
+                if (radioMode) "Radio" else null,
+                chip,
+                core,
+            )
+            return parts.joinToString(" · ")
         }
 
     companion object {

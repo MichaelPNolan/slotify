@@ -25,3 +25,25 @@ fun looksThai(
         containsThaiScript(artist) ||
         containsThaiScript(album) ||
         containsThaiScript(pathHint)
+
+/**
+ * Year embedded in Thai Music Timeline disambiguation, e.g.
+ * `เพลงเก่า (1995) [Bird] https://…` → 1995. Null when absent.
+ */
+fun parseThaiDisambiguationYear(text: String?): Int? =
+    Regex("""\((\d{4})\)""").find(text ?: "")
+        ?.groupValues?.get(1)
+        ?.toIntOrNull()
+        ?.takeIf { it in 1000..2999 }
+
+/**
+ * Find-empty-fields / enrich routing: Thai tracks must not hit Western
+ * catalogs (Last.fm, MB, Deezer, …). Use Thai Music Timeline only when a key
+ * is configured; otherwise skip network entirely.
+ */
+fun shouldUseThaiOnlyEnrichment(isThai: Boolean, thaimusKey: String): Boolean =
+    isThai && thaimusKey.isNotBlank()
+
+/** True when the track is Thai but no TMT key — skip API calls entirely. */
+fun shouldSkipThaiEnrichmentWithoutKey(isThai: Boolean, thaimusKey: String): Boolean =
+    isThai && thaimusKey.isBlank()

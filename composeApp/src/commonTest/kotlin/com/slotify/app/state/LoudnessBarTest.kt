@@ -61,4 +61,17 @@ class LoudnessBarTest {
         // 6 dB over at 2:1 → 3 dB attenuation.
         assertEquals(3f, gainReductionDb(peakDb = 0f, thresholdDb = -6f, ratio = 2f), 1e-4f)
     }
+
+    @Test
+    fun chipAndRadioPrefixLabel() {
+        assertEquals("Chip 50 · Neutral", LoudnessBar(chip0_99 = 50).label)
+        assertEquals(
+            "Radio · Neutral",
+            LoudnessBar(radioMode = true).label,
+        )
+        assertEquals(
+            "Radio · Chip 10 · Boost +1.0 dB",
+            LoudnessBar(boostDb = 1f, chip0_99 = 10, radioMode = true).label,
+        )
+    }
 }

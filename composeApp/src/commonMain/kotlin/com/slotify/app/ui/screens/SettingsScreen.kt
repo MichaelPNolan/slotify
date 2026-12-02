@@ -282,7 +282,8 @@ fun SettingsScreen(state: AppState) {
                     SectionTitle("Loudness balance")
                     Text(
                         text = "Analyse songs and balance quiet tracks toward this playlist’s " +
-                            "average loudness. Loud songs are limited, never cut. API 28+ only.",
+                            "average loudness (Radio mode uses a full-library mean). Loud " +
+                            "songs are limited, never cut. API 28+ only.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

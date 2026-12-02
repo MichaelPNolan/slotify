@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilledTonalButton
@@ -112,8 +113,10 @@ fun LibraryScreen(state: AppState) {
     val settings by state.settings.collectAsState()
     val followEnabled by state.libraryFollow.collectAsState()
     val followTick by state.libraryFollowTick.collectAsState()
+    val isRadio by state.isRadioMode.collectAsState()
     val browseArtRev by state.browseArtRevision.collectAsState()
     val metaRev by state.metadataStore.revision.collectAsState()
+    val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
     val artistLookupStatus by state.artistLookupStatus.collectAsState()
     val listState = rememberLazyListState()
     val artistListState = rememberLazyListState()
@@ -126,8 +129,13 @@ fun LibraryScreen(state: AppState) {
     var mode by remember { mutableStateOf(LibraryMode.TRACKS) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
-    /** Open TrackInfoPanel row under the album header (library album view). */
-    var albumInfoTrack by remember { mutableStateOf<LocalTrack?>(null) }
+    /** Open TrackInfoPanel for a library track (Tracks / Folders / album drill-down). */
+    var infoTrack by remember { mutableStateOf<LocalTrack?>(null) }
+    /** Radio browse: row highlighted for “viewing” without changing playback. */
+    var viewedPath by remember { mutableStateOf<String?>(null) }
+    /** Radio browse: first tap arms a 1s window for “play album as playlist”. */
+    var pendingAlbumPath by remember { mutableStateOf<String?>(null) }
+    var pendingAlbumMarkNs by remember { mutableStateOf(0L) }
     /** Artist/album tag writer for one file or a folder’s untagged files. */
     var tagTarget by remember { mutableStateOf<TagTarget?>(null) }
     /** Folders multi-select: mode + selected file paths (batch tag/move). */
@@ -203,11 +211,44 @@ fun LibraryScreen(state: AppState) {
         return -1
     }
 
-    // Follow + every title-tap tick: jump to the playing row (Tracks mode only).
-    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title, filtered, mode) {
-        if (!followEnabled || mode != LibraryMode.TRACKS) return@LaunchedEffect
-        val idx = playingIndex(filtered)
-        if (idx >= 0) listState.animateScrollToItem(idx)
+    // Title-tap follow: jump to the playing track’s Artist/Album location
+    // (navigation only — never changes playback). Falls back to Tracks scroll.
+    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title) {
+        if (!followEnabled) return@LaunchedEffect
+        val np = nowPlaying ?: return@LaunchedEffect
+        val track = library.find { t ->
+            t.filePath == np.path ||
+                com.slotify.app.data.resolveSymlinkTarget(t.filePath) == np.path
+        } ?: return@LaunchedEffect
+        val artist = track.displayArtist
+        val album = state.effectiveAlbumName(track) ?: UNKNOWN_ALBUM
+        mode = LibraryMode.ARTISTS
+        selectedArtist = artist
+        selectedAlbum = album
+        query = ""
+        searchOpen = false
+    }
+
+    // Follow + every title-tap tick: jump to the playing row.
+    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title, filtered, mode, selectedAlbum, selectedArtist, metaRev) {
+        if (!followEnabled) return@LaunchedEffect
+        if (mode == LibraryMode.TRACKS) {
+            val idx = playingIndex(filtered)
+            if (idx >= 0) listState.animateScrollToItem(idx)
+            return@LaunchedEffect
+        }
+        if (mode == LibraryMode.ARTISTS && selectedAlbum != null && selectedArtist != null) {
+            val artist = selectedArtist!!
+            val albumName = selectedAlbum!!
+            val albumRows = library
+                .filter { t ->
+                    t.displayArtist == artist &&
+                        ((state.effectiveAlbumName(t) ?: UNKNOWN_ALBUM) == albumName)
+                }
+                .let { com.slotify.app.library.albumTracksInOrder(it) }
+            val idx = playingIndex(albumRows)
+            if (idx >= 0) listState.animateScrollToItem(idx)
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -276,6 +317,12 @@ fun LibraryScreen(state: AppState) {
                     Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Find current")
+                }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = { state.startRadioMode() }) {
+                    Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Radio")
                 }
                 Spacer(Modifier.width(8.dp))
             }
@@ -457,6 +504,19 @@ fun LibraryScreen(state: AppState) {
         }
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Column(Modifier.fillMaxSize()) {
+                // Track info panel — Tracks, Folders, and album drill-down share one slot.
+                infoTrack?.let { info ->
+                    TrackInfoPanel(
+                        state = state,
+                        row = state.panelRow(info),
+                        batchStatus = metadataBatchStatus,
+                        onBatch = {},
+                        onFindEmpty = { state.toggleFindEmptyFields(null) },
+                        onClose = { infoTrack = null },
+                    )
+                }
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             when (mode) {
                 LibraryMode.TRACKS -> TracksList(
                     state = state,
@@ -470,6 +530,7 @@ fun LibraryScreen(state: AppState) {
                     libraryEmpty = library.isEmpty(),
                     onAdd = { addTarget = it },
                     libraryRoots = settings.libraryRoots,
+                    onShowInfo = { infoTrack = it },
                 )
                 LibraryMode.DIRECTORY -> {
                     // Search filters within the open folder’s tree (symlink-aware).
@@ -552,6 +613,7 @@ fun LibraryScreen(state: AppState) {
                                 }
                             }
                         },
+                        onShowInfo = { infoTrack = it },
                     )
                 }
                 LibraryMode.ARTISTS -> when {
@@ -579,14 +641,14 @@ fun LibraryScreen(state: AppState) {
                             val artistBio = state.artistBio(artist)
                             // Highlighted track for Set Album: playing row in this
                             // album, else the open info panel’s file.
-                            val highlightedTrack = remember(nowPlaying, tracks, albumInfoTrack) {
+                            val highlightedTrack = remember(nowPlaying, tracks, infoTrack) {
                                 val npPath = nowPlaying?.path
                                 tracks.find { t ->
                                     npPath != null && (
                                         t.filePath == npPath ||
                                             com.slotify.app.data.resolveSymlinkTarget(t.filePath) == npPath
                                         )
-                                } ?: albumInfoTrack?.let { info ->
+                                } ?: infoTrack?.let { info ->
                                     tracks.find { it.filePath == info.filePath } ?: info
                                 }
                             }
@@ -595,6 +657,8 @@ fun LibraryScreen(state: AppState) {
                                 state.ensureAlbumArt(artist, albumName, all)
                                 state.ensureLibraryTracksMeta(all)
                                 state.ensureArtistLookup(artist)
+                                // Fill loudness chips for this album (skip-if-analysed).
+                                state.ensureLoudnessForTracks(all)
                             }
                             Column(Modifier.fillMaxSize()) {
                                 AlbumHeader(
@@ -606,7 +670,7 @@ fun LibraryScreen(state: AppState) {
                                     onBackToArtist = {
                                         query = ""
                                         selectedAlbum = null
-                                        albumInfoTrack = null
+                                        infoTrack = null
                                         showSetAlbum = false
                                     },
                                     setAlbumEnabled = highlightedTrack != null,
@@ -627,15 +691,6 @@ fun LibraryScreen(state: AppState) {
                                         )
                                     }
                                 }
-                                albumInfoTrack?.let { infoTrack ->
-                                    TrackInfoPanel(
-                                        state = state,
-                                        row = state.panelRow(infoTrack),
-                                        batchStatus = null,
-                                        onBatch = {},
-                                        onClose = { albumInfoTrack = null },
-                                    )
-                                }
                                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                                     TracksList(
                                         state = state,
@@ -649,7 +704,7 @@ fun LibraryScreen(state: AppState) {
                                         libraryEmpty = false,
                                         onAdd = { addTarget = it },
                                         libraryRoots = settings.libraryRoots,
-                                        onShowInfo = { albumInfoTrack = it },
+                                        onShowInfo = { infoTrack = it },
                                     )
                                 }
                             }
@@ -756,7 +811,9 @@ fun LibraryScreen(state: AppState) {
                         }
                     }
                 }
+                }
             }
+        }
         }
     }
 
@@ -837,6 +894,7 @@ private fun DirectoryList(
     onMoveSelected: () -> Unit,
     onTagFiles: (List<LocalTrack>) -> Unit,
     onMoveFiles: (List<LocalTrack>) -> Unit,
+    onShowInfo: ((LocalTrack) -> Unit)? = null,
 ) {
     val parent = parentDirectory(browse.path)
     val crumbs = remember(browse.path) { pathCrumbs(browse.path) }
@@ -1058,6 +1116,7 @@ private fun DirectoryList(
                                     selectMode = selectMode,
                                     selected = selected,
                                     onSelectToggle = { onToggleSelect(track.filePath) },
+                                    onShowInfo = onShowInfo?.let { cb -> { cb(track) } },
                                 )
                             }
                         }
@@ -1382,6 +1441,17 @@ private fun LibraryTrackRow(
             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    // Loudness chip — same 0–99 store as playlist rows (revision-reactive).
+    val loudnessRev by state.loudnessStore.revision.collectAsState()
+    @Suppress("UNUSED_EXPRESSION") loudnessRev
+    val chip = state.loudnessChipForPath(track.filePath)
+    val isRadio = state.isRadioMode.collectAsState().value
+    // Radio browse: first tap arms ~1s “view only”; second tap plays the album.
+    var pendingAlbumPath by remember(track.filePath) { mutableStateOf<String?>(null) }
+    var pendingAlbumMark by remember {
+        mutableStateOf<kotlin.time.TimeSource.Monotonic.ValueTimeMark?>(null)
+    }
+    val viewedTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     val rawPath = track.displayPath ?: track.filePath
     val slotifyOwned = com.slotify.app.data.isUnderSlotifyRoot(rawPath)
     val sourceLabel = when {
@@ -1396,10 +1466,40 @@ private fun LibraryTrackRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (isCurrent) Modifier.playingRowCrystal() else Modifier)
+            .then(
+                if (!isCurrent && pendingAlbumPath == track.filePath) {
+                    Modifier.background(viewedTint)
+                } else {
+                    Modifier
+                },
+            )
             .clickable {
                 if (selectMode) {
                     onSelectToggle?.invoke()
-                } else if (isCurrent) {
+                    return@clickable
+                }
+                if (isRadio) {
+                    val now = kotlin.time.TimeSource.Monotonic.markNow()
+                    val forceAlbum = pendingAlbumPath == track.filePath &&
+                        pendingAlbumMark != null &&
+                        (now - pendingAlbumMark!!).inWholeMilliseconds < 1_000L
+                    if (forceAlbum) {
+                        pendingAlbumPath = null
+                        pendingAlbumMark = null
+                        val album = state.albumTracksFor(track)
+                        val idx = album.indexOfFirst {
+                            it.filePath == track.filePath ||
+                                it.fileIdentity() == track.fileIdentity()
+                        }
+                        state.playAlbumEndingRadio(album, idx.coerceAtLeast(0))
+                    } else {
+                        // First tap: change which track is viewed — not playback.
+                        pendingAlbumPath = track.filePath
+                        pendingAlbumMark = now
+                    }
+                    return@clickable
+                }
+                if (isCurrent) {
                     state.togglePlay()
                 } else {
                     state.requestLibraryPick(tracks, index)
@@ -1454,6 +1554,24 @@ private fun LibraryTrackRow(
                 text = formatMs(ms),
                 style = MaterialTheme.typography.bodySmall,
                 color = subColor,
+            )
+        }
+        if (chip != null) {
+            Text(
+                text = chip.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (chip < 40) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant,
+                        MaterialTheme.shapes.small,
+                    )
+                    .padding(horizontal = 4.dp, vertical = 1.dp),
             )
         }
         if (onShowInfo != null && !selectMode) {

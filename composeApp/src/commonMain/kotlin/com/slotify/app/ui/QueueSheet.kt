@@ -1,5 +1,6 @@
 package com.slotify.app.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -36,13 +37,24 @@ import com.slotify.app.state.AppState
 /**
  * "Up next" queue sheet — tap a row to jump there, arrows reorder, ✕ drops an
  * upcoming entry. The playing row stays pinned (mode rebuilds own it).
+ * Loudness chips (0–99) appear when a track is analysed; Radio lookahead
+ * shows a live “Analysing…” line and “…” on tracks still in the window.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
     val queue by state.queueView.collectAsState()
+    val loudnessRev by state.loudnessStore.revision.collectAsState()
+    val settings by state.settings.collectAsState()
+    val chipsEnabled = settings.showLoudnessChips
+    val radioStatus by state.radioLoudnessStatus.collectAsState()
+    val radioPaths by state.radioLookaheadPaths.collectAsState()
+    val isRadio by state.isRadioMode.collectAsState()
+    // Force recomposition when analysis lands mid-session.
+    @Suppress("UNUSED_EXPRESSION") loudnessRev
+
     ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+        Column(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -59,6 +71,20 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (isRadio) {
+                Text(
+                    text = radioStatus ?: "Radio · preparing loudness…",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (radioStatus?.startsWith("Analysing") == true) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                )
+            }
             HorizontalDivider()
             if (queue.items.isEmpty()) {
                 Text(
@@ -72,10 +98,17 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                     val current = queue.items.getOrNull(queue.currentIndex)
                     if (current != null) {
                         item(key = "now") {
+                            val chip = if (chipsEnabled) {
+                                state.loudnessChipForPath(current.path)
+                            } else {
+                                null
+                            }
                             QueueRow(
                                 title = current.title,
                                 artist = current.artist,
                                 isPlaying = true,
+                                chip = chip,
+                                pending = false,
                                 onClick = {},
                             )
                         }
@@ -94,10 +127,20 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                     items(queue.upcoming, key = { it.index }) { (index, entry) ->
                         val upcoming = queue.upcoming
                         val pos = upcoming.indexOfFirst { it.index == index }
+                        val chip = if (chipsEnabled) {
+                            state.loudnessChipForPath(entry.path)
+                        } else {
+                            null
+                        }
+                        val pending = chip == null &&
+                            entry.path in radioPaths &&
+                            isRadio
                         QueueRow(
                             title = entry.title,
                             artist = entry.artist,
                             isPlaying = false,
+                            chip = chip,
+                            pending = pending,
                             onClick = { state.playQueueItem(index) },
                             onMoveUp = if (pos > 0) {
                                 { state.moveQueueItem(index, upcoming[pos - 1].index) }
@@ -124,6 +167,8 @@ private fun QueueRow(
     title: String,
     artist: String,
     isPlaying: Boolean,
+    chip: Int? = null,
+    pending: Boolean = false,
     onClick: () -> Unit,
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
@@ -162,6 +207,10 @@ private fun QueueRow(
                 )
             }
         }
+        when {
+            chip != null -> ChipBadge(text = chip.toString(), pending = false)
+            pending -> ChipBadge(text = "…", pending = true)
+        }
         if (onMoveUp != null) {
             IconButton(onClick = onMoveUp, modifier = Modifier.size(32.dp)) {
                 Icon(
@@ -190,4 +239,27 @@ private fun QueueRow(
             }
         }
     }
+}
+
+@Composable
+private fun ChipBadge(text: String, pending: Boolean) {
+    val bg = if (pending) {
+        MaterialTheme.colorScheme.tertiary.copy(alpha = 0.20f)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    val fg = if (pending) {
+        MaterialTheme.colorScheme.tertiary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = fg,
+        modifier = Modifier
+            .padding(horizontal = 6.dp)
+            .background(bg, MaterialTheme.shapes.small)
+            .padding(horizontal = 4.dp, vertical = 1.dp),
+    )
 }

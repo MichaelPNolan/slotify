@@ -2,6 +2,7 @@ package com.slotify.app.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -25,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.loudness.supportsLoudnessBalance
 import com.slotify.app.state.AppState
@@ -71,99 +73,125 @@ fun VolumeControl(state: AppState) {
         hasActivePlaylist = analyseTargetId != null,
         loudnessSupported = supportsLoudnessBalance(),
     )
+    val isRadio by state.isRadioMode.collectAsState()
+    val radioStatus by state.radioLoudnessStatus.collectAsState()
+    // Live Radio line under the volume row — show whenever library Radio is on,
+    // even before the worker has a detailed status (so the mode is recognizable).
+    val radioLine = when {
+        !isRadio || showAnalyse -> null
+        radioStatus != null -> radioStatus
+        activePlaylistId == null -> "Radio · preparing loudness…"
+        else -> null
+    }
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(onClick = {
-            state.setVolume(if (volume > 0f) 0f else 1f)
-        }) {
-            Icon(
-                imageVector = if (volume <= 0.001f) {
-                    Icons.AutoMirrored.Filled.VolumeOff
-                } else {
-                    Icons.AutoMirrored.Filled.VolumeUp
-                },
-                contentDescription = if (volume <= 0.001f) "Unmute" else "Mute",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Spacer(Modifier.width(4.dp))
-        Slider(
-            value = volume,
-            onValueChange = { state.setVolume(it, persist = false) },
-            onValueChangeFinished = { state.setVolume(state.volume.value, persist = true) },
-            modifier = Modifier.weight(1f),
-        )
-        Text(
-            text = "${(volume * 100).toInt()}%",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(40.dp),
-        )
-        if (showAnalyse) {
-            TextButton(
-                onClick = {
-                    if (stopping) return@TextButton
-                    val id = analyseTargetId ?: return@TextButton
-                    if (analysisRunning) state.cancelLoudnessBackfill()
-                    else state.startLoudnessBackfill(id)
-                },
-                enabled = !stopping,
-                modifier = Modifier.weight(1f),
-            ) {
-                Text(
-                    text = when {
-                        stopping -> "Stopping soon"
-                        analysisRunning -> "Stop analysis"
-                        else -> "Analyse loudness"
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = {
+                state.setVolume(if (volume > 0f) 0f else 1f)
+            }) {
+                Icon(
+                    imageVector = if (volume <= 0.001f) {
+                        Icons.AutoMirrored.Filled.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Filled.VolumeUp
                     },
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
+                    contentDescription = if (volume <= 0.001f) "Unmute" else "Mute",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        } else {
-            val labelColor = when {
-                loudness.balanceOff -> MaterialTheme.colorScheme.error
-                loudness.boostDb > 0.05f -> MaterialTheme.colorScheme.tertiary
-                loudness.boostDb < -0.05f -> MaterialTheme.colorScheme.secondary
-                loudness.limiting -> MaterialTheme.colorScheme.secondary
-                else -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            // Bar width tracks live gain reduction (0..1), filling left→right; text on top.
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = 4.dp)
-                    .height(32.dp)
-                    .clip(MaterialTheme.shapes.small)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                if (reduction > 0.01f && loudness.limiting) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .fillMaxHeight()
-                            .fillMaxWidth(fraction = reduction.coerceIn(0.08f, 1f))
-                            .background(
-                                MaterialTheme.colorScheme.secondary.copy(
-                                    alpha = 0.40f + 0.45f * reduction,
-                                ),
-                            ),
+            Spacer(Modifier.width(4.dp))
+            Slider(
+                value = volume,
+                onValueChange = { state.setVolume(it, persist = false) },
+                onValueChangeFinished = { state.setVolume(state.volume.value, persist = true) },
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${(volume * 100).toInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.width(40.dp),
+            )
+            if (showAnalyse) {
+                TextButton(
+                    onClick = {
+                        if (stopping) return@TextButton
+                        val id = analyseTargetId ?: return@TextButton
+                        if (analysisRunning) state.cancelLoudnessBackfill()
+                        else state.startLoudnessBackfill(id)
+                    },
+                    enabled = !stopping,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(
+                        text = when {
+                            stopping -> "Stopping soon"
+                            analysisRunning -> "Stop analysis"
+                            else -> "Analyse loudness"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
                     )
                 }
-                Text(
-                    text = loudness.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = labelColor,
-                    maxLines = 1,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+            } else {
+                val labelColor = when {
+                    loudness.balanceOff -> MaterialTheme.colorScheme.error
+                    loudness.boostDb > 0.05f -> MaterialTheme.colorScheme.tertiary
+                    loudness.boostDb < -0.05f -> MaterialTheme.colorScheme.secondary
+                    loudness.limiting -> MaterialTheme.colorScheme.secondary
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                // Bar width tracks live gain reduction (0..1), filling left→right; text on top.
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 4.dp)
+                        .height(32.dp)
+                        .clip(MaterialTheme.shapes.small)
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (reduction > 0.01f && loudness.limiting) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .fillMaxHeight()
+                                .fillMaxWidth(fraction = reduction.coerceIn(0.08f, 1f))
+                                .background(
+                                    MaterialTheme.colorScheme.secondary.copy(
+                                        alpha = 0.40f + 0.45f * reduction,
+                                    ),
+                                ),
+                        )
+                    }
+                    Text(
+                        text = loudness.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = labelColor,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
             }
+        }
+        if (radioLine != null) {
+            Text(
+                text = radioLine,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (radioLine.startsWith("Analysing")) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp),
+            )
         }
     }
 }

@@ -144,17 +144,22 @@ private class AndroidSystemMediaControls(
                 .build(),
         )
         session.setActive(true)
+        val artistLine =
+            if (state.radioMode && state.artist.isNotEmpty()) "Radio mode · ${state.artist}"
+            else if (state.radioMode) "Radio mode"
+            else state.artist
         // Repost the notification only on real changes; position-only updates
         // just refresh PlaybackState (lock-screen seek bar).
         if (old.title != state.title ||
             old.artist != state.artist ||
+            old.radioMode != state.radioMode ||
             old.isPlaying != state.isPlaying
         ) {
-            postNotification(state)
+            postNotification(state, artistLine)
         }
     }
 
-    private fun postNotification(state: SystemMediaState) {
+    private fun postNotification(state: SystemMediaState, artistLine: String) {
         runCatching {
             notificationManager.createNotificationChannel(
                 NotificationChannel(
@@ -172,7 +177,7 @@ private class AndroidSystemMediaControls(
         val notification = Notification.Builder(appContext, CHANNEL_ID)
             .setSmallIcon(appContext.applicationInfo.icon)
             .setContentTitle(state.title)
-            .setContentText(state.artist)
+            .setContentText(artistLine)
             .setContentIntent(contentIntent)
             .setOngoing(state.isPlaying)
             .setStyle(

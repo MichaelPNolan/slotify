@@ -371,6 +371,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                     row = row,
                     batchStatus = metadataBatchStatus,
                     onBatch = { state.togglePlaylistMetadataBackfill(playlist.id) },
+                    onFindEmpty = { state.toggleFindEmptyFields(playlist.id) },
                     onClose = { infoRow = null },
                 )
             }

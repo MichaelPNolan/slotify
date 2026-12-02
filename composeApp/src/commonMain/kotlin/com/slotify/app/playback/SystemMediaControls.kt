@@ -7,6 +7,8 @@ data class SystemMediaState(
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
+    /** True while a full-library Radio session owns playback (lock-screen label). */
+    val radioMode: Boolean = false,
 )
 
 /**

@@ -64,6 +64,12 @@ data class AppSettings(
      * downloads at any path without changing scan roots.
      */
     val downloadFolder: String = "",
+    /**
+     * Local YYYYMMDD of the last Radio-mode played-set clear (0 = never).
+     * Radio clears the whole library’s played marks only on the first start
+     * of each day; later restarts the same day keep the current set.
+     */
+    val radioPlayedResetDayKey: Long = 0L,
 )
 
 /** Resume point for one playlist (survives app restart). */
