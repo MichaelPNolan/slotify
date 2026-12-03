@@ -358,14 +358,18 @@ class MusicMetaService(
         } else {
             existing?.thaiSourceUrl
         }
+        // Tags/filename are only a pre-store seed — once a field is stored,
+        // fill blanks only (never replace a visible title/artist/album).
+        val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
+        val visibleArtist = com.slotify.app.metadata.knownArtistName(existing?.artist)
         store.put(
             TrackMetadata(
                 trackKey = trackKey,
                 isrc = isrc.ifBlank { existing?.isrc ?: "" },
-                // Drop (Audio)/(Official)/(Official Audio) after the search —
-                // remaster wording stays (query-only via searchTitle).
-                title = stripOfficialNoise(title),
-                artist = resolvedArtist,
+                // Keep a visible title; otherwise drop (Audio)/(Official) noise
+                // from the search title. Remaster wording stays for queries.
+                title = visibleTitle ?: stripOfficialNoise(title),
+                artist = visibleArtist ?: resolvedArtist,
                 album = storedAlbum,
                 artworkUrl = artUrl,
                 artworkProvider = if (artUrl == null) {

@@ -97,6 +97,12 @@ class MetadataStore(
 ) {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
+    /**
+     * Serializes get/put/import so YouTube batch IO and Library UI reads
+     * never ConcurrentModification the shard maps.
+     */
+    private val lock = Any()
+
     /** shard file name → parsed map (only shards touched this session). */
     private val shardCache = mutableMapOf<String, MutableMap<String, TrackMetadata>>()
     private var migrated = false
@@ -166,9 +172,11 @@ class MetadataStore(
         return map
     }
 
-    fun get(trackKey: String): TrackMetadata? = shardFor(trackKey)[trackKey]
+    fun get(trackKey: String): TrackMetadata? = synchronized(lock) {
+        shardFor(trackKey)[trackKey]
+    }
 
-    fun put(meta: TrackMetadata): TrackMetadata {
+    fun put(meta: TrackMetadata): TrackMetadata = synchronized(lock) {
         val stored = meta.copy(
             fetchedAtEpochMs = if (meta.fetchedAtEpochMs > 0) meta.fetchedAtEpochMs else now(),
         )
@@ -176,7 +184,7 @@ class MetadataStore(
         map[stored.trackKey] = stored
         persistShard(stored.trackKey)
         _revision.value = _revision.value + 1
-        return stored
+        stored
     }
 
     fun clear() {

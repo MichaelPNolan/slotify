@@ -18,6 +18,10 @@ import com.slotify.app.data.appFingerprintsStore
 import com.slotify.app.data.readDirectorySidecar
 import com.slotify.app.data.putDirectorySidecarSong
 import com.slotify.app.data.writeDirectorySidecar
+import com.slotify.app.data.trackMetadataToSidecarSong
+import com.slotify.app.data.importDirectorySidecar
+import com.slotify.app.data.importSidecarSong
+import com.slotify.app.data.SidecarSong
 import com.slotify.app.data.DIRECTORY_SIDECAR_FILE
 import com.slotify.app.data.readArtworkCache
 import com.slotify.app.data.writeArtworkCache
@@ -332,6 +336,29 @@ class AppState(
     val fingerprintsStore = appFingerprintsStore()
     /** Non-mandatory track metadata sidecar (metadata.json, keyless providers). */
     val metadataStore = appMetadataStore()
+
+    /**
+     * Persist [meta] and mirror user intent into `slotify-metadata.json`
+     * beside the file (external collections) so lock/reject/edits travel
+     * when the music folder is copied to another Slotify install.
+     */
+    private fun putMetaWithSidecar(path: String?, meta: TrackMetadata): TrackMetadata {
+        val stored = metadataStore.put(meta)
+        if (path.isNullOrBlank()) return stored
+        val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+        val file = java.io.File(resolved)
+        val dir = file.parentFile ?: return stored
+        if (isUnderSlotifyDir(resolved)) return stored
+        runCatching {
+            val previous = readDirectorySidecar(dir)?.songs?.get(file.name)
+            putDirectorySidecarSong(
+                dir,
+                file.name,
+                trackMetadataToSidecarSong(stored, previous),
+            )
+        }
+        return stored
+    }
     /** Peak + dominant-frequency bars for the seek waveform (waveform.json). */
     val waveformStore = appWaveformStore()
     private val _waveformData = MutableStateFlow<com.slotify.app.waveform.WaveformData?>(null)
@@ -401,17 +428,16 @@ class AppState(
 
     /**
      * Query album for provider lookups (artwork, alternate art, backfill).
-     * A locked album is the sole hint — tags/Spotify must not steer art
-     * searches away from the name the user pinned. Otherwise first
-     * non-compilation among file tags → Spotify → stored. Rejected → null.
-     * Used only as a provider hint — never written back over a known album.
+     * A **stored album name** (manual edit or previous fetch) is the query
+     * hint — editing album must steer searches immediately. File/Spotify tags
+     * only fill a blank store. Rejected → null. Compilation-looking names are
+     * skipped only on the tag fallback (the user may deliberately set one).
+     * [TrackMetadata.albumLocked] is about *writes*, not this hint.
      */
     private fun queryAlbumContext(row: ResolvedPlaylistTrack, meta: TrackMetadata): String? {
         if (meta.albumRejected) return null
-        if (meta.albumLocked) {
-            return meta.album.trim().takeIf { it.isNotEmpty() }
-        }
-        return listOf(albumContextFor(row), meta.album)
+        meta.album.trim().takeIf { it.isNotEmpty() }?.let { return it }
+        return listOf(albumContextFor(row), row.remote.albumName)
             .filterNotNull()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() && !isCompilationAlbumName(it) }
@@ -419,11 +445,12 @@ class AppState(
 
     suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
         val stored = metadataStore.get(Matcher.trackKey(row.remote))
-        val preferredAlbum = if (stored?.albumLocked == true) {
-            stored.album.takeIf { it.isNotBlank() }
-        } else {
-            albumContextFor(row)
-        }
+        // Stored name (manual edit / fetch) is the preferred album for the
+        // search — not file tags — so Edit album immediately changes queries.
+        // Lock only stops later automated *writes* from replacing it.
+        val preferredAlbum = stored?.album?.trim()?.takeIf {
+            it.isNotEmpty() && stored.albumRejected != true
+        } ?: albumContextFor(row)
         val rawTitle = row.remote.name
         val meta = musicMeta.enrichTrack(
             trackKey = Matcher.trackKey(row.remote),
@@ -474,12 +501,13 @@ class AppState(
     suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) {
         val key = Matcher.trackKey(row.remote)
         var meta = metadataStore.get(key) ?: return
-        // Album is key metadata: the file's own tags win (and correct a
-        // wrong provider guess); otherwise backfill provider-confirmed title.
-        // A rejected or locked album name suppresses all of that.
+        // Album: a non-blank stored name is what the user (or a prior fetch)
+        // chose — do **not** let file tags overwrite an Edit album. Tags only
+        // fill a blank; then backfill. Reject suppresses both. Lock stops
+        // automated overwrites (backfill already no-ops when locked).
         if (!meta.albumRejected && !meta.albumLocked) {
             val localAlbum = albumContextFor(row)
-            if (localAlbum != null && localAlbum != meta.album) {
+            if (meta.album.isBlank() && localAlbum != null) {
                 metadataStore.put(meta.copy(album = localAlbum))
                 meta = metadataStore.get(key) ?: meta
             } else if (meta.album.isBlank()) {
@@ -615,11 +643,12 @@ class AppState(
     fun rejectArtwork(row: ResolvedPlaylistTrack) {
         val key = Matcher.trackKey(row.remote)
         val meta = metadataStore.get(key) ?: return
-        metadataStore.put(
+        val path = row.match?.local?.filePath
+        putMetaWithSidecar(
+            path,
             meta.copy(artworkUrl = null, artworkRejected = true, fetchedAtEpochMs = meta.fetchedAtEpochMs),
         )
-        val path = row.match?.local?.filePath ?: return
-        val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+        val resolved = com.slotify.app.data.resolveSymlinkTarget(path ?: return)
         // Delete the cached image beside the file, if present.
         runCatching { com.slotify.app.data.artworkCacheFileFor(resolved).delete() }
         // Clear artwork from the directory sidecar (external collections).
@@ -741,18 +770,13 @@ class AppState(
                     putDirectorySidecarSong(
                         dir,
                         file.name,
-                        (existing ?: com.slotify.app.data.SidecarSong()).copy(
-                            title = meta.title.ifBlank { existing?.title ?: "" },
-                            artist = meta.artist.ifBlank { existing?.artist ?: "" },
-                            album = meta.album.ifBlank { existing?.album ?: "" },
-                            isrc = meta.isrc.ifBlank { existing?.isrc ?: "" },
-                            genres = meta.genres.ifEmpty { existing?.genres ?: emptyList() },
-                            lyrics = meta.lyrics ?: existing?.lyrics,
-                            artworkUrl = artUrl ?: existing?.artworkUrl,
+                        trackMetadataToSidecarSong(
+                            meta.copy(artworkUrl = artUrl ?: meta.artworkUrl),
+                            existing,
+                        ).copy(
                             artworkJpegBase64 = artBytes?.let {
                                 java.util.Base64.getEncoder().encodeToString(it)
                             } ?: existing?.artworkJpegBase64,
-                            fetchedAtEpochMs = meta.fetchedAtEpochMs,
                         ),
                     )
                 }
@@ -821,7 +845,8 @@ class AppState(
         val meta = metadataStore.get(key) ?: return
         val rejected = meta.album.trim().takeIf { it.isNotEmpty() }
             ?: meta.albumRejectedName
-        metadataStore.put(
+        putMetaWithSidecar(
+            row.match?.local?.filePath,
             meta.copy(
                 album = "",
                 albumRejected = true,
@@ -834,8 +859,10 @@ class AppState(
     }
 
     /**
-     * Lock/unlock the stored album name. While locked, no metadata search,
-     * discography fallback, tag sync, or artwork-refetch path rewrites it.
+     * Lock/unlock the stored album name. **Lock only prevents automated
+     * overwrites** (backfill, enrich provider album, tag sync) — a manual
+     * *edit* already steers every search immediately without locking.
+     * Prevents a later “Greatest Hits” guess from replacing a good name.
      * Requires a non-blank album to lock.
      */
     fun toggleAlbumLock(row: ResolvedPlaylistTrack) {
@@ -848,7 +875,8 @@ class AppState(
                 return
             }
         }
-        metadataStore.put(
+        putMetaWithSidecar(
+            row.match?.local?.filePath,
             meta.copy(
                 album = if (meta.albumLocked) meta.album else name,
                 albumLocked = !meta.albumLocked,
@@ -911,7 +939,7 @@ class AppState(
         val meta = metadataStore.get(key) ?: return
         val cleaned = title.trim()
         if (cleaned.isEmpty() || cleaned == meta.title) return
-        metadataStore.put(meta.copy(title = cleaned))
+        putMetaWithSidecar(row.match?.local?.filePath, meta.copy(title = cleaned))
     }
 
     /**
@@ -923,13 +951,14 @@ class AppState(
         val meta = metadataStore.get(key) ?: return
         val cleaned = artist.trim()
         if (cleaned.isEmpty() || cleaned == meta.artist) return
-        metadataStore.put(meta.copy(artist = cleaned))
+        putMetaWithSidecar(row.match?.local?.filePath, meta.copy(artist = cleaned))
     }
 
     /**
-     * Manual album override — wins over any provider guess and clears a
-     * reject flag so the name shows again. Future searches treat this as
-     * the known album (never overwritten unless the user edits again).
+     * Manual album override — immediately used as the query hint for art /
+     * enrich (no lock required) and wins over provider guesses. Clears
+     * reject so the name shows again. [toggleAlbumLock] is only needed to
+     * stop a *later* fetch from replacing this name.
      */
     fun setMetadataAlbum(row: ResolvedPlaylistTrack, album: String) {
         val key = Matcher.trackKey(row.remote)
@@ -938,7 +967,7 @@ class AppState(
         if (cleaned.isEmpty()) return
         // Manual edit keeps an existing lock; a new name starts unlocked
         // until the user presses Lock album.
-        metadataStore.put(meta.copy(album = cleaned, albumRejected = false))
+        putMetaWithSidecar(row.match?.local?.filePath, meta.copy(album = cleaned, albumRejected = false))
         _albumSearchStatus.value = null
     }
 
@@ -1022,7 +1051,7 @@ class AppState(
         val key = Matcher.trackKey(row.remote)
         val existing = metadataStore.get(key) ?: TrackMetadata(trackKey = key)
         if (existing.isThai == thai) return
-        metadataStore.put(existing.copy(isThai = thai))
+        putMetaWithSidecar(row.match?.local?.filePath, existing.copy(isThai = thai))
         showMessage(if (thai) "Marked as Thai" else "Thai mark cleared")
     }
 
@@ -1300,8 +1329,22 @@ class AppState(
     private fun kickPlaybackMetadata(entry: QueueEntry) {
         scope.launch {
             val key = entry.trackKey
-            val hit = metadataStore.get(key)
+            var hit = metadataStore.get(key)
                 ?: metadataStore.get("lib:${entry.path}")
+            if (hit == null) {
+                // Folder sidecar from another Slotify install — user flags first.
+                val resolved = com.slotify.app.data.resolveSymlinkTarget(entry.path)
+                java.io.File(resolved).parentFile?.let { dir ->
+                    runCatching {
+                        val song = readDirectorySidecar(dir)?.songs?.get(java.io.File(resolved).name)
+                        if (song != null) {
+                            metadataStore.importSidecarSong("lib:$resolved", song)
+                            hit = metadataStore.get("lib:$resolved")
+                                ?: metadataStore.get(key)
+                        }
+                    }
+                }
+            }
             if (hit != null) {
                 // Already have sidecar — make sure browse art is persisted.
                 val track = _library.value.find { t ->
@@ -1328,6 +1371,19 @@ class AppState(
      * synthetic remote built from the file tags (falls back to legacy `lib:`).
      */
     fun ensureLibraryTracksMeta(tracks: List<LocalTrack>) {
+        // Portable sidecar (another install) first — user locks/rejects win.
+        for (t in tracks) {
+            val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+            val file = java.io.File(resolved)
+            val song = readDirectorySidecar(file.parentFile)?.songs?.get(file.name) ?: continue
+            val pk = panelTrackKey(t)
+            if (metadataStore.get(pk) == null) {
+                metadataStore.importSidecarSong(pk, song)
+            }
+            if (metadataStore.get("lib:$resolved") == null) {
+                metadataStore.importSidecarSong("lib:$resolved", song)
+            }
+        }
         val missing = tracks.filter { t ->
             metadataStore.get(panelTrackKey(t)) == null &&
                 metadataStore.get("lib:${t.filePath}") == null
@@ -2241,6 +2297,31 @@ class AppState(
             val cleaned = library.filterNot { com.slotify.app.library.isAppleDoublePath(it.filePath) }
             _library.value = cleaned
             repository.saveLibrary(cleaned)
+            // Portable identity: merge slotify-metadata.json (user locks/rejects)
+            // from another install before empty-fields / enrich can rewrite them.
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    cleaned.map { t ->
+                        com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                    }.map { java.io.File(it).parentFile }
+                        .filterNotNull()
+                        .distinctBy { it.absolutePath }
+                        .forEach { dir -> metadataStore.importDirectorySidecar(dir) }
+                }
+            }
+            // Also key by panel identity (title|artist) so info-panel lookups
+            // see the portable user flags after a fresh install scan.
+            runCatching {
+                for (t in cleaned) {
+                    val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                    val song = readDirectorySidecar(java.io.File(resolved).parentFile)
+                        ?.songs?.get(java.io.File(resolved).name) ?: continue
+                    val pk = panelTrackKey(t)
+                    if (metadataStore.get(pk) == null) {
+                        metadataStore.importSidecarSong(pk, song)
+                    }
+                }
+            }
             // Fingerprint every file (content identity + tags) before rematch.
             // ensure() keeps an existing fingerprint — never overwrites sidecars.
             runCatching {
@@ -2528,6 +2609,9 @@ class AppState(
      *
      * While running, [stopBatchYoutube] cancels the job (same button toggles).
      */
+    /** Brief yield after each index/metadata write so Library can recompose. */
+    private val WRITE_UI_PAUSE_MS = 80L
+
     fun batchFetchYoutube(
         playlistId: String,
         minScore: Double = _settings.value.youtubeBatchMinScore,
@@ -2888,6 +2972,10 @@ class AppState(
                 )
             }
         }
+        // Safety pause: let Compose / Library artist view recompose from an
+        // immutable snapshot before the next download mutates the index.
+        // Writes never block on the UI; the UI never waits on writes.
+        kotlinx.coroutines.delay(WRITE_UI_PAUSE_MS)
         return true
     }
 

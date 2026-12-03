@@ -450,7 +450,10 @@ fun LibraryScreen(state: AppState) {
         // Built WITHOUT the search filter so artist/album detail always finds
         // the full group; list view applies query separately.
         val allArtistGroups = remember(base, browseArtRev, metaRev) {
-            val withMetaAlbum = base.map { t ->
+            // Snapshot the list so a mid-batch index write cannot CME while
+            // grouping (read-only; does not lock or wait on the writer).
+            val frozen = base.toList()
+            val withMetaAlbum = frozen.map { t ->
                 state.effectiveAlbumName(t)?.let { a -> t.copy(album = a) } ?: t
             }
             groupLibraryByArtist(withMetaAlbum)
