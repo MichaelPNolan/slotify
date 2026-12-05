@@ -94,36 +94,4 @@ class RadioModeTest {
     fun upNextMinimumIsTenTracks() {
         assertEquals(10, UP_NEXT_MIN_TRACKS)
     }
-
-    @Test
-    fun radioSingleTapViewsOnlyDoubleTapPlaysAlbum() {
-        assertEquals(
-            LibraryRowClick.VIEW_ONLY,
-            libraryRowClickAction(radioMode = true, isCurrent = false, pendingSameRow = false, hasNowPlaying = true),
-        )
-        assertEquals(
-            LibraryRowClick.VIEW_ONLY,
-            libraryRowClickAction(radioMode = true, isCurrent = true, pendingSameRow = false, hasNowPlaying = true),
-        )
-        assertEquals(
-            LibraryRowClick.ALBUM_DOUBLE,
-            libraryRowClickAction(radioMode = true, isCurrent = false, pendingSameRow = true, hasNowPlaying = true),
-        )
-    }
-
-    @Test
-    fun nonRadioKeepsSingleTapPlay() {
-        assertEquals(
-            LibraryRowClick.TOGGLE_CURRENT,
-            libraryRowClickAction(radioMode = false, isCurrent = true, pendingSameRow = false, hasNowPlaying = true),
-        )
-        assertEquals(
-            LibraryRowClick.VIEW_ONLY,
-            libraryRowClickAction(radioMode = false, isCurrent = false, pendingSameRow = false, hasNowPlaying = true),
-        )
-        assertEquals(
-            LibraryRowClick.PLAY_NOW,
-            libraryRowClickAction(radioMode = false, isCurrent = false, pendingSameRow = false, hasNowPlaying = false),
-        )
-    }
 }

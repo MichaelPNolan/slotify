@@ -2,8 +2,6 @@ package com.slotify.app.match
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 
 /**
  * #404 — `normalizeStr` must be Unicode-aware and byte-aligned with desktop's
@@ -14,6 +12,8 @@ import kotlin.test.assertNull
  *
  * The first block is desktop's own test vectors (tests/resolver/confidence-scoring.test.js),
  * so both clients check the same outputs.
+ *
+ * scoreConfidence / selectBestMatch removed in S5 — Matcher owns scoring.
  */
 class NormalizeStrTest {
 
@@ -52,7 +52,6 @@ class NormalizeStrTest {
         // way. Expected code points computed independently (Python unicodedata).
         val expected = "방탄소년단"
         assertEquals(expected, normalizeStr("방탄소년단"))
-        assertEquals(0.95, scoreConfidence("Dynamite", "방탄소년단", "Dynamite", "방탄소년단"))
     }
 
     @Test fun otherNumberCategoryIsKept() {
@@ -68,50 +67,10 @@ class NormalizeStrTest {
         assertEquals("abc123", normalizeStr("ＡＢＣ１２３"))
     }
 
-    // ── the end-to-end consequence: non-Latin tracks now pass the floor ──
+    // ── punctuation-only input normalizes to empty ─────────────────────
 
-    @Test fun cyrillicTrackMatchingOnBothAxesScoresPointNineFive() {
-        // Pre-#404 this was 0.50 (both sides normalized to "") — below the 0.60
-        // floor, so the source was dropped and the track couldn't resolve by search.
-        val score = scoreConfidence(
-            targetTitle = "В лунном сиянии",
-            targetArtist = "Кино",
-            matchedTitle = "В лунном сиянии",
-            matchedArtist = "Кино",
-        )
-        assertEquals(0.95, score)
-    }
-
-    @Test fun differentNonLatinTitleStillScoresPointFive() {
-        // Unicode-aware must not mean "everything non-Latin matches": a different
-        // Cyrillic title by the same artist is still a wrong-song candidate.
-        val score = scoreConfidence(
-            targetTitle = "Группа крови",
-            targetArtist = "Кино",
-            matchedTitle = "Звезда по имени Солнце",
-            matchedArtist = "Кино",
-        )
-        assertEquals(0.50, score)
-    }
-
-    @Test fun accentDifferencesNoLongerBlockAMatch() {
-        // A catalog that drops the accent now matches the accented target.
-        assertEquals(0.95, scoreConfidence("Hyperballad", "Björk", "Hyperballad", "Bjork"))
-    }
-
-    @Test fun selectBestMatchFindsANonLatinCandidate() {
-        data class R(val title: String, val artist: String)
-        val results = listOf(R("Something Else", "Other"), R("動物寓意譚", "坂本龍一"))
-
-        val best = selectBestMatch(results, "動物寓意譚", "坂本龍一", { it.title }, { it.artist })
-
-        assertNotNull(best)
-        assertEquals("動物寓意譚", best.title)
-    }
-
-    @Test fun selectBestMatchStillReturnsNullForPunctuationOnlyInput() {
-        // Input that normalizes to "" must still be rejected, not match everything.
-        data class R(val title: String, val artist: String)
-        assertNull(selectBestMatch(listOf(R("a", "b")), "!!!", "???", { it.title }, { it.artist }))
+    @Test fun punctuationOnlyNormalizesToEmpty() {
+        assertEquals("", normalizeStr("!!!"))
+        assertEquals("", normalizeStr("???"))
     }
 }

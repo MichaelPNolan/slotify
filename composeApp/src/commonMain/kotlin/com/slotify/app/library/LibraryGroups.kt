@@ -57,20 +57,6 @@ fun groupLibraryByArtist(tracks: List<LocalTrack>): List<ArtistGroup> {
 fun albumTracksInOrder(tracks: List<LocalTrack>): List<LocalTrack> =
     tracks.sortedWith(trackOrder())
 
-/** One filesystem directory (or SAF display folder) and the tracks inside it. */
-data class DirectoryGroup(
-    /** Absolute path (or content URI / display path when no directory). */
-    val path: String,
-    /** Short label for the section header (folder name / path under a root). */
-    val label: String,
-    val tracks: List<LocalTrack>,
-) {
-    val trackCount: Int get() = tracks.size
-
-    /** True when any track is missing a usable artist or album tag. */
-    val hasUntagged: Boolean get() = tracks.any { it.needsTagWrite() }
-}
-
 /** Parent directory of a library row (content URIs without a path → empty). */
 fun trackDirectory(track: LocalTrack): String {
     val path = (track.displayPath?.takeIf { '/' in it || '\\' in it } ?: track.filePath)
@@ -88,44 +74,6 @@ fun LocalTrack.needsTagWrite(): Boolean {
     val artistMissing = a.isEmpty() || a.equals(UNKNOWN_ARTIST, ignoreCase = true)
     val albumMissing = al.isEmpty() || al.equals(UNKNOWN_ALBUM, ignoreCase = true)
     return artistMissing || albumMissing
-}
-
-/**
- * Group [tracks] by parent directory, directories sorted by full path
- * (case-insensitive), tracks inside each directory in play order.
- * Dedupes by [fileIdentity]. Pure — no I/O.
- */
-fun groupLibraryByDirectory(
-    tracks: List<LocalTrack>,
-    libraryRoots: List<String> = emptyList(),
-): List<DirectoryGroup> =
-    tracks.distinctBy { it.fileIdentity() }
-        .groupBy { trackDirectory(it) }
-        .map { (dir, dirTracks) ->
-            DirectoryGroup(
-                path = dir,
-                label = directoryLabel(dir, libraryRoots),
-                tracks = dirTracks.sortedWith(
-                    compareBy<LocalTrack> { it.trackNumber ?: Int.MAX_VALUE }
-                        .thenBy { it.displayTitle.lowercase() }
-                        .thenBy { (it.displayPath ?: it.filePath).lowercase() },
-                ),
-            )
-        }
-        .sortedBy { it.path.lowercase() }
-
-/** Prefer path under a library root; else folder name; else full path. */
-fun directoryLabel(dirPath: String, libraryRoots: List<String>): String {
-    if (dirPath.isEmpty()) return "(no folder)"
-    val normalized = dirPath.replace('\\', '/').trimEnd('/')
-    val underRoot = libraryRoots
-        .map { it.replace('\\', '/').trimEnd('/') }
-        .filter { it.isNotEmpty() && normalized.startsWith("$it/") }
-        .maxByOrNull { it.length }
-    if (underRoot != null) {
-        return normalized.removePrefix(underRoot).trimStart('/').ifBlank { normalized }
-    }
-    return normalized.substringAfterLast('/').ifBlank { normalized }
 }
 
 // ── Hierarchical folder browser ──────────────────────────────────────

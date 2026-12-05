@@ -91,52 +91,11 @@ class LibraryGroupsTest {
     }
 
     @Test
-    fun directoryGroupsSortByPathAndKeepTrackOrder() {
-        val groups = groupLibraryByDirectory(
-            listOf(
-                track("/music/b/02 - Two.mp3", "Two", "A", null, 2),
-                track("/music/b/01 - One.mp3", "One", "A", null, 1),
-                track("/music/a/Song.mp3", "Song", "A", null),
-                track("/music/a/Other.mp3", "Other", "A", null),
-            ),
-        )
-        assertEquals(listOf("/music/a", "/music/b"), groups.map { it.path })
-        assertEquals(listOf("One", "Two"), groups[1].tracks.map { it.displayTitle })
-        // No library root configured → label is the folder name.
-        assertEquals("a", groups[0].label)
-    }
-
-    @Test
-    fun directoryLabelUsesRelativePathUnderRoot() {
-        assertEquals(
-            "Queen/Greatest Hits",
-            directoryLabel("/home/u/Music/Queen/Greatest Hits", listOf("/home/u/Music")),
-        )
-        assertEquals("Queen", directoryLabel("/elsewhere/Queen", listOf("/home/u/Music")))
-        assertEquals("(no folder)", directoryLabel("", emptyList()))
-    }
-
-    @Test
     fun needsTagWriteWhenArtistOrAlbumMissing() {
         assertTrue(track("/x.mp3", "T", null, null).needsTagWrite())
         assertTrue(track("/x.mp3", "T", "Unknown artist", null).needsTagWrite())
         assertTrue(track("/x.mp3", "T", "Queen", "Unknown album").needsTagWrite())
         assertTrue(!track("/x.mp3", "T", "Queen", "Greatest Hits").needsTagWrite())
-    }
-
-    @Test
-    fun directoryHasUntaggedFlag() {
-        val tagged = groupLibraryByDirectory(
-            listOf(track("/m/a.mp3", "T", "Queen", "Hits")),
-        ).single()
-        assertTrue(!tagged.hasUntagged)
-        val mixed = groupLibraryByDirectory(
-            listOf(
-                track("/m/a.mp3", "T", "Queen", "Hits"),
-                track("/m/b.mp3", "U", null, null),
-            ),
-        ).single()
-        assertTrue(mixed.hasUntagged)
     }
 
     @Test

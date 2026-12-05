@@ -93,35 +93,3 @@ fun radioIsStalled(lastProgressAtMs: Long, nowMs: Long, stallMs: Long = RADIO_ST
 /** Mean of analysed LUFS values, or null when none yet. */
 fun radioMeanLufs(lufsValues: Collection<Double>): Double? =
     lufsValues.takeIf { it.isNotEmpty() }?.average()
-
-/** How a Library track row click behaves (playlist-style select vs play). */
-enum class LibraryRowClick {
-    /** Change which track is viewed/highlighted — do not touch playback. */
-    VIEW_ONLY,
-    /** Pause/resume the current row (non-Radio). */
-    TOGGLE_CURRENT,
-    /** Start playback immediately (non-Radio, no pending double-tap). */
-    PLAY_NOW,
-    /** Second tap in the window — end Radio and play the album as a queue. */
-    ALBUM_DOUBLE,
-}
-
-/**
- * Library row click policy.
- *
- * Radio mode: first tap only views; a second tap on the same row within the
- * window ends Radio and plays that album like a playlist. Non-Radio keeps the
- * existing single-tap play / current-row toggle behaviour.
- */
-fun libraryRowClickAction(
-    radioMode: Boolean,
-    isCurrent: Boolean,
-    pendingSameRow: Boolean,
-    hasNowPlaying: Boolean,
-): LibraryRowClick = when {
-    radioMode && pendingSameRow -> LibraryRowClick.ALBUM_DOUBLE
-    radioMode -> LibraryRowClick.VIEW_ONLY
-    isCurrent -> LibraryRowClick.TOGGLE_CURRENT
-    hasNowPlaying -> LibraryRowClick.VIEW_ONLY
-    else -> LibraryRowClick.PLAY_NOW
-}
