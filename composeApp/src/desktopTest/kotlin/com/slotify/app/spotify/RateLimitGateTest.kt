@@ -8,10 +8,12 @@
 //      * MockEngine-built responses → hand-constructed DefaultHttpResponse
 //        (public Ktor constructors; status/headers are all the gate reads),
 //      * the two virtual-clock rolling-window tests were reworked onto the
-//        real clock (currentTimeMillis) with tolerance-based assertions;
+//        real clock (nowEpochMs) with tolerance-based assertions;
 //        everything else keeps the injected manual `nowMs` clock verbatim.
 
 package com.slotify.app.spotify
+
+import com.slotify.app.platform.nowEpochMs
 
 import io.ktor.client.HttpClient
 import io.ktor.client.call.HttpClientCall
@@ -140,10 +142,10 @@ class RateLimitGateTest {
             maxRequestsPerWindow = 3,
             requestWindowMs = 1000L,
         )
-        val start = currentTimeMillis()
+        val start = nowEpochMs()
         val ranAt = mutableListOf<Long>()
         repeat(4) {
-            gate.withPermit(exceptionFactory = { TestRateLimited(it) }) { ranAt.add(currentTimeMillis() - start) }
+            gate.withPermit(exceptionFactory = { TestRateLimited(it) }) { ranAt.add(nowEpochMs() - start) }
         }
         assertEquals(4, ranAt.size)
         // First 3 fit at once; the 4th waited for the window.
@@ -155,11 +157,11 @@ class RateLimitGateTest {
     fun rolling_window_off_by_default_no_delay() = runBlocking {
         // No maxRequestsPerWindow → the window cap is inert; many calls, no wait.
         val gate = RateLimitGate(tag = "test", interRequestDelayMs = 0L)
-        val start = currentTimeMillis()
+        val start = nowEpochMs()
         var count = 0
         repeat(50) { gate.withPermit(exceptionFactory = { TestRateLimited(it) }) { count++ } }
         assertEquals(50, count)
-        assertTrue(currentTimeMillis() - start < 5_000L, "no call should be throttled")
+        assertTrue(nowEpochMs() - start < 5_000L, "no call should be throttled")
     }
 
     // ── escalation across restarts (manual clock) ─────────────────────

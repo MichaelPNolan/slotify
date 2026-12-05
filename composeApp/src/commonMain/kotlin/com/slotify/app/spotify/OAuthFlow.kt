@@ -8,6 +8,8 @@
 
 package com.slotify.app.spotify
 
+import com.slotify.app.platform.nowEpochMs
+
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -107,7 +109,7 @@ fun parseTokenEndpointSuccess(body: String): TokenEndpointResponse =
  * (the cookie belongs to a logged-out session) or when `accessToken` is
  * missing — those credentials can never authenticate api.spotify.com.
  */
-fun parseCookieTokenResponse(body: String, nowMs: Long = currentTimeMillis()): AuthCredential {
+fun parseCookieTokenResponse(body: String, nowMs: Long = nowEpochMs()): AuthCredential {
     val obj = spotifyJson.parseToJsonElement(body).jsonObject
     val anonymous = obj["isAnonymous"]?.jsonPrimitive?.booleanOrNull ?: false
     check(!anonymous) { "sp_dc cookie exchange returned an anonymous token — use a logged-in sp_dc value" }

@@ -2,11 +2,12 @@
 // https://github.com/Parachord/parachord-mobile — shared/api/RateLimitGate.kt
 // Adaptations for Slotify:
 //  - Dropped `platform.Log` calls (Slotify has no logging dependency).
-//  - `currentTimeMillis()` now resolves via this package's expect fun
-//    (com.slotify.app.spotify.currentTimeMillis).
+//  - `nowEpochMs()` is the shared clock (com.slotify.app.platform).
 //  - KDoc trimmed where it referenced Parachord-only issues/components.
 
 package com.slotify.app.spotify
+
+import com.slotify.app.platform.nowEpochMs
 
 import io.ktor.client.statement.HttpResponse
 import kotlin.concurrent.Volatile
@@ -81,7 +82,7 @@ class RateLimitGate(
     private val saveStrikes: (suspend (Int) -> Unit)? = null,
     private val maxRequestsPerWindow: Int? = null,
     private val requestWindowMs: Long = 30_000L,
-    private val nowMs: () -> Long = { currentTimeMillis() },
+    private val nowMs: () -> Long = { nowEpochMs() },
 ) {
     private val limiter = Semaphore(maxConcurrent)
 

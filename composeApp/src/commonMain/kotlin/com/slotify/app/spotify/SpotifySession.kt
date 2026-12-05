@@ -5,6 +5,8 @@
 
 package com.slotify.app.spotify
 
+import com.slotify.app.platform.nowEpochMs
+
 import com.slotify.app.model.AppPlaylist
 import com.slotify.app.model.PlaylistSource
 import com.slotify.app.net.createHttpClient
@@ -133,7 +135,7 @@ class SpotifySession(
                 imported += mapAppPlaylist(
                     playlist = playlist,
                     items = items,
-                    importedAtEpochMs = currentTimeMillis(),
+                    importedAtEpochMs = nowEpochMs(),
                     source = source,
                 )
             }
@@ -183,7 +185,7 @@ class SpotifySession(
         return mapAppPlaylist(
             playlist = simple,
             items = items,
-            importedAtEpochMs = currentTimeMillis(),
+            importedAtEpochMs = nowEpochMs(),
             source = source,
         )
     }

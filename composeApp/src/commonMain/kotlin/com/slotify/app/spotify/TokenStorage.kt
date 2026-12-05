@@ -8,6 +8,8 @@
 
 package com.slotify.app.spotify
 
+import com.slotify.app.platform.nowEpochMs
+
 import com.slotify.app.net.createHttpClient
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.sync.Mutex
@@ -63,7 +65,7 @@ expect class JsonFileTokenStorage(directory: String) : TokenStorage
 class StorageAuthTokenProvider(
     private val storage: TokenStorage,
     private val httpClient: HttpClient = createHttpClient(),
-    private val nowMs: () -> Long = { currentTimeMillis() },
+    private val nowMs: () -> Long = { nowEpochMs() },
 ) : AuthTokenProvider, OAuthTokenRefresher {
 
     /** Single-flight: concurrent 401s (or expiry races) trigger ONE refresh POST. */

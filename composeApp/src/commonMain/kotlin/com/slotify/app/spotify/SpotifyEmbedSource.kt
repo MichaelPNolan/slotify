@@ -8,6 +8,8 @@
 
 package com.slotify.app.spotify
 
+import com.slotify.app.platform.nowEpochMs
+
 import com.slotify.app.model.AppPlaylist
 import com.slotify.app.model.PlaylistSource
 import com.slotify.app.model.RemoteArtist
@@ -147,7 +149,7 @@ fun parseEmbedPlaylistJson(nextDataJson: String, expectedId: String? = null): Ap
             tracks = tracks,
         ),
         resolvedTracks = tracks.map { ResolvedPlaylistTrack(remote = it) },
-        importedAtEpochMs = currentTimeMillis(),
+        importedAtEpochMs = nowEpochMs(),
         source = PlaylistSource.COOKIE,
     )
 }

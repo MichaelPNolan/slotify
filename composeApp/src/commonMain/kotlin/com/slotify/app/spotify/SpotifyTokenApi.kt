@@ -8,6 +8,8 @@
 
 package com.slotify.app.spotify
 
+import com.slotify.app.platform.nowEpochMs
+
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -33,7 +35,7 @@ suspend fun exchangeAuthorizationCode(
     code: String,
     redirectUri: String,
     codeVerifier: String,
-    nowMs: Long = currentTimeMillis(),
+    nowMs: Long = nowEpochMs(),
 ): AuthCredential {
     val response = httpClient.submitForm(
         url = SPOTIFY_TOKEN_URL,
@@ -75,7 +77,7 @@ suspend fun refreshAccessToken(
     httpClient: HttpClient,
     clientId: String,
     refreshToken: String,
-    nowMs: Long = currentTimeMillis(),
+    nowMs: Long = nowEpochMs(),
 ): RefreshResult {
     val response = httpClient.submitForm(
         url = SPOTIFY_TOKEN_URL,
@@ -111,7 +113,7 @@ suspend fun refreshAccessToken(
 suspend fun fetchCookieToken(
     httpClient: HttpClient,
     spDc: String,
-    nowMs: Long = currentTimeMillis(),
+    nowMs: Long = nowEpochMs(),
 ): AuthCredential {
     val response = httpClient.get(SPOTIFY_COOKIE_TOKEN_URL) {
         header(HttpHeaders.Cookie, "sp_dc=$spDc")
