@@ -64,7 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.library.AlbumGroup
 import com.slotify.app.library.ArtistGroup
-import com.slotify.app.library.DirectoryGroup
 import com.slotify.app.library.UNKNOWN_ALBUM
 import com.slotify.app.library.albumTracksInOrder
 import com.slotify.app.library.browseDirectory

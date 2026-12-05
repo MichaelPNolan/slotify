@@ -1309,13 +1309,6 @@ fun LoudnessDetailDialog(
     )
 }
 
-private fun fmtAbs(db: Double): String {
-    val a = kotlin.math.abs(db)
-    val whole = a.toInt()
-    val tenths = (((a - whole) * 10) + 0.5).toInt()
-    return if (tenths == 0) "$whole" else "$whole.$tenths"
-}
-
 private fun modeLabel(mode: CorrectionMode): String = when (mode) {
     CorrectionMode.RECOMMENDED -> "Recommended"
     CorrectionMode.BYPASS -> "Bypass"

@@ -41,12 +41,6 @@ expect fun defaultSlotifyMusicDir(): String
 /** Staging subdirs under [defaultSlotifyMusicDir] — temp; user may purge. */
 val SLOTIFY_STAGING_DIRS = listOf("downloads", "conversions")
 
-fun slotifyDownloadsDir(root: String = defaultSlotifyMusicDir()): String =
-    root.trimEnd('/') + "/downloads"
-
-fun slotifyConversionsDir(root: String = defaultSlotifyMusicDir()): String =
-    root.trimEnd('/') + "/conversions"
-
 /**
  * Directories searched for portable JSON (`playlists.json`, `manual_links.json`).
  * **Only the Music library roots** (e.g. `/sdcard/Music` on Android) — not the

@@ -104,24 +104,3 @@ private fun resolveContentToFilePath(uriString: String): String? {
     }
     return null
 }
-
-/**
- * Last-resort copy into the managed Slotify dir — only when the caller
- * explicitly needs a real file (e.g. tag rewrite). Link file no longer uses this.
- */
-internal fun copyContentUriIntoSlotifyDir(uriString: String): String? {
-    val ctx = androidAppContext ?: return null
-    val uri = Uri.parse(uriString)
-    val displayName = safDisplayName(uriString) ?: "linked audio"
-    val ext = displayName.substringAfterLast('.', "").lowercase()
-    val base = sanitizeSlotifyBaseName(displayName.substringBeforeLast('.'))
-    val dir = File(com.slotify.app.data.defaultSlotifyMusicDir())
-    if (!dir.isDirectory && !dir.mkdirs()) return null
-    val dest = File(dir, if (ext.isBlank()) base else "$base.$ext")
-    return runCatching {
-        ctx.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
-        } ?: return null
-        dest.absolutePath
-    }.getOrNull()
-}

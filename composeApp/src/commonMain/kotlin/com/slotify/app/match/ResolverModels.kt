@@ -9,14 +9,6 @@ import com.slotify.app.platform.nfkd
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class ResolverInfo(
-    val id: String,
-    val name: String,
-    val version: String? = null,
-    val enabled: Boolean = true,
-)
-
-@Serializable
 data class ResolvedSource(
     val url: String,
     val sourceType: String,
@@ -123,12 +115,6 @@ fun scoreConfidence(
 
     return if (titleMatch && artistMatch) 0.95 else 0.50
 }
-
-// ── Apple Music ids ─────────────────────────────────────────────────
-
-/** Is [id] an Apple Music CATALOG id (all digits)? Library ids (`i.…` etc.) are not. */
-fun isAppleMusicCatalogId(id: String?): Boolean =
-    !id.isNullOrBlank() && id.all { it.isDigit() }
 
 // ── ISRC capture / walk ─────────────────────────────────────────────
 
