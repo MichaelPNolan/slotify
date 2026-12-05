@@ -58,6 +58,7 @@ fun PlayerBar(state: AppState) {
     val snapshot by state.player.snapshot.collectAsState()
     val playbackMode by state.playbackMode.collectAsState()
     val queueView by state.queueView.collectAsState()
+    val previousDisabled by state.previousDisabled.collectAsState()
     val metaRevision by state.metadataStore.revision.collectAsState()
     val waveformData by state.waveformData.collectAsState()
     val now = nowPlaying ?: return
@@ -71,7 +72,7 @@ fun PlayerBar(state: AppState) {
 
     // Display-only: reads whatever the info panel already stored. Playback
     // never triggers a fetch (user opens "i" for that).
-    val trackKey = queueView.items.getOrNull(queueView.currentIndex)?.trackKey
+    val trackKey = queueView.playing?.trackKey
     val lyricLines = remember(trackKey, metaRevision) {
         trackKey?.let { key -> parseSyncedLyrics(state.metadataStore.get(key)?.lyrics) }
             ?: emptyList()
@@ -173,7 +174,11 @@ fun PlayerBar(state: AppState) {
                         }
                     }
                 }
-                IconButton(onClick = { state.previous() }, modifier = Modifier.size(40.dp)) {
+                IconButton(
+                    onClick = { state.previous() },
+                    enabled = !previousDisabled,
+                    modifier = Modifier.size(40.dp),
+                ) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous")
                 }
                 FilledIconButton(onClick = { state.togglePlay() }) {

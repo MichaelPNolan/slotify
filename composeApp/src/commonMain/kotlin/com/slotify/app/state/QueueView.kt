@@ -1,9 +1,19 @@
 package com.slotify.app.state
 
-/** Read-only queue snapshot for the Up Next sheet. */
+/**
+ * Read-only snapshot for the Up Next sheet.
+ *
+ * [playing] is what is actually playing — the queue row when live, or the
+ * log row while browsing history. [logAhead] holds play-log entries after the
+ * playing one (in play order; the last is the end-of-log marker, drawn red).
+ * [items]/[currentIndex] keep describing the live queue, frozen while the log
+ * is browsed.
+ */
 data class QueueView(
     val items: List<QueueEntry> = emptyList(),
     val currentIndex: Int = -1,
+    val playing: QueueEntry? = null,
+    val logAhead: List<IndexedValue<QueueEntry>> = emptyList(),
 ) {
     val upcoming: List<IndexedValue<QueueEntry>>
         get() = items.withIndex().filter { it.index > currentIndex }

@@ -119,7 +119,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
     val queueView by state.queueView.collectAsState()
     val activePlId by state.activePlaylistId.collectAsState()
     val currentQueueKey = if (activePlId == playlistId) {
-        queueView.items.getOrNull(queueView.currentIndex)?.trackKey
+        queueView.playing?.trackKey
     } else {
         null
     }
@@ -541,8 +541,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                         row = row,
                         playlistId = playlistId,
                         activePlaylistId = state.activePlaylistId.value,
-                        queueTrackKey = state.queueView.value.items
-                            .getOrNull(state.queueView.value.currentIndex)?.trackKey
+                        queueTrackKey = state.queueView.value.playing?.trackKey
                             ?.takeIf { state.activePlaylistId.value == playlistId },
                         nowPlayingPath = np.path,
                         nowPlayingTitle = np.title,
@@ -561,8 +560,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                     row = row,
                     playlistId = playlistId,
                     activePlaylistId = state.activePlaylistId.value,
-                    queueTrackKey = state.queueView.value.items
-                        .getOrNull(state.queueView.value.currentIndex)?.trackKey
+                    queueTrackKey = state.queueView.value.playing?.trackKey
                         ?.takeIf { state.activePlaylistId.value == playlistId },
                     nowPlayingPath = np.path,
                     nowPlayingTitle = np.title,
@@ -888,7 +886,7 @@ private fun MatchedRow(
     val nowPlaying by state.nowPlaying.collectAsState()
     val queueView by state.queueView.collectAsState()
     val currentQueueKey = if (activePlaylistId == playlistId) {
-        queueView.items.getOrNull(queueView.currentIndex)?.trackKey
+        queueView.playing?.trackKey
     } else {
         null
     }

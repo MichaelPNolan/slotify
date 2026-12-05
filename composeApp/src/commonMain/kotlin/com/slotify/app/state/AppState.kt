@@ -1783,12 +1783,34 @@ class AppState(
     private var queue: List<QueueEntry> = emptyList()
     private var queueIndex: Int = -1
 
+    /** Played-track history (live plays only) — backs previous() as playFromLog. */
+    private var playLog: List<QueueEntry> = emptyList()
+    /** Non-null while browsing/playing the log; the live queue stays frozen. */
+    private var logPos: Int? = null
+    /** TrackKeys the user removed from Up Next — top-ups must not re-add them. */
+    private var removedFromQueue: Set<String> = emptySet()
+
     private val _queueView = MutableStateFlow(QueueView())
     /** Snapshot for the Up Next sheet (queue order + playing index). */
     val queueView: StateFlow<QueueView> = _queueView.asStateFlow()
 
+    private val _previousDisabled = MutableStateFlow(false)
+    /** True at the oldest play-log entry — previous() has nowhere to go. */
+    val previousDisabled: StateFlow<Boolean> = _previousDisabled.asStateFlow()
+
     private fun publishQueue() {
-        _queueView.value = QueueView(queue, queueIndex)
+        val pos = logPos
+        _previousDisabled.value = pos == 0
+        _queueView.value = QueueView(
+            items = queue,
+            currentIndex = queueIndex,
+            playing = if (pos != null) playLog.getOrNull(pos) else queue.getOrNull(queueIndex),
+            logAhead = if (pos != null) {
+                playLog.withIndex().filter { it.index > pos }
+            } else {
+                emptyList()
+            },
+        )
     }
 
     private val _activePlaylistId = MutableStateFlow<String?>(null)
@@ -5337,6 +5359,7 @@ class AppState(
                 .takeIf { it >= 0 } ?: 0
         }
         artistSession = null
+        removedFromQueue = emptySet() // fresh queue session — removals no longer apply
         // Playlists always get a full materialized queue so Up Next shows every
         // remaining track (at least UP_NEXT_MIN_TRACKS when the playlist is long enough).
         // Artist-mode history-only applies to artist/library sessions, not
@@ -5451,7 +5474,9 @@ class AppState(
         if (sourceKeys.isEmpty()) return
         val reordered = if (next == PlaybackMode.SHUFFLE) {
             val rest = sourceKeys.filter { it != currentKey }.shuffled()
-            if (currentKey != null) listOf(currentKey) + rest else rest
+            val head = if (currentKey != null) listOf(currentKey) + rest else rest
+            // Radio keeps its short rolling window (top-ups draw the rest).
+            if (_isRadioMode.value) head.take(UP_NEXT_MIN_TRACKS) else head
         } else {
             sourceKeys
         }
@@ -5623,6 +5648,7 @@ class AppState(
 
     /** Snapshot index + position into [playbackStore] and write playback.json. */
     private fun persistPlaybackProgress() {
+        if (logPos != null) return // position on screen belongs to a log track, not the live queue
         val plId = _activePlaylistId.value ?: return
         val idx = queueIndex
         if (idx !in queue.indices) return
@@ -5872,6 +5898,7 @@ class AppState(
         }
         librarySource = playable
         artistSession = null
+        removedFromQueue = emptySet() // fresh queue session — removals no longer apply
         val entries = playable.map {
             QueueEntry(
                 path = com.slotify.app.data.resolveSymlinkTarget(it.filePath),
@@ -5883,8 +5910,12 @@ class AppState(
         val startEntry = entries.find { it.trackKey == startKey } ?: entries.first()
         queue = when {
             mode.isArtistMode() -> listOf(startEntry)
-            mode == PlaybackMode.SHUFFLE ->
-                listOf(startEntry) + entries.filter { it.trackKey != startEntry.trackKey }.shuffled()
+            mode == PlaybackMode.SHUFFLE -> {
+                val shuffled = entries.filter { it.trackKey != startEntry.trackKey }.shuffled()
+                // Radio materializes only the floor — top-ups draw the rest on the fly.
+                val rest = if (_isRadioMode.value) shuffled.take(UP_NEXT_MIN_TRACKS - 1) else shuffled
+                listOf(startEntry) + rest
+            }
             else -> entries
         }
         queueIndex = queue.indexOfFirst { it.trackKey == startEntry.trackKey }.coerceAtLeast(0)
@@ -5947,14 +5978,21 @@ class AppState(
         persistPlaybackProgress()
     }
 
+    /** Jump to a slot in the played log (Up Next sheet, history browsing). */
+    fun playLogItem(index: Int) {
+        if (index !in playLog.indices) return
+        playLogAt(index)
+    }
+
     /** Drop an upcoming queue entry — never the one currently playing. */
     fun removeQueueItem(index: Int) {
         if (index !in queue.indices || index == queueIndex) return
+        removedFromQueue = removedFromQueue + queue[index].trackKey
         queue = queue.toMutableList().also { it.removeAt(index) }
         if (index < queueIndex) queueIndex--
         publishQueue()
         kickRadioLookahead()
-        topUpShufflePlaylist()
+        topUpShufflePlaylist(currentSourceKeys())
     }
 
     /** Reorder the queue from the Up Next sheet; the playing item keeps its slot. */
@@ -5971,15 +6009,37 @@ class AppState(
     }
 
     /**
-     * Shuffle + playlist: keep at least [UP_NEXT_MIN_TRACKS] tracks ahead of the
-     * playhead by recycling the oldest played entries to the back of the queue.
-     * No-op for other modes/sources or when the floor is already met.
+     * Keep at least [UP_NEXT_MIN_TRACKS] tracks ahead of the playhead.
+     * [pool] is the source's full track-key list (playlist rows / library /
+     * album): unqueued keys are appended — unplayed first — and once the pool
+     * is fully queued, played entries are recycled to the back instead.
+     * No-op outside SHUFFLE or when the floor is already met.
      */
-    private fun topUpShufflePlaylist() {
+    private fun topUpShufflePlaylist(pool: List<String>) {
         if (_playbackMode.value != PlaybackMode.SHUFFLE) return
-        if (_activePlaylistId.value == null) return
+        if (pool.isEmpty() || queue.isEmpty()) return
         val need = UP_NEXT_MIN_TRACKS - (queue.lastIndex - queueIndex)
-        if (need <= 0 || queueIndex <= 0) return
+        if (need <= 0) return
+        val queued = queue.mapTo(HashSet()) { it.trackKey }
+        val skipped = markedSkipKeys()
+        val fresh = pool.filter {
+            it !in queued && it !in removedFromQueue && it !in skipped &&
+                !quarantine.contains(it.removePrefix("lib:"))
+        }
+        if (fresh.isNotEmpty()) {
+            val played = _playedKeys.value
+            val picks = fresh.shuffled()
+                .sortedBy { k -> k.removePrefix("lib:") in played }
+                .take(need)
+                .mapNotNull { queueEntryForKey(it) }
+            if (picks.isNotEmpty()) {
+                queue = queue + picks
+                publishQueue()
+                return
+            }
+        }
+        // Pool fully queued (playlist/album) — recycle played history to the back.
+        if (queueIndex <= 0) return
         val recycle = queue.take(queueIndex).take(need)
         queue = queue.drop(recycle.size) + recycle
         queueIndex -= recycle.size
@@ -5987,8 +6047,33 @@ class AppState(
     }
 
     private fun advance(delta: Int, auto: Boolean) {
+        // playFromLog: step through history before touching the live queue.
+        if (delta > 0 && logPos != null) {
+            val next = logPos!! + 1
+            if (next <= playLog.lastIndex) {
+                playLogAt(next)
+                return
+            }
+            logPos = null // caught up with live → continue into the queue
+        }
+        if (delta < 0) {
+            val log = playLog
+            val cur = logPos
+            when {
+                cur != null && cur > 0 -> {
+                    playLogAt(cur - 1)
+                    return
+                }
+                cur != null -> return // oldest log entry — nowhere further back
+                log.size >= 2 -> { // enter history one step behind the live track
+                    playLogAt(log.lastIndex - 1)
+                    return
+                }
+                else -> { /* no history → old queue step-back below */ }
+            }
+        }
         if (queue.isEmpty()) return
-        if (delta > 0) topUpShufflePlaylist()
+        if (delta > 0) topUpShufflePlaylist(currentSourceKeys())
         val mode = _playbackMode.value
         // Artist session only owns the **library/artist** queue. Playlists
         // always walk the materialized list so Up Next / next() keep working.
@@ -6122,8 +6207,10 @@ class AppState(
 
     private fun playAt(index: Int, seekToMs: Long = 0L) {
         val entry = queue.getOrNull(index) ?: return
+        logPos = null // a live play leaves log-browsing mode
+        if (playLog.lastOrNull()?.trackKey != entry.trackKey) playLog = playLog + entry
         queueIndex = index
-        topUpShufflePlaylist()
+        topUpShufflePlaylist(currentSourceKeys())
         publishQueue()
         markPlayed(entry)
         _nowPlaying.value = NowPlaying(entry.title, entry.artist, entry.path)
@@ -6159,6 +6246,25 @@ class AppState(
                 player.seekTo(seekToMs)
             }
         }
+    }
+
+    /**
+     * Play a track from the played log (previous-button history) without
+     * touching the live queue: queue/index stay frozen, nothing is appended
+     * to the log (a log replay must not extend the log), and progress is not
+     * persisted (saved position belongs to the live queue, not this track).
+     */
+    private fun playLogAt(index: Int) {
+        val entry = playLog.getOrNull(index) ?: return
+        logPos = index
+        markPlayed(entry)
+        _nowPlaying.value = NowPlaying(entry.title, entry.artist, entry.path)
+        intentionalPause = false
+        playIntentAtMs = nowMs()
+        applyLoudnessToPlayer(entry.path)
+        player.load(entry.path, startPaused = false)
+        kickPlaybackMetadata(entry)
+        publishQueue()
     }
 
     // ── Volume ───────────────────────────────────────────────────────

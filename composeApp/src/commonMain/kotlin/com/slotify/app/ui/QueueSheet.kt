@@ -66,7 +66,7 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f),
                 )
-                val up = queue.upcoming.size
+                val up = queue.logAhead.size + queue.upcoming.size
                 Text(
                     text = if (up == 1) "1 track" else "$up tracks",
                     style = MaterialTheme.typography.bodySmall,
@@ -88,14 +88,16 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                 )
             }
             HorizontalDivider()
-            if (queue.items.isEmpty()) {
+            if (queue.items.isEmpty() && queue.logAhead.isEmpty()) {
                 Text(
                     text = "Queue is empty",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(16.dp),
                 )
-            } else if (queue.upcoming.isEmpty() && queue.currentIndex >= queue.items.lastIndex) {
+            } else if (queue.logAhead.isEmpty() && queue.upcoming.isEmpty() &&
+                queue.currentIndex >= queue.items.lastIndex
+            ) {
                 Text(
                     text = "End of queue",
                     style = MaterialTheme.typography.bodyMedium,
@@ -108,7 +110,7 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                         .fillMaxWidth()
                         .heightIn(max = 420.dp),
                 ) {
-                    val current = queue.items.getOrNull(queue.currentIndex)
+                    val current = queue.playing
                     if (current != null) {
                         item(key = "now") {
                             val chip = if (chipsEnabled) {
@@ -125,6 +127,20 @@ fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
                                 onClick = {},
                             )
                         }
+                    }
+                    // Played-log rows while browsing history; the last one is
+                    // the end-of-log marker (red) before the live queue resumes.
+                    items(queue.logAhead, key = { "log${it.index}" }) { (logIndex, entry) ->
+                        val isLogEnd = logIndex == queue.logAhead.last().index
+                        QueueRow(
+                            title = entry.title,
+                            artist = entry.artist,
+                            isPlaying = false,
+                            isLogEnd = isLogEnd,
+                            onClick = { state.playLogItem(logIndex) },
+                        )
+                    }
+                    if (queue.upcoming.isNotEmpty()) {
                         item(key = "hdr") {
                             Text(
                                 text = "Next",
@@ -182,6 +198,7 @@ private fun QueueRow(
     isPlaying: Boolean,
     chip: Int? = null,
     pending: Boolean = false,
+    isLogEnd: Boolean = false,
     onClick: () -> Unit,
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
@@ -207,6 +224,8 @@ private fun QueueRow(
                 text = title,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (isLogEnd) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
