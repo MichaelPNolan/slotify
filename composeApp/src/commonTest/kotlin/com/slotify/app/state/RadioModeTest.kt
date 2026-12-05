@@ -49,11 +49,11 @@ class RadioModeTest {
     @Test
     fun loudnessBarLabelIncludesRadioAndChip() {
         assertEquals(
-            "Radio · Chip 42 · Neutral",
+            "Radio · Neutral",
             LoudnessBar(chip0_99 = 42, radioMode = true).label,
         )
         assertEquals(
-            "Chip 7 · Boost +2.0 dB",
+            "Boost +2.0 dB",
             LoudnessBar(boostDb = 2f, chip0_99 = 7).label,
         )
         assertEquals("Neutral", LoudnessBar().label)

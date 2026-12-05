@@ -21,8 +21,12 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,9 +36,12 @@ import com.slotify.app.loudness.supportsLoudnessBalance
 import com.slotify.app.state.AppState
 import com.slotify.app.state.loudnessTargetPlaylistId
 import com.slotify.app.state.showLoudnessAnalyseButton
+import kotlinx.coroutines.delay
 
 /**
- * Always-visible volume control (every tab). Right of the half-width slider:
+ * Volume control (every tab). The slider is hidden behind the volume icon
+ * (tap to reveal, auto-hides after ~4s idle) so stray taps cannot drag the
+ * volume down. Right of the slider:
  * - Playing → loudness remedy text with a live “reduction” bar behind it
  *   (Android Visualizer peak vs limiter threshold; 0 when idle).
  * - Paused → Analyse loudness / Stop analysis.
@@ -48,6 +55,15 @@ fun VolumeControl(state: AppState) {
     val activePlaylistId by state.activePlaylistId.collectAsState()
     val loudnessStatus by state.loudnessStatus.collectAsState()
     val reduction by state.player.reductionMeter.collectAsState()
+
+    var sliderVisible by remember { mutableStateOf(false) }
+    var sliderTouch by remember { mutableStateOf(0) }
+    LaunchedEffect(sliderVisible, sliderTouch) {
+        if (sliderVisible) {
+            delay(4_000)
+            sliderVisible = false
+        }
+    }
 
     // Prefer the open playlist detail over last-played (user opened AusCockRock
     // but playback was still Thai Orathai — old bug analysed the wrong list).
@@ -91,32 +107,38 @@ fun VolumeControl(state: AppState) {
                 .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = {
-                state.setVolume(if (volume > 0f) 0f else 1f)
-            }) {
+            IconButton(onClick = { sliderVisible = !sliderVisible }) {
                 Icon(
                     imageVector = if (volume <= 0.001f) {
                         Icons.AutoMirrored.Filled.VolumeOff
                     } else {
                         Icons.AutoMirrored.Filled.VolumeUp
                     },
-                    contentDescription = if (volume <= 0.001f) "Unmute" else "Mute",
+                    contentDescription = if (sliderVisible) "Hide volume" else "Show volume",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Spacer(Modifier.width(4.dp))
-            Slider(
-                value = volume,
-                onValueChange = { state.setVolume(it, persist = false) },
-                onValueChangeFinished = { state.setVolume(state.volume.value, persist = true) },
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = "${(volume * 100).toInt()}%",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.width(40.dp),
-            )
+            if (sliderVisible) {
+                Spacer(Modifier.width(4.dp))
+                Slider(
+                    value = volume,
+                    onValueChange = {
+                        sliderTouch++
+                        state.setVolume(it, persist = false)
+                    },
+                    onValueChangeFinished = {
+                        sliderTouch++
+                        state.setVolume(state.volume.value, persist = true)
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    text = "${(volume * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(40.dp),
+                )
+            }
             if (showAnalyse) {
                 TextButton(
                     onClick = {

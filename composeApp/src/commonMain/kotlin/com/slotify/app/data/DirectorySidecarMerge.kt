@@ -21,11 +21,14 @@ fun MetadataStore.importSidecarSong(
  * Keys: `lib:<absolute path>` — same identity library UI uses.
  */
 fun MetadataStore.importDirectorySidecar(dir: java.io.File): Int {
-    val sidecar = readDirectorySidecar(dir) ?: return 0
+    val sidecar = runCatching { readDirectorySidecar(dir) }.getOrNull() ?: return 0
     var n = 0
     for ((name, song) in sidecar.songs) {
-        val path = java.io.File(dir, name).absolutePath
-        if (importSidecarSong("lib:$path", song)) n++
+        // One bad name/path must not abort the whole scan (nicotine trees).
+        runCatching {
+            val path = java.io.File(dir, name).absolutePath
+            if (importSidecarSong("lib:$path", song)) n++
+        }
     }
     return n
 }

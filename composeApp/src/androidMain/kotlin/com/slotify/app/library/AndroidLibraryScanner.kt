@@ -3,6 +3,7 @@ package com.slotify.app.library
 import com.slotify.app.model.LocalTrack
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import android.media.MediaMetadataRetriever
@@ -21,17 +22,39 @@ class AndroidLibraryScanner(
     private val audioExtensions: Set<String> = AUDIO_EXTENSIONS,
 ) : LibraryScanner {
 
+    private companion object {
+        /** jaudiotagger / MediaMetadataRetriever can hang on corrupt files. */
+        const val TAG_READ_TIMEOUT_MS = 8_000L
+    }
+
     override suspend fun scan(roots: List<String>, onProgress: (String) -> Unit): List<LocalTrack> =
         withContext(Dispatchers.IO) {
             // Same normalization as desktop: overlapping roots (/sdcard vs
             // /storage/emulated/0, Music + Music/Slotify) must not double-count.
             val files = collectAudioFiles(roots, audioExtensions, skipHidden = false)
-            files.mapIndexed { i, file ->
-                if (i % 25 == 0 || i == files.lastIndex) {
-                    onProgress("Reading tags (${i + 1}/${files.size}): ${file.name}")
-                }
-                readFileTags(file)
+            val out = ArrayList<LocalTrack>(files.size)
+            files.forEachIndexed { i, file ->
+                // Announce *before* the read so a hang is visible; then
+                // bump again after so “(n/N)” is never stuck on a finished file.
+                onProgress("Reading tags (${i + 1}/${files.size}): ${file.name}")
+                val track = withTimeoutOrNull(TAG_READ_TIMEOUT_MS) {
+                    runCatching { readFileTags(file) }.getOrNull()
+                } ?: runCatching {
+                    // Timeout or throw — filename-axis fallback so the row still indexes.
+                    val parsed = parseFilename(file.name)
+                    LocalTrack(
+                        filePath = runCatching { file.canonicalFile.absolutePath }
+                            .getOrDefault(file.absolutePath),
+                        title = parsed.title,
+                        artist = parsed.artist,
+                        fileFormat = file.extension.lowercase(),
+                        fileSizeBytes = runCatching { file.length() }.getOrDefault(0L),
+                    )
+                }.getOrNull()
+                if (track != null) out += track
+                onProgress("Reading tags (${i + 1}/${files.size})…")
             }
+            out
         }
 
     override suspend fun readTrack(path: String): LocalTrack? = withContext(Dispatchers.IO) {

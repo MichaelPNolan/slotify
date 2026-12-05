@@ -2241,9 +2241,20 @@ class AppState(
      * picked folders are never dropped (sidecars/fingerprints are keyed by
      * path and are not rewritten by scan).
      */
+    private var scanRunning = false
+
     fun scanLibrary(rootsOverride: List<String>? = null) {
-        if (_scanStatus.value?.startsWith("Scanning") == true) return
-        scope.launch { runScanAndMatch(rootsOverride) }
+        // Guard on a real flag — progress text changes (“Reading tags…”) so
+        // startsWith("Scanning") let a second scan start and leave the status stuck.
+        if (scanRunning) return
+        scope.launch {
+            scanRunning = true
+            try {
+                runScanAndMatch(rootsOverride)
+            } finally {
+                scanRunning = false
+            }
+        }
     }
 
     /** Scan configured roots (or [rootsOverride]), persist the index, rematch. */
@@ -2260,10 +2271,12 @@ class AppState(
         } else {
             "Scanning ${roots.size} folder(s)…"
         }
+        _scanStatus.value = "Reading tags…"
         val result = runCatching {
             scanner.scan(roots) { line -> _scanStatus.value = line }
         }
         result.onSuccess { tracks ->
+            _scanStatus.value = "Indexing ${tracks.size} file(s)…"
             // Corrupt (quarantined) files stay out of the index; a replaced or
             // fixed copy (size/mtime changed) rehabilitates and re-enters.
             val quarantineSizeBefore = quarantine.all.size
@@ -2359,13 +2372,22 @@ class AppState(
         }
     }
 
-    /** Open a folder picker and scan only that subtree (merge into library). */
+    /**
+     * Open a folder picker and scan only that subtree (merge into library).
+     * The SAF picker uses runBlocking on Android — must not run on the main
+     * thread or the permission dialog result deadlocks/crashes the Activity.
+     */
     fun scanPickedFolder() {
-        if (_scanStatus.value?.startsWith("Scanning") == true) return
+        if (scanRunning) return
         val initial = _settings.value.libraryRoots.firstOrNull()
-        val path = pickDirectory(initial) ?: return
-        if (path.isBlank()) return
-        scanLibrary(listOf(path))
+        scope.launch {
+            val path = withContext(Dispatchers.IO) {
+                runCatching { pickDirectory(initial) }.getOrNull()
+            }
+            if (path.isNullOrBlank()) return@launch
+            if (path.isBlank()) return@launch
+            scanLibrary(listOf(path))
+        }
     }
 
     // ── YouTube fetch (unmatched tracks → local file) ────────────────
@@ -5932,6 +5954,7 @@ class AppState(
         if (index < queueIndex) queueIndex--
         publishQueue()
         kickRadioLookahead()
+        topUpShufflePlaylist()
     }
 
     /** Reorder the queue from the Up Next sheet; the playing item keeps its slot. */
@@ -5947,8 +5970,25 @@ class AppState(
         publishQueue()
     }
 
+    /**
+     * Shuffle + playlist: keep at least [UP_NEXT_MIN_TRACKS] tracks ahead of the
+     * playhead by recycling the oldest played entries to the back of the queue.
+     * No-op for other modes/sources or when the floor is already met.
+     */
+    private fun topUpShufflePlaylist() {
+        if (_playbackMode.value != PlaybackMode.SHUFFLE) return
+        if (_activePlaylistId.value == null) return
+        val need = UP_NEXT_MIN_TRACKS - (queue.lastIndex - queueIndex)
+        if (need <= 0 || queueIndex <= 0) return
+        val recycle = queue.take(queueIndex).take(need)
+        queue = queue.drop(recycle.size) + recycle
+        queueIndex -= recycle.size
+        publishQueue()
+    }
+
     private fun advance(delta: Int, auto: Boolean) {
         if (queue.isEmpty()) return
+        if (delta > 0) topUpShufflePlaylist()
         val mode = _playbackMode.value
         // Artist session only owns the **library/artist** queue. Playlists
         // always walk the materialized list so Up Next / next() keep working.
@@ -6083,6 +6123,7 @@ class AppState(
     private fun playAt(index: Int, seekToMs: Long = 0L) {
         val entry = queue.getOrNull(index) ?: return
         queueIndex = index
+        topUpShufflePlaylist()
         publishQueue()
         markPlayed(entry)
         _nowPlaying.value = NowPlaying(entry.title, entry.artist, entry.path)
@@ -6203,6 +6244,7 @@ class AppState(
         _loudnessBar.value = LoudnessBar(
             boostDb = boost,
             limiting = limiting,
+            thresholdDb = threshold,
             chip0_99 = chipOrNull(track),
             radioMode = radioActive,
         )

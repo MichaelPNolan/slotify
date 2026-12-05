@@ -83,21 +83,25 @@ fun collectAudioFiles(
     for (root in distinctLibraryRoots(roots)) {
         val dir = File(root)
         if (!dir.isDirectory) continue
-        dir.walkTopDown()
-            .onEnter { entry ->
-                if (skipHidden && entry.name.startsWith(".")) return@onEnter false
-                entry.canRead()
-            }
-            .filter { f ->
-                f.isFile &&
-                    !isAppleDoubleName(f.name) &&
-                    (!skipHidden || !f.name.startsWith(".")) &&
-                    f.extension.lowercase() in audioExtensions
-            }
-            .forEach { f ->
-                val canonical = runCatching { f.canonicalFile }.getOrDefault(f)
-                byPath.putIfAbsent(canonical.absolutePath, canonical)
-            }
+        // walkTopDown can throw SecurityException on scoped-storage subdirs
+        // (e.g. after picking a SAF tree and using a raw File path) — skip.
+        runCatching {
+            dir.walkTopDown()
+                .onEnter { entry ->
+                    if (skipHidden && entry.name.startsWith(".")) return@onEnter false
+                    runCatching { entry.canRead() }.getOrDefault(false)
+                }
+                .filter { f ->
+                    f.isFile &&
+                        !isAppleDoubleName(f.name) &&
+                        (!skipHidden || !f.name.startsWith(".")) &&
+                        f.extension.lowercase() in audioExtensions
+                }
+                .forEach { f ->
+                    val canonical = runCatching { f.canonicalFile }.getOrDefault(f)
+                    byPath.putIfAbsent(canonical.absolutePath, canonical)
+                }
+        }
     }
     return byPath.values.toList()
 }

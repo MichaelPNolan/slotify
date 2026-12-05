@@ -18,15 +18,16 @@ class LoudnessBarTest {
     }
 
     @Test
-    fun limitingAlone() {
-        assertEquals("Limiting", LoudnessBar(limiting = true).label)
+    fun limitingShowsThreshold() {
+        assertEquals("Limiting 0.0 dB", LoudnessBar(limiting = true).label)
+        assertEquals("Limiting −1.0 dB", LoudnessBar(limiting = true, thresholdDb = -1f).label)
     }
 
     @Test
     fun bothWhenBoostAndLimiter() {
         assertEquals(
-            "Boost +2.0 · Limiting",
-            LoudnessBar(boostDb = 2f, limiting = true).label,
+            "Boost +2.0 · Limiting −1.0 dB",
+            LoudnessBar(boostDb = 2f, limiting = true, thresholdDb = -1f).label,
         )
     }
 
@@ -43,8 +44,8 @@ class LoudnessBarTest {
     fun customCutShowsCutNotNeutral() {
         assertEquals("Cut −3.5 dB", LoudnessBar(boostDb = -3.5f).label)
         assertEquals(
-            "Cut −6.0 · Limiting",
-            LoudnessBar(boostDb = -6f, limiting = true).label,
+            "Cut −6.0 · Limiting −3.0 dB",
+            LoudnessBar(boostDb = -6f, limiting = true, thresholdDb = -3f).label,
         )
     }
 
@@ -64,13 +65,13 @@ class LoudnessBarTest {
 
     @Test
     fun chipAndRadioPrefixLabel() {
-        assertEquals("Chip 50 · Neutral", LoudnessBar(chip0_99 = 50).label)
+        assertEquals("Neutral", LoudnessBar(chip0_99 = 50).label)
         assertEquals(
             "Radio · Neutral",
             LoudnessBar(radioMode = true).label,
         )
         assertEquals(
-            "Radio · Chip 10 · Boost +1.0 dB",
+            "Radio · Boost +1.0 dB",
             LoudnessBar(boostDb = 1f, chip0_99 = 10, radioMode = true).label,
         )
     }

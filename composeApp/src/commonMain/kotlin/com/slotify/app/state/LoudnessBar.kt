@@ -25,11 +25,13 @@ fun gainReductionDb(peakDb: Float, thresholdDb: Float, ratio: Float): Float {
  *
  * [balanceOff] — Settings → Loudness balance is disabled (nothing is applied).
  * [boostDb] may be negative (Custom cut); positive is makeup boost.
+ * [thresholdDb] — limiter ceiling shown with “Limiting” (dBFS, ≤ 0).
  * [chip0_99] — stored 0–99 chip when the current track has been analysed.
  */
 data class LoudnessBar(
     val boostDb: Float = 0f,
     val limiting: Boolean = false,
+    val thresholdDb: Float = 0f,
     val balanceOff: Boolean = false,
     val chip0_99: Int? = null,
     val radioMode: Boolean = false,
@@ -38,17 +40,17 @@ data class LoudnessBar(
         get() {
             val core = when {
                 balanceOff -> "Balance off"
-                boostDb > 0.05f && limiting -> "Boost +${fmt(boostDb)} · Limiting"
+                boostDb > 0.05f && limiting ->
+                    "Boost +${fmt(boostDb)} · Limiting ${fmtSigned(thresholdDb)} dB"
                 boostDb > 0.05f -> "Boost +${fmt(boostDb)} dB"
-                boostDb < -0.05f && limiting -> "Cut −${fmt(-boostDb)} · Limiting"
+                boostDb < -0.05f && limiting ->
+                    "Cut −${fmt(-boostDb)} · Limiting ${fmtSigned(thresholdDb)} dB"
                 boostDb < -0.05f -> "Cut −${fmt(-boostDb)} dB"
-                limiting -> "Limiting"
+                limiting -> "Limiting ${fmtSigned(thresholdDb)} dB"
                 else -> "Neutral"
             }
-            val chip = chip0_99?.let { "Chip $it" }
             val parts = listOfNotNull(
                 if (radioMode) "Radio" else null,
-                chip,
                 core,
             )
             return parts.joinToString(" · ")
@@ -65,5 +67,9 @@ data class LoudnessBar(
             }
             return "$whole.$tenths"
         }
+
+        /** Signed variant for thresholds: −1 → "−1.0", 0 → "0.0". */
+        internal fun fmtSigned(db: Float): String =
+            if (db < 0f) "−${fmt(-db)}" else fmt(db)
     }
 }
