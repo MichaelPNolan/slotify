@@ -249,194 +249,57 @@ fun LibraryScreen(state: AppState) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f, fill = true)) {
-                Text(
-                    text = "Library",
-                    style = MaterialTheme.typography.headlineSmall,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = when (mode) {
-                        LibraryMode.TRACKS ->
-                            "${base.size} file(s)" +
-                                if (query.isNotBlank()) " · ${filtered.size} match(es)" else ""
-                        LibraryMode.DIRECTORY -> {
-                            val untagged = remember(base) { base.count { it.needsTagWrite() } }
-                            if (dirSelectMode) {
-                                "${dirSelected.size} selected"
-                            } else {
-                                "${base.size} file(s)" +
-                                    if (untagged > 0) " · $untagged untagged" else ""
-                            }
-                        }
-                        LibraryMode.ARTISTS -> when {
-                            selectedAlbum != null -> "Album"
-                            selectedArtist != null -> selectedArtist!!
-                            else -> {
-                                val n = remember(base, browseArtRev) {
-                                    groupLibraryByArtist(base).size
-                                }
-                                "$n artist(s)"
-                            }
-                        }
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (mode == LibraryMode.ARTISTS && (selectedArtist != null || selectedAlbum != null)) {
-                IconButton(onClick = {
-                    // Drop the search so a list query cannot hide the next level.
-                    query = ""
-                    if (selectedAlbum != null) selectedAlbum = null else selectedArtist = null
-                }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-            }
-            // Compact header: Radio only (Find current = tap playing row; Scan lives in Settings).
-            if (mode == LibraryMode.TRACKS) {
-                FilledTonalButton(
-                    onClick = { state.startRadioMode() },
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = 10.dp,
-                        vertical = 6.dp,
-                    ),
-                ) {
-                    Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Radio", maxLines = 1, softWrap = false)
-                }
-            }
-        }
+        LibraryHeader(
+            mode = mode,
+            base = base,
+            query = query,
+            filteredSize = filtered.size,
+            dirSelectMode = dirSelectMode,
+            dirSelected = dirSelected,
+            selectedArtist = selectedArtist,
+            selectedAlbum = selectedAlbum,
+            browseArtRev = browseArtRev,
+            onBack = {
+                // Drop the search so a list query cannot hide the next level.
+                query = ""
+                if (selectedAlbum != null) selectedAlbum = null else selectedArtist = null
+            },
+            onRadio = { state.startRadioMode() },
+        )
 
-        // Tracks | Artists | Folders | search toggle (field expands under this row).
-        // fillMaxWidth is required so the trailing search icon stays pinned right
-        // (weight(1f) on the spacer is a no-op in a wrap-content Row).
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            FilterChip(
-                selected = mode == LibraryMode.TRACKS,
-                onClick = {
-                    mode = LibraryMode.TRACKS
-                    selectedArtist = null
-                    selectedAlbum = null
-                    query = ""
-                    searchOpen = false
-                },
-                label = { Text("Tracks") },
-            )
-            FilterChip(
-                selected = mode == LibraryMode.ARTISTS,
-                onClick = {
-                    mode = LibraryMode.ARTISTS
-                    selectedArtist = null
-                    selectedAlbum = null
-                    query = ""
-                    searchOpen = false
-                },
-                label = { Text("Artists") },
-            )
-            FilterChip(
-                selected = mode == LibraryMode.DIRECTORY,
-                onClick = {
-                    mode = LibraryMode.DIRECTORY
-                    selectedArtist = null
-                    selectedAlbum = null
-                    query = ""
-                    searchOpen = false
-                    exitDirSelect()
-                },
-                label = { Text("Folders") },
-            )
-            if (mode == LibraryMode.DIRECTORY) {
-                FilterChip(
-                    selected = dirSelectMode,
-                    onClick = {
-                        dirSelectMode = !dirSelectMode
-                        dirSelected = emptySet()
-                    },
-                    label = {
-                        Text(
-                            if (dirSelectMode) {
-                                if (dirSelected.isEmpty()) "Selecting…"
-                                else "Selected ${dirSelected.size}"
-                            } else {
-                                "Select"
-                            },
-                        )
-                    },
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = {
-                    searchOpen = !searchOpen
-                    if (!searchOpen) query = ""
-                },
-                modifier = Modifier.size(40.dp),
-            ) {
-                Icon(
-                    imageVector = if (searchOpen) Icons.Default.Close else Icons.Default.Search,
-                    contentDescription = if (searchOpen) "Close search" else "Search",
-                    tint = MaterialTheme.colorScheme.primary,
-                )
-            }
-        }
+        LibraryModeBar(
+            mode = mode,
+            dirSelectMode = dirSelectMode,
+            dirSelected = dirSelected,
+            searchOpen = searchOpen,
+            onSelectMode = { m ->
+                mode = m
+                selectedArtist = null
+                selectedAlbum = null
+                query = ""
+                searchOpen = false
+                if (m == LibraryMode.DIRECTORY) exitDirSelect()
+            },
+            onToggleSelect = {
+                dirSelectMode = !dirSelectMode
+                dirSelected = emptySet()
+            },
+            onToggleSearch = {
+                searchOpen = !searchOpen
+                if (!searchOpen) query = ""
+            },
+        )
 
-        scanStatus?.let { status ->
-            Text(
-                text = status,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp),
-            )
-            if (status.startsWith("Scanning") || status.startsWith("Reading")) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
-            }
-        }
+        LibraryScanStatus(scanStatus)
 
         if (searchOpen) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                placeholder = {
-                    Text(
-                        when {
-                            mode == LibraryMode.ARTISTS && selectedAlbum != null -> "Search tracks"
-                            mode == LibraryMode.ARTISTS && selectedArtist != null -> "Search albums"
-                            mode == LibraryMode.ARTISTS -> "Search artists"
-                            mode == LibraryMode.DIRECTORY -> "Search folder, title, or artist"
-                            else -> "Search title or artist"
-                        },
-                    )
-                },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
+            LibrarySearchField(
+                query = query,
+                mode = mode,
+                selectedArtist = selectedArtist,
+                selectedAlbum = selectedAlbum,
+                onQueryChange = { query = it },
+                onClear = { query = "" },
             )
         }
 
@@ -844,6 +707,213 @@ fun LibraryScreen(state: AppState) {
         )
     }
 }
+
+
+// ── Library chrome (view-only extraction — no logic moves) ──────────────
+
+@Composable
+private fun LibraryHeader(
+    mode: LibraryMode,
+    base: List<LocalTrack>,
+    query: String,
+    filteredSize: Int,
+    dirSelectMode: Boolean,
+    dirSelected: Set<String>,
+    selectedArtist: String?,
+    selectedAlbum: String?,
+    browseArtRev: Int,
+    onBack: () -> Unit,
+    onRadio: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f, fill = true)) {
+            Text(
+                text = "Library",
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = when (mode) {
+                    LibraryMode.TRACKS ->
+                        "${base.size} file(s)" +
+                            if (query.isNotBlank()) " · $filteredSize match(es)" else ""
+                    LibraryMode.DIRECTORY -> {
+                        val untagged = remember(base) { base.count { it.needsTagWrite() } }
+                        if (dirSelectMode) {
+                            "${dirSelected.size} selected"
+                        } else {
+                            "${base.size} file(s)" +
+                                if (untagged > 0) " · $untagged untagged" else ""
+                        }
+                    }
+                    LibraryMode.ARTISTS -> when {
+                        selectedAlbum != null -> "Album"
+                        selectedArtist != null -> selectedArtist!!
+                        else -> {
+                            val n = remember(base, browseArtRev) {
+                                groupLibraryByArtist(base).size
+                            }
+                            "$n artist(s)"
+                        }
+                    }
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (mode == LibraryMode.ARTISTS && (selectedArtist != null || selectedAlbum != null)) {
+            IconButton(onClick = { onBack() }) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+            }
+        }
+        // Compact header: Radio only (Find current = tap playing row; Scan lives in Settings).
+        if (mode == LibraryMode.TRACKS) {
+            FilledTonalButton(
+                onClick = { onRadio() },
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                    horizontal = 10.dp,
+                    vertical = 6.dp,
+                ),
+            ) {
+                Icon(Icons.Default.Shuffle, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Radio", maxLines = 1, softWrap = false)
+            }
+        }
+    }
+
+}
+
+@Composable
+private fun LibraryModeBar(
+    mode: LibraryMode,
+    dirSelectMode: Boolean,
+    dirSelected: Set<String>,
+    searchOpen: Boolean,
+    onSelectMode: (LibraryMode) -> Unit,
+    onToggleSelect: () -> Unit,
+    onToggleSearch: () -> Unit,
+) {
+    // Tracks | Artists | Folders | search toggle (field expands under this row).
+    // fillMaxWidth is required so the trailing search icon stays pinned right
+    // (weight(1f) on the spacer is a no-op in a wrap-content Row).
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilterChip(
+            selected = mode == LibraryMode.TRACKS,
+            onClick = { onSelectMode(LibraryMode.TRACKS) },
+            label = { Text("Tracks") },
+        )
+        FilterChip(
+            selected = mode == LibraryMode.ARTISTS,
+            onClick = { onSelectMode(LibraryMode.ARTISTS) },
+            label = { Text("Artists") },
+        )
+        FilterChip(
+            selected = mode == LibraryMode.DIRECTORY,
+            onClick = { onSelectMode(LibraryMode.DIRECTORY) },
+            label = { Text("Folders") },
+        )
+        if (mode == LibraryMode.DIRECTORY) {
+            FilterChip(
+                selected = dirSelectMode,
+                onClick = { onToggleSelect() },
+                label = {
+                    Text(
+                        if (dirSelectMode) {
+                            if (dirSelected.isEmpty()) "Selecting…"
+                            else "Selected ${dirSelected.size}"
+                        } else {
+                            "Select"
+                        },
+                    )
+                },
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(
+            onClick = { onToggleSearch() },
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                imageVector = if (searchOpen) Icons.Default.Close else Icons.Default.Search,
+                contentDescription = if (searchOpen) "Close search" else "Search",
+                tint = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+
+}
+
+@Composable
+private fun LibraryScanStatus(scanStatus: String?) {
+    scanStatus?.let { status ->
+        Text(
+            text = status,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        if (status.startsWith("Scanning") || status.startsWith("Reading")) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 4.dp))
+        }
+    }
+
+}
+
+@Composable
+private fun LibrarySearchField(
+    query: String,
+    mode: LibraryMode,
+    selectedArtist: String?,
+    selectedAlbum: String?,
+    onQueryChange: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { onQueryChange(it) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = {
+                Text(
+                    when {
+                        mode == LibraryMode.ARTISTS && selectedAlbum != null -> "Search tracks"
+                        mode == LibraryMode.ARTISTS && selectedArtist != null -> "Search albums"
+                        mode == LibraryMode.ARTISTS -> "Search artists"
+                        mode == LibraryMode.DIRECTORY -> "Search folder, title, or artist"
+                        else -> "Search title or artist"
+                    },
+                )
+            },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { onClear() }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+            singleLine = true,
+        )
+
+}
+
 
 // ── Hierarchical folder browser (file-management style) ──────────────
 
