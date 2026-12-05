@@ -61,17 +61,11 @@ import com.slotify.app.ui.LegalDisclaimerDialog
 @Composable
 fun SettingsScreen(state: AppState) {
     val settings by state.settings.collectAsState()
-    val scanStatus by state.scanStatus.collectAsState()
-    val importStatus by state.importStatus.collectAsState()
     val library by state.library.collectAsState()
     val fixNames by state.fixNames.collectAsState()
 
-    var newRoot by remember { mutableStateOf("") }
-    var playlistUrl by remember { mutableStateOf("") }
     var showLegalNotice by remember { mutableStateOf(false) }
     var showDeleteMarked by remember { mutableStateOf(false) }
-    var showYtDlpLegal by remember { mutableStateOf(false) }
-    var showAltLegal by remember { mutableStateOf(false) }
     var showDownloadFolderPicker by remember { mutableStateOf(false) }
     val markedForDelete = library.count { it.mark == RowMark.DELETE }
 
@@ -91,712 +85,37 @@ fun SettingsScreen(state: AppState) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-
-                // ── Import playlist URL ──────────────────────────────────────
-                SectionTitle("Import playlist URL")
-                OutlinedTextField(
-                    value = playlistUrl,
-                    onValueChange = { playlistUrl = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("https://open.spotify.com/playlist/…") },
-                    singleLine = true,
-                    supportingText = {
-                        Text("Metadata only — never Spotify audio. Public playlists need no sign-in")
-                    },
-                )
-                OutlinedButton(
-                    onClick = { state.importFromSpotifyUrl(playlistUrl.trim()) },
-                    enabled = playlistUrl.isNotBlank(),
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Import this playlist") }
-                importStatus?.let { status ->
-                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-
+                ImportPlaylistUrlSection(state)
                 HorizontalDivider()
-
-                // ── Library ──────────────────────────────────────────────────
-                SectionTitle("Music library (${library.size} indexed)")
-                Text(
-                    text = "Folders scanned for matching. On Android use the same kind of roots " +
-                        "as desktop (e.g. /sdcard/Music on Android) — Slotify’s own folder is " +
-                        "under Music and is included automatically after you copy files there.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                LibrarySection(
+                    state = state,
+                    librarySize = library.size,
+                    markedForDelete = markedForDelete,
+                    onRequestDeleteMarked = { showDeleteMarked = true },
                 )
-                settings.libraryRoots.forEach { root ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = root,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = {
-                            state.updateSettings { s -> s.copy(libraryRoots = s.libraryRoots - root) }
-                        }) {
-                            Icon(Icons.Default.Close, contentDescription = "Remove folder")
-                        }
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = newRoot,
-                        onValueChange = { newRoot = it },
-                        modifier = Modifier.weight(1f),
-                        label = { Text("Add folder path") },
-                        singleLine = true,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val path = newRoot.trim().ifBlank { return@OutlinedButton }
-                            state.updateSettings { s ->
-                                if (path in s.libraryRoots) s else s.copy(libraryRoots = s.libraryRoots + path)
-                            }
-                            newRoot = ""
-                        },
-                    ) { Text("Add") }
-                }
-                Button(
-                    onClick = { state.scanLibrary() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Scan library & match playlists") }
-                OutlinedButton(
-                    onClick = { state.scanPickedFolder() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Scan folder… (sub-directories only)")
-                }
-                Text(
-                    text = "A folder scan only indexes that subtree and keeps every other track " +
-                        "already in the library (sidecars and fingerprints are not overwritten).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                scanStatus?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                }
-                if (markedForDelete > 0) {
-                    OutlinedButton(
-                        onClick = { showDeleteMarked = true },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Delete marked from library ($markedForDelete)",
-                            color = MaterialTheme.colorScheme.error,
-                        )
-                    }
-                }
-                OutlinedButton(
-                    onClick = { state.beginFixSongNames() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Fix song names…")
-                }
-
                 HorizontalDivider()
-
-                // ── App download folder (YouTube / other Slotify fetches) ──
-                SectionTitle("Download folder")
-                Text(
-                    text = "Where Slotify stores files it downloads (YouTube, etc.). " +
-                        "Separate from the library roots above — those are only what gets scanned. " +
-                        "Blank uses the default Slotify folder under Music.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = settings.downloadFolder.trim().ifBlank {
-                            "Default — ${com.slotify.app.data.defaultSlotifyMusicDir()}"
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (settings.downloadFolder.isNotBlank()) {
-                        IconButton(onClick = {
-                            state.updateSettings { s -> s.copy(downloadFolder = "") }
-                        }) {
-                            Icon(Icons.Default.Close, contentDescription = "Reset download folder")
-                        }
-                    }
-                }
-                OutlinedButton(
-                    onClick = { showDownloadFolderPicker = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Choose download folder…")
-                }
-
+                DownloadFolderSection(state, onChooseFolder = { showDownloadFolderPicker = true })
                 HorizontalDivider()
-
-                // ── YouTube batch minimum match ──────────────────────────────
-                SectionTitle("YouTube batch")
-                Text(
-                    text = "Minimum ranked match score before the batch downloads a hit. " +
-                        "Lower accepts more (riskier); higher only takes strong matches.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                val batchPct = (settings.youtubeBatchMinScore * 100).toInt()
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Min match",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "$batchPct%",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Slider(
-                    value = settings.youtubeBatchMinScore.toFloat(),
-                    onValueChange = { v ->
-                        state.updateSettings { s -> s.copy(youtubeBatchMinScore = v.toDouble()) }
-                    },
-                    valueRange = 0.50f..1.0f,
-                    steps = 49, // 1% increments from 50–100
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
+                YouTubeBatchSection(state)
                 if (supportsLoudnessBalance()) {
                     HorizontalDivider()
-                    // ── Loudness balance ──────────────────────────────────
-                    SectionTitle("Loudness balance")
-                    Text(
-                        text = "Analyse songs and balance quiet tracks toward this playlist’s " +
-                            "average loudness (Radio mode uses a full-library mean). Loud " +
-                            "songs are limited, never cut. API 28+ only.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Enable balance",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = settings.loudnessBalance,
-                            onCheckedChange = { on ->
-                                state.updateSettings { s -> s.copy(loudnessBalance = on) }
-                                // Re-push correction for the loaded track immediately.
-                                state.refreshLoudnessForCurrentTrack()
-                            },
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Max boost",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = "+${settings.loudnessMaxBoostDb.toInt()} dB",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-                    Slider(
-                        value = settings.loudnessMaxBoostDb,
-                        onValueChange = { v ->
-                            state.updateSettings { s -> s.copy(loudnessMaxBoostDb = v) }
-                        },
-                        valueRange = 0f..24f,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        text = "Default limit threshold (per-track Custom overrides it)",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    com.slotify.app.ui.LoudnessThresholdSlider(
-                        thresholdDb = settings.loudnessDefaultThresholdDb,
-                        onThresholdChange = { v ->
-                            state.updateSettings { s ->
-                                s.copy(loudnessDefaultThresholdDb = v.coerceIn(-24f, 0f))
-                            }
-                            state.refreshLoudnessForCurrentTrack()
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Show loudness chips",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = settings.showLoudnessChips,
-                            onCheckedChange = { on ->
-                                state.updateSettings { s -> s.copy(showLoudnessChips = on) }
-                            },
-                        )
-                    }
-
-                    // Android DynamicsProcessing diagnostics — not on desktop VLC.
-                    if (usesAndroidDynamicsEngine()) {
-                        HorizontalDivider()
-                        SectionTitle("Dynamics engine (Android)")
-                        Text(
-                            text = "Built-in Android DynamicsProcessing (boost + limiter).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        val dynStatus by state.dynamicsStatus.collectAsState()
-                        Text(
-                            text = dynStatus,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    LoudnessBalanceSection(state)
                 }
-
                 HorizontalDivider()
-
-                // ── YouTube cookies.txt (yt-dlp auth — not Spotify) ─────────
-                SectionTitle("YouTube cookies")
-                val ytCookies by state.youtubeCookiesStatus.collectAsState()
-                Text(
-                    text = "Optional Netscape cookies.txt for yt-dlp when YouTube says " +
-                        "“Sign in to confirm you’re not a bot.” Copied into app-private " +
-                        "storage only — never public Downloads. Unrelated to Spotify " +
-                        "browser session cookies. Contents are never shown.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = ytCookies,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (ytCookies.startsWith("Configured")) {
-                        MaterialTheme.colorScheme.tertiary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { state.importYoutubeCookiesFromPicker() },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Import cookies.txt…")
-                    }
-                    OutlinedButton(
-                        onClick = { state.clearYoutubeCookiesFromSettings() },
-                        enabled = ytCookies.startsWith("Configured"),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            Icons.Default.Delete,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Clear", color = MaterialTheme.colorScheme.error)
-                    }
-                }
-
+                YouTubeCookiesSection(state)
                 HorizontalDivider()
-
-                // ── Last.fm — primary artist/album/track metadata ──
-                SectionTitle("Last.fm")
-                Text(
-                    text = "API key from last.fm/api (free). Primary source for artist " +
-                        "bio/photo, album names and descriptions, and track album info. " +
-                        "Read-only methods — no account password. Stored in app-private " +
-                        "settings only.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = settings.lastfmApiKey,
-                    onValueChange = { v ->
-                        state.updateSettings { it.copy(lastfmApiKey = v.trim()) }
-                    },
-                    label = { Text("API key") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "If artist bio stays empty: Last.fm may return “Pro Required” for " +
-                        "this key (artist methods need a paid plan). Wikipedia is used as a " +
-                        "fallback (English articles; title search on miss). Deezer supplies " +
-                        "photos only.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
+                LastFmSection(state)
                 HorizontalDivider()
-
-                // ── Discogs token — optional discography album-name fallback ──
-                SectionTitle("Discogs")
-                Text(
-                    text = "Optional personal access token (discogs.com/settings/developers → " +
-                        "Generate new token). Unlocks the Discogs discography when an album " +
-                        "name can't be found any other way. Stored in app-private settings only.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = settings.discogsToken,
-                    onValueChange = { v ->
-                        state.updateSettings { it.copy(discogsToken = v.trim()) }
-                    },
-                    label = { Text("Personal access token") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
+                DiscogsSection(state)
                 HorizontalDivider()
-
-                // ── Thai Music Timeline — Thai track metadata ──
-                SectionTitle("Thai Music Timeline")
-                Text(
-                    text = "API key from thaimusictimeline.com/developers (email to request; " +
-                        "sandbox keys start tmt_test_). Used only when a track looks Thai " +
-                        "(Thai script in title/artist/filename) or is marked Thai in the " +
-                        "info panel. Stored in local app settings only — do not commit a " +
-                        "real key. Vendor terms: call from a trusted client and credit " +
-                        "“ข้อมูลจาก thaimusictimeline.com”.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedTextField(
-                    value = settings.thaimusApiKey,
-                    onValueChange = { v ->
-                        state.updateSettings { it.copy(thaimusApiKey = v.trim()) }
-                    },
-                    label = { Text("API key (tmt_…)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-
+                ThaiMusicTimelineSection(state)
                 HorizontalDivider()
-
-                // ── Export playlists → chosen folder (symlink stage = desktop only)
-                SectionTitle("Export Playlists")
-                Text(
-                    text = "to location",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = settings.playlistExportDir.trim().ifBlank {
-                        com.slotify.app.data.portableJsonExportDir()
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { state.choosePlaylistExportDir() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Choose folder…")
-                }
-                if (com.slotify.app.data.supportsSymlinkStaging()) {
-                    Text(
-                        text = "Symlink every matched playlist file into the Slotify directory " +
-                            "so a folder copy carries only playlist tracks (not the whole Music tree). " +
-                            "Copy with “follow symbolic links” (cp -L / rsync -L) so the phone gets real files.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedButton(
-                        onClick = { state.stagePlaylistFilesAsSymlinks() },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Stage playlist files as links into Slotify")
-                    }
-                }
-                Text(
-                    text = if (com.slotify.app.data.supportsSymlinkStaging()) {
-                        "Playlists live in app data, not the music folder, unless you export them. " +
-                            "Export writes playlists.json + manual_links.json to the location above."
-                    } else {
-                        "Export copies playlists.json + manual_links.json to the location above. " +
-                            "Use Pick file… below to import on this device."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { state.exportPlaylistsToMusicDir() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("Export playlists")
-                }
-
-                // Single-playlist backup zip — playlist.json (metadata, art,
-                // fingerprints, loudness) + optional audio (T18.5).
-                Text(
-                    text = "Single playlist backup (zip)",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                val zipPlaylists by state.playlists.collectAsState()
-                val zipExportStatus by state.zipExportStatus.collectAsState()
-                val zipImportStatusRaw by state.zipImportStatus.collectAsState()
-                val zipImportStatus = zipImportStatusRaw
-                var zipPlaylistId by remember { mutableStateOf<String?>(null) }
-                var zipWithFiles by remember { mutableStateOf(false) }
-                var showZipMenu by remember { mutableStateOf(false) }
-                val zipExporting = zipExportStatus?.startsWith("Compiling") == true
-                val zipImporting = zipImportStatus != null &&
-                    !zipImportStatus.startsWith("Imported") &&
-                    !zipImportStatus.startsWith("Not a") &&
-                    !zipImportStatus.startsWith("No file")
-                if (zipPlaylists.isNotEmpty()) {
-                    val selectedZip = zipPlaylists.find { it.id == zipPlaylistId }
-                        ?: zipPlaylists.first()
-                    Box {
-                        OutlinedButton(onClick = { showZipMenu = true }, enabled = !zipExporting) {
-                            Text(
-                                text = selectedZip.name,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                        }
-                        DropdownMenu(
-                            expanded = showZipMenu,
-                            onDismissRequest = { showZipMenu = false },
-                        ) {
-                            zipPlaylists.forEach { pl ->
-                                DropdownMenuItem(
-                                    text = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    onClick = {
-                                        zipPlaylistId = pl.id
-                                        showZipMenu = false
-                                    },
-                                )
-                            }
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Include audio files",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Switch(
-                            checked = zipWithFiles,
-                            enabled = !zipExporting,
-                            onCheckedChange = { zipWithFiles = it },
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { state.exportPlaylistZip(selectedZip.id, zipWithFiles) },
-                        enabled = !zipExporting,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(if (zipExporting) "Exporting…" else "Export playlist zip")
-                    }
-                    // In-place compiling line → confirmation (same export block).
-                    zipExportStatus?.let { status ->
-                        val compiling = status.startsWith("Compiling")
-                        val failed = status.startsWith("Zip export failed") ||
-                            status == "Playlist not found"
-                        Text(
-                            text = status,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = when {
-                                compiling -> MaterialTheme.colorScheme.primary
-                                failed -> MaterialTheme.colorScheme.error
-                                else -> MaterialTheme.colorScheme.primary
-                            },
-                            modifier = Modifier.padding(top = 6.dp),
-                        )
-                        if (compiling) {
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                    Text(
-                        text = if (zipWithFiles) {
-                            "playlist.json (metadata, sidecar art, fingerprints, " +
-                                "loudness) + matched audio files — import rematches by " +
-                                "content and restores enrichment."
-                        } else {
-                            "playlist.json with metadata, sidecar art, fingerprints, " +
-                                "and loudness — small transfer; import rematches " +
-                                "against files already present."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
+                ExportPlaylistsSection(state)
                 HorizontalDivider()
-
-                // ── JSON import — system file picker only ────────────────────
-                SectionTitle("Import playlist from file")
-                Text(
-                    text = "Choose playlists.json (and pins) with the system file picker. " +
-                        "This is the only import path — safer on Android scoped storage.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { state.pickAndImportPlaylistJson() },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Pick file…")
-                }
-                OutlinedButton(
-                    onClick = { state.pickAndImportPlaylistZip() },
-                    enabled = !zipImporting,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (zipImporting) "Importing…" else "Import playlist zip…")
-                }
-                // In-place accepted / stage progress / confirmation (same block).
-                zipImportStatus?.let { status ->
-                    val failed = status.startsWith("Not a") || status.startsWith("No file")
-                    val doneOk = status.startsWith("Imported")
-                    val running = !failed && !doneOk
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = when {
-                            failed -> MaterialTheme.colorScheme.error
-                            doneOk || status.startsWith("Accepted") ->
-                                MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    if (running) {
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-                Text(
-                    text = "A backup zip holds playlist.json (fingerprint rebind + " +
-                        "metadata + sidecar/cover art + loudness analysis) and, " +
-                        "optionally, the audio files — files are copied into the music " +
-                        "root, rows rebind by content, and extras re-apply to the " +
-                        "matched paths.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
+                ImportPlaylistFileSection(state)
                 HorizontalDivider()
-                SectionTitle("About")
-                Text(
-                    text = "Slotify — playlists in, your own files out. " +
-                        "Desktop target for development; Android build shares this code. " +
-                        "Fuzzy matching ported from Parachord (MIT).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                // ── Legal — all notices gathered at the bottom of Settings ──
-                HorizontalDivider()
-                SectionTitle("Legal")
-
-                OutlinedButton(
-                    onClick = { showLegalNotice = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Responsible use & legal notice") }
-
-                Text(
-                    text = "Usage, copyright and legal guidance for the download integration.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { showYtDlpLegal = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("yt-dlp usage and legal guidance")
-                }
-                if (showYtDlpLegal) {
-                    AlertDialog(
-                        onDismissRequest = { showYtDlpLegal = false },
-                        title = {
-                            Text("yt-dlp Usage, Copyright and Legal Guidance")
-                        },
-                        text = {
-                            Column(
-                                Modifier
-                                    .heightIn(max = 520.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            ) {
-                                Text(
-                                    text = YT_DLP_LEGAL_TEXT,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showYtDlpLegal = false }) {
-                                Text("Close")
-                            }
-                        },
-                    )
-                }
-
-                Text(
-                    text = "An alternative view of platform terms, caching and consumer rights.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { showAltLegal = true },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("A different legal perspective")
-                }
-                if (showAltLegal) {
-                    AlertDialog(
-                        onDismissRequest = { showAltLegal = false },
-                        title = {
-                            Text("A different legal perspective")
-                        },
-                        text = {
-                            Column(
-                                Modifier
-                                    .heightIn(max = 520.dp)
-                                    .verticalScroll(rememberScrollState()),
-                            ) {
-                                Text(
-                                    text = ALT_LEGAL_PERSPECTIVE_TEXT,
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { showAltLegal = false }) {
-                                Text("Close")
-                            }
-                        },
-                    )
-                }
+                AboutSection()
+                LegalSection(onOpenNotice = { showLegalNotice = true })
             }
 
             if (showLegalNotice) {
@@ -831,28 +150,783 @@ fun SettingsScreen(state: AppState) {
         }
     }
 
-        fixNames?.let { session ->
-            FixSongNamesDialog(
-                session = session,
-                onRename = { state.fixNamesRename(it) },
-                onSkip = { state.fixNamesSkip() },
-                onClose = { state.closeFixSongNames() },
-            )
-        }
+    fixNames?.let { session ->
+        FixSongNamesDialog(
+            session = session,
+            onRename = { state.fixNamesRename(it) },
+            onSkip = { state.fixNamesSkip() },
+            onClose = { state.closeFixSongNames() },
+        )
+    }
 
-        if (showDownloadFolderPicker) {
-            FolderPickerDialog(
-                initialPath = settings.downloadFolder.trim().ifBlank {
-                    settings.libraryRoots.firstOrNull()
-                        ?: com.slotify.app.data.defaultSlotifyMusicDir()
-                },
-                title = "Download folder",
-                onPick = { path ->
-                    state.updateSettings { s -> s.copy(downloadFolder = path.trim()) }
-                },
-                onDismiss = { showDownloadFolderPicker = false },
+    if (showDownloadFolderPicker) {
+        FolderPickerDialog(
+            initialPath = settings.downloadFolder.trim().ifBlank {
+                settings.libraryRoots.firstOrNull()
+                    ?: com.slotify.app.data.defaultSlotifyMusicDir()
+            },
+            title = "Download folder",
+            onPick = { path ->
+                state.updateSettings { s -> s.copy(downloadFolder = path.trim()) }
+            },
+            onDismiss = { showDownloadFolderPicker = false },
+        )
+    }
+}
+
+// ── Settings sections (view-only extraction — no logic moves) ──────────
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImportPlaylistUrlSection(state: AppState) {
+    val importStatus by state.importStatus.collectAsState()
+    var playlistUrl by remember { mutableStateOf("") }
+    // ── Import playlist URL ──────────────────────────────────────
+    SectionTitle("Import playlist URL")
+    OutlinedTextField(
+        value = playlistUrl,
+        onValueChange = { playlistUrl = it },
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("https://open.spotify.com/playlist/…") },
+        singleLine = true,
+        supportingText = {
+            Text("Metadata only — never Spotify audio. Public playlists need no sign-in")
+        },
+    )
+    OutlinedButton(
+        onClick = { state.importFromSpotifyUrl(playlistUrl.trim()) },
+        enabled = playlistUrl.isNotBlank(),
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Import this playlist") }
+    importStatus?.let { status ->
+        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LibrarySection(state: AppState,
+    librarySize: Int,
+    markedForDelete: Int,
+    onRequestDeleteMarked: () -> Unit) {
+    val settings by state.settings.collectAsState()
+    val scanStatus by state.scanStatus.collectAsState()
+    var newRoot by remember { mutableStateOf("") }
+    // ── Library ──────────────────────────────────────────────────
+    SectionTitle("Music library (${librarySize} indexed)")
+    Text(
+        text = "Folders scanned for matching. On Android use the same kind of roots " +
+            "as desktop (e.g. /sdcard/Music on Android) — Slotify’s own folder is " +
+            "under Music and is included automatically after you copy files there.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    settings.libraryRoots.forEach { root ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = root,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(onClick = {
+                state.updateSettings { s -> s.copy(libraryRoots = s.libraryRoots - root) }
+            }) {
+                Icon(Icons.Default.Close, contentDescription = "Remove folder")
+            }
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        OutlinedTextField(
+            value = newRoot,
+            onValueChange = { newRoot = it },
+            modifier = Modifier.weight(1f),
+            label = { Text("Add folder path") },
+            singleLine = true,
+        )
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = {
+                val path = newRoot.trim().ifBlank { return@OutlinedButton }
+                state.updateSettings { s ->
+                    if (path in s.libraryRoots) s else s.copy(libraryRoots = s.libraryRoots + path)
+                }
+                newRoot = ""
+            },
+        ) { Text("Add") }
+    }
+    Button(
+        onClick = { state.scanLibrary() },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Scan library & match playlists") }
+    OutlinedButton(
+        onClick = { state.scanPickedFolder() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Scan folder… (sub-directories only)")
+    }
+    Text(
+        text = "A folder scan only indexes that subtree and keeps every other track " +
+            "already in the library (sidecars and fingerprints are not overwritten).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    scanStatus?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    }
+    if (markedForDelete > 0) {
+        OutlinedButton(
+            onClick = { onRequestDeleteMarked() },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(
+                Icons.Default.Delete,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "Delete marked from library ($markedForDelete)",
+                color = MaterialTheme.colorScheme.error,
             )
         }
+    }
+    OutlinedButton(
+        onClick = { state.beginFixSongNames() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Fix song names…")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DownloadFolderSection(state: AppState,
+    onChooseFolder: () -> Unit) {
+    val settings by state.settings.collectAsState()
+    // ── App download folder (YouTube / other Slotify fetches) ──
+    SectionTitle("Download folder")
+    Text(
+        text = "Where Slotify stores files it downloads (YouTube, etc.). " +
+            "Separate from the library roots above — those are only what gets scanned. " +
+            "Blank uses the default Slotify folder under Music.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = settings.downloadFolder.trim().ifBlank {
+                "Default — ${com.slotify.app.data.defaultSlotifyMusicDir()}"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (settings.downloadFolder.isNotBlank()) {
+            IconButton(onClick = {
+                state.updateSettings { s -> s.copy(downloadFolder = "") }
+            }) {
+                Icon(Icons.Default.Close, contentDescription = "Reset download folder")
+            }
+        }
+    }
+    OutlinedButton(
+        onClick = { onChooseFolder() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Choose download folder…")
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun YouTubeBatchSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    // ── YouTube batch minimum match ──────────────────────────────
+    SectionTitle("YouTube batch")
+    Text(
+        text = "Minimum ranked match score before the batch downloads a hit. " +
+            "Lower accepts more (riskier); higher only takes strong matches.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    val batchPct = (settings.youtubeBatchMinScore * 100).toInt()
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "Min match",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "$batchPct%",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+    Slider(
+        value = settings.youtubeBatchMinScore.toFloat(),
+        onValueChange = { v ->
+            state.updateSettings { s -> s.copy(youtubeBatchMinScore = v.toDouble()) }
+        },
+        valueRange = 0.50f..1.0f,
+        steps = 49, // 1% increments from 50–100
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LoudnessBalanceSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    // ── Loudness balance ──────────────────────────────────
+    SectionTitle("Loudness balance")
+    Text(
+        text = "Analyse songs and balance quiet tracks toward this playlist’s " +
+            "average loudness (Radio mode uses a full-library mean). Loud " +
+            "songs are limited, never cut. API 28+ only.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "Enable balance",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = settings.loudnessBalance,
+            onCheckedChange = { on ->
+                state.updateSettings { s -> s.copy(loudnessBalance = on) }
+                // Re-push correction for the loaded track immediately.
+                state.refreshLoudnessForCurrentTrack()
+            },
+        )
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "Max boost",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = "+${settings.loudnessMaxBoostDb.toInt()} dB",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.primary,
+        )
+    }
+    Slider(
+        value = settings.loudnessMaxBoostDb,
+        onValueChange = { v ->
+            state.updateSettings { s -> s.copy(loudnessMaxBoostDb = v) }
+        },
+        valueRange = 0f..24f,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Text(
+        text = "Default limit threshold (per-track Custom overrides it)",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    com.slotify.app.ui.LoudnessThresholdSlider(
+        thresholdDb = settings.loudnessDefaultThresholdDb,
+        onThresholdChange = { v ->
+            state.updateSettings { s ->
+                s.copy(loudnessDefaultThresholdDb = v.coerceIn(-24f, 0f))
+            }
+            state.refreshLoudnessForCurrentTrack()
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "Show loudness chips",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = settings.showLoudnessChips,
+            onCheckedChange = { on ->
+                state.updateSettings { s -> s.copy(showLoudnessChips = on) }
+            },
+        )
+    }
+
+    // Android DynamicsProcessing diagnostics — not on desktop VLC.
+    if (usesAndroidDynamicsEngine()) {
+        HorizontalDivider()
+        SectionTitle("Dynamics engine (Android)")
+        Text(
+            text = "Built-in Android DynamicsProcessing (boost + limiter).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        val dynStatus by state.dynamicsStatus.collectAsState()
+        Text(
+            text = dynStatus,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun YouTubeCookiesSection(state: AppState) {
+    // ── YouTube cookies.txt (yt-dlp auth — not Spotify) ─────────
+    SectionTitle("YouTube cookies")
+    val ytCookies by state.youtubeCookiesStatus.collectAsState()
+    Text(
+        text = "Optional Netscape cookies.txt for yt-dlp when YouTube says " +
+            "“Sign in to confirm you’re not a bot.” Copied into app-private " +
+            "storage only — never public Downloads. Unrelated to Spotify " +
+            "browser session cookies. Contents are never shown.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        text = ytCookies,
+        style = MaterialTheme.typography.bodyMedium,
+        color = if (ytCookies.startsWith("Configured")) {
+            MaterialTheme.colorScheme.tertiary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+    )
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = { state.importYoutubeCookiesFromPicker() },
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Import cookies.txt…")
+        }
+        OutlinedButton(
+            onClick = { state.clearYoutubeCookiesFromSettings() },
+            enabled = ytCookies.startsWith("Configured"),
+            modifier = Modifier.weight(1f),
+        ) {
+            Icon(
+                Icons.Default.Delete,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.error,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Clear", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LastFmSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    // ── Last.fm — primary artist/album/track metadata ──
+    SectionTitle("Last.fm")
+    Text(
+        text = "API key from last.fm/api (free). Primary source for artist " +
+            "bio/photo, album names and descriptions, and track album info. " +
+            "Read-only methods — no account password. Stored in app-private " +
+            "settings only.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedTextField(
+        value = settings.lastfmApiKey,
+        onValueChange = { v ->
+            state.updateSettings { it.copy(lastfmApiKey = v.trim()) }
+        },
+        label = { Text("API key") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Text(
+        text = "If artist bio stays empty: Last.fm may return “Pro Required” for " +
+            "this key (artist methods need a paid plan). Wikipedia is used as a " +
+            "fallback (English articles; title search on miss). Deezer supplies " +
+            "photos only.",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DiscogsSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    // ── Discogs token — optional discography album-name fallback ──
+    SectionTitle("Discogs")
+    Text(
+        text = "Optional personal access token (discogs.com/settings/developers → " +
+            "Generate new token). Unlocks the Discogs discography when an album " +
+            "name can't be found any other way. Stored in app-private settings only.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedTextField(
+        value = settings.discogsToken,
+        onValueChange = { v ->
+            state.updateSettings { it.copy(discogsToken = v.trim()) }
+        },
+        label = { Text("Personal access token") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ThaiMusicTimelineSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    // ── Thai Music Timeline — Thai track metadata ──
+    SectionTitle("Thai Music Timeline")
+    Text(
+        text = "API key from thaimusictimeline.com/developers (email to request; " +
+            "sandbox keys start tmt_test_). Used only when a track looks Thai " +
+            "(Thai script in title/artist/filename) or is marked Thai in the " +
+            "info panel. Stored in local app settings only — do not commit a " +
+            "real key. Vendor terms: call from a trusted client and credit " +
+            "“ข้อมูลจาก thaimusictimeline.com”.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedTextField(
+        value = settings.thaimusApiKey,
+        onValueChange = { v ->
+            state.updateSettings { it.copy(thaimusApiKey = v.trim()) }
+        },
+        label = { Text("API key (tmt_…)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ExportPlaylistsSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    // ── Export playlists → chosen folder (symlink stage = desktop only)
+    SectionTitle("Export Playlists")
+    Text(
+        text = "to location",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Text(
+        text = settings.playlistExportDir.trim().ifBlank {
+            com.slotify.app.data.portableJsonExportDir()
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { state.choosePlaylistExportDir() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("Choose folder…")
+    }
+    if (com.slotify.app.data.supportsSymlinkStaging()) {
+        Text(
+            text = "Symlink every matched playlist file into the Slotify directory " +
+                "so a folder copy carries only playlist tracks (not the whole Music tree). " +
+                "Copy with “follow symbolic links” (cp -L / rsync -L) so the phone gets real files.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        OutlinedButton(
+            onClick = { state.stagePlaylistFilesAsSymlinks() },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Stage playlist files as links into Slotify")
+        }
+    }
+    Text(
+        text = if (com.slotify.app.data.supportsSymlinkStaging()) {
+            "Playlists live in app data, not the music folder, unless you export them. " +
+                "Export writes playlists.json + manual_links.json to the location above."
+        } else {
+            "Export copies playlists.json + manual_links.json to the location above. " +
+                "Use Pick file… below to import on this device."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { state.exportPlaylistsToMusicDir() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("Export playlists")
+    }
+
+    // Single-playlist backup zip — playlist.json (metadata, art,
+    // fingerprints, loudness) + optional audio (T18.5).
+    Text(
+        text = "Single playlist backup (zip)",
+        style = MaterialTheme.typography.bodyMedium,
+    )
+    val zipPlaylists by state.playlists.collectAsState()
+    val zipExportStatus by state.zipExportStatus.collectAsState()
+    var zipPlaylistId by remember { mutableStateOf<String?>(null) }
+    var zipWithFiles by remember { mutableStateOf(false) }
+    var showZipMenu by remember { mutableStateOf(false) }
+    val zipExporting = zipExportStatus?.startsWith("Compiling") == true
+    if (zipPlaylists.isNotEmpty()) {
+        val selectedZip = zipPlaylists.find { it.id == zipPlaylistId }
+            ?: zipPlaylists.first()
+        Box {
+            OutlinedButton(onClick = { showZipMenu = true }, enabled = !zipExporting) {
+                Text(
+                    text = selectedZip.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+            }
+            DropdownMenu(
+                expanded = showZipMenu,
+                onDismissRequest = { showZipMenu = false },
+            ) {
+                zipPlaylists.forEach { pl ->
+                    DropdownMenuItem(
+                        text = { Text(pl.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        onClick = {
+                            zipPlaylistId = pl.id
+                            showZipMenu = false
+                        },
+                    )
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Include audio files",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = zipWithFiles,
+                enabled = !zipExporting,
+                onCheckedChange = { zipWithFiles = it },
+            )
+        }
+        OutlinedButton(
+            onClick = { state.exportPlaylistZip(selectedZip.id, zipWithFiles) },
+            enabled = !zipExporting,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(if (zipExporting) "Exporting…" else "Export playlist zip")
+        }
+        // In-place compiling line → confirmation (same export block).
+        zipExportStatus?.let { status ->
+            val compiling = status.startsWith("Compiling")
+            val failed = status.startsWith("Zip export failed") ||
+                status == "Playlist not found"
+            Text(
+                text = status,
+                style = MaterialTheme.typography.bodySmall,
+                color = when {
+                    compiling -> MaterialTheme.colorScheme.primary
+                    failed -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.primary
+                },
+                modifier = Modifier.padding(top = 6.dp),
+            )
+            if (compiling) {
+                Spacer(Modifier.height(4.dp))
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Text(
+            text = if (zipWithFiles) {
+                "playlist.json (metadata, sidecar art, fingerprints, " +
+                    "loudness) + matched audio files — import rematches by " +
+                    "content and restores enrichment."
+            } else {
+                "playlist.json with metadata, sidecar art, fingerprints, " +
+                    "and loudness — small transfer; import rematches " +
+                    "against files already present."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ImportPlaylistFileSection(state: AppState) {
+    // ── JSON import — system file picker only ────────────────────
+    SectionTitle("Import playlist from file")
+    val zipImportStatusRaw by state.zipImportStatus.collectAsState()
+    val zipImportStatus = zipImportStatusRaw
+    val zipImporting = zipImportStatus != null &&
+        !zipImportStatus.startsWith("Imported") &&
+        !zipImportStatus.startsWith("Not a") &&
+        !zipImportStatus.startsWith("No file")
+    Text(
+        text = "Choose playlists.json (and pins) with the system file picker. " +
+            "This is the only import path — safer on Android scoped storage.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { state.pickAndImportPlaylistJson() },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Pick file…")
+    }
+    OutlinedButton(
+        onClick = { state.pickAndImportPlaylistZip() },
+        enabled = !zipImporting,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (zipImporting) "Importing…" else "Import playlist zip…")
+    }
+    // In-place accepted / stage progress / confirmation (same block).
+    zipImportStatus?.let { status ->
+        val failed = status.startsWith("Not a") || status.startsWith("No file")
+        val doneOk = status.startsWith("Imported")
+        val running = !failed && !doneOk
+        Text(
+            text = status,
+            style = MaterialTheme.typography.bodySmall,
+            color = when {
+                failed -> MaterialTheme.colorScheme.error
+                doneOk || status.startsWith("Accepted") ->
+                    MaterialTheme.colorScheme.primary
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            },
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        if (running) {
+            Spacer(Modifier.height(4.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+        }
+    }
+    Text(
+        text = "A backup zip holds playlist.json (fingerprint rebind + " +
+            "metadata + sidecar/cover art + loudness analysis) and, " +
+            "optionally, the audio files — files are copied into the music " +
+            "root, rows rebind by content, and extras re-apply to the " +
+            "matched paths.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+private fun AboutSection() {
+    SectionTitle("About")
+    Text(
+        text = "Slotify — playlists in, your own files out. " +
+            "Desktop target for development; Android build shares this code. " +
+            "Fuzzy matching ported from Parachord (MIT).",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LegalSection(onOpenNotice: () -> Unit) {
+    var showYtDlpLegal by remember { mutableStateOf(false) }
+    var showAltLegal by remember { mutableStateOf(false) }
+    // ── Legal — all notices gathered at the bottom of Settings ──
+    HorizontalDivider()
+    SectionTitle("Legal")
+
+    OutlinedButton(
+        onClick = { onOpenNotice() },
+        modifier = Modifier.fillMaxWidth(),
+    ) { Text("Responsible use & legal notice") }
+
+    Text(
+        text = "Usage, copyright and legal guidance for the download integration.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { showYtDlpLegal = true },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("yt-dlp usage and legal guidance")
+    }
+    if (showYtDlpLegal) {
+        AlertDialog(
+            onDismissRequest = { showYtDlpLegal = false },
+            title = {
+                Text("yt-dlp Usage, Copyright and Legal Guidance")
+            },
+            text = {
+                Column(
+                    Modifier
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = YT_DLP_LEGAL_TEXT,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showYtDlpLegal = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
+
+    Text(
+        text = "An alternative view of platform terms, caching and consumer rights.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { showAltLegal = true },
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text("A different legal perspective")
+    }
+    if (showAltLegal) {
+        AlertDialog(
+            onDismissRequest = { showAltLegal = false },
+            title = {
+                Text("A different legal perspective")
+            },
+            text = {
+                Column(
+                    Modifier
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = ALT_LEGAL_PERSPECTIVE_TEXT,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAltLegal = false }) {
+                    Text("Close")
+                }
+            },
+        )
+    }
 }
 
 /**
