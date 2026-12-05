@@ -100,7 +100,7 @@ class YoutubeDlpSource(
         val dir = File(targetDir)
         dir.mkdirs()
 
-        val name = baseName?.takeIf { it.isNotBlank() } ?: preferredBaseName(result)
+        val name = baseName?.takeIf { it.isNotBlank() } ?: preferredBaseNameFromSearch(result)
         // Optional private cookies.txt (same Settings import as Android). Path only.
         val cookieArgs = com.slotify.app.platform.youtubeCookiesPathOrNull()
             ?.let { listOf("--cookies", it) }
@@ -186,29 +186,7 @@ class YoutubeDlpSource(
      * On-disk basename: `Artist - Title` when channel looks like an artist,
      * else sanitized title. No video id in the name (id remains in tags/URL).
      */
-    private fun preferredBaseName(result: YoutubeSearchResult): String {
-        val title = sanitizeFileComponent(result.title)
-        val channel = result.channel?.takeIf { it.isNotBlank() }?.let(::sanitizeFileComponent)
-        val artist = channel?.takeIf {
-            !it.contains(" - Topic", ignoreCase = true) &&
-                !it.contains("Official", ignoreCase = true) &&
-                !it.equals(title, ignoreCase = true)
-        }
-        val base = when {
-            artist != null && !title.contains(artist, ignoreCase = true) -> "$artist - $title"
-            else -> title
-        }
-        return base.take(180).trim().ifBlank { result.videoId }
-    }
 
-    private fun sanitizeFileComponent(raw: String): String {
-        val cleaned = raw
-            .replace(Regex("""[/\\?%*:|"<>\x00-\x1f]"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .trimEnd('.')
-        return cleaned.ifBlank { "unknown" }
-    }
 
     private fun waitOrKill(process: Process, timeoutMs: Long): Int {
         if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {

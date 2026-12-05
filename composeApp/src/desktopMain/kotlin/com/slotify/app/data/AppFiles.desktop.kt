@@ -15,16 +15,7 @@ actual object AppFiles {
     }
 
     actual fun writeText(name: String, content: String) {
-        val f = File(dataDir(), name)
-        f.parentFile?.mkdirs()
-        // Temp file must sit beside the target — not re-embed `name` (which
-        // already contains `metadata/…` and used to create nested junk paths).
-        val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeText(content)
-        if (!tmp.renameTo(f)) {
-            f.writeText(content)
-            tmp.delete()
-        }
+        writeTextAtomic(File(dataDir(), name), content)
     }
 
     actual fun dataDirPath(): String = dataDir().absolutePath

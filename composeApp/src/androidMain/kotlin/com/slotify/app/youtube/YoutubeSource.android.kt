@@ -116,7 +116,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
         val dir = File(targetDir)
         dir.mkdirs()
 
-        val name = baseName?.takeIf { it.isNotBlank() } ?: preferredBaseName(result)
+        val name = baseName?.takeIf { it.isNotBlank() } ?: preferredBaseNameFromSearch(result)
         // targetDir comes from Settings music root (youtubeDownloadDir) —
         // e.g. /sdcard/Music/downloads — not a hardcoded Slotify path.
         android.util.Log.i("SlotifyYtDlp", "download → $targetDir ($name) url=${result.url}")
@@ -462,29 +462,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
 
     // ── Naming / JSON ─────────────────────────────────────────────────
 
-    private fun preferredBaseName(result: YoutubeSearchResult): String {
-        val title = sanitizeFileComponent(result.title)
-        val channel = result.channel?.takeIf { it.isNotBlank() }?.let(::sanitizeFileComponent)
-        val artist = channel?.takeIf {
-            !it.contains(" - Topic", ignoreCase = true) &&
-                !it.contains("Official", ignoreCase = true) &&
-                !it.equals(title, ignoreCase = true)
-        }
-        val base = when {
-            artist != null && !title.contains(artist, ignoreCase = true) -> "$artist - $title"
-            else -> title
-        }
-        return base.take(180).trim().ifBlank { result.videoId }
-    }
 
-    private fun sanitizeFileComponent(raw: String): String {
-        val cleaned = raw
-            .replace(Regex("""[/\\?%*:|"<>\x00-\x1f]"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
-            .trimEnd('.')
-        return cleaned.ifBlank { "unknown" }
-    }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 

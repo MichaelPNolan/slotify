@@ -2,7 +2,6 @@ package com.slotify.app.data
 
 import com.slotify.app.platform.nowEpochMs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /** Artist photos/bios only (Library artist browse). */
 const val ARTISTS_FILE = "artists.json"
@@ -72,7 +71,7 @@ class BrowseArtStore(
     private val writeLegacy: (String) -> Unit = {},
     private val now: () -> Long,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = AppJson
     private var artistsDoc: ArtistsDocument? = null
     private var albumsDoc: AlbumsDocument? = null
     private var migrated = false

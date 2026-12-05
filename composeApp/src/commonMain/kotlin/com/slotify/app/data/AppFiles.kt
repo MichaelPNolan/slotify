@@ -42,6 +42,22 @@ expect fun defaultSlotifyMusicDir(): String
 val SLOTIFY_STAGING_DIRS = listOf("downloads", "conversions")
 
 /**
+ * Write [content] to [file] via a sibling `.tmp` then rename, so a crash
+ * mid-write cannot leave a truncated target. Falls back to a direct write
+ * if rename fails (e.g. cross-device). Temp must sit beside the target —
+ * never re-embed a `name` that already contains `metadata/…`.
+ */
+fun writeTextAtomic(file: java.io.File, content: String) {
+    file.parentFile?.mkdirs()
+    val tmp = java.io.File(file.parentFile, file.name + ".tmp")
+    tmp.writeText(content)
+    if (!tmp.renameTo(file)) {
+        file.writeText(content)
+        tmp.delete()
+    }
+}
+
+/**
  * Directories searched for portable JSON (`playlists.json`, `manual_links.json`).
  * **Only the Music library roots** (e.g. `/sdcard/Music` on Android) — not the
  * Slotify subdirectory. App-private data is loaded separately via AppFiles.

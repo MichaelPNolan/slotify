@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 const val FINGERPRINTS_FILE = "fingerprints.json"
 
@@ -108,7 +107,7 @@ class FingerprintsStore(
     private val write: (String) -> Unit,
     private val now: () -> Long,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = AppJson
     private var doc: FingerprintsDocument? = null
 
     private val _revision = MutableStateFlow(0)

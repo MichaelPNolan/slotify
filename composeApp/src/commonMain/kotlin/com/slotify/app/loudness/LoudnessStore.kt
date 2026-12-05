@@ -1,5 +1,7 @@
 package com.slotify.app.loudness
 
+import com.slotify.app.data.AppJson
+
 import com.slotify.app.data.AppFiles
 import com.slotify.app.data.resolveSymlinkTarget
 import com.slotify.app.platform.nowEpochMs
@@ -7,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 const val LOUDNESS_FILE = "loudness.json"
 
@@ -57,7 +58,7 @@ class LoudnessStore(
     private val write: (String) -> Unit,
     private val now: () -> Long,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = AppJson
     private var doc: LoudnessDocument? = null
 
     private val _revision = MutableStateFlow(0)

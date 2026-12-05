@@ -2,6 +2,7 @@ package com.slotify.app.platform
 
 /**
  * Unicode NFKD normalization — shared text-matching primitive.
- * JVM/Android actuals use java.text.Normalizer.
+ * Both targets are JVM; single implementation (was android/desktop twins).
  */
-expect fun nfkd(input: String): String
+fun nfkd(input: String): String =
+    java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFKD)

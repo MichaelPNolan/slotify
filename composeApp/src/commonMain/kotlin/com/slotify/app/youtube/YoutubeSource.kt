@@ -80,6 +80,36 @@ fun preferredDownloadBaseName(remote: com.slotify.app.model.RemoteTrack): String
     ).take(180)
 }
 
+/**
+ * On-disk basename from a search hit when no Spotify row is known:
+ * `Artist - Title` when the channel looks like an artist, else title.
+ * Shared by android/desktop download paths (was duplicated twins).
+ */
+internal fun preferredBaseNameFromSearch(result: YoutubeSearchResult): String {
+    val title = sanitizeFileComponent(result.title)
+    val channel = result.channel?.takeIf { it.isNotBlank() }?.let(::sanitizeFileComponent)
+    val artist = channel?.takeIf {
+        !it.contains(" - Topic", ignoreCase = true) &&
+            !it.contains("Official", ignoreCase = true) &&
+            !it.equals(title, ignoreCase = true)
+    }
+    val base = when {
+        artist != null && !title.contains(artist, ignoreCase = true) -> "$artist - $title"
+        else -> title
+    }
+    return base.take(180).trim().ifBlank { result.videoId }
+}
+
+/** Strip path-illegal characters from a single filename component. */
+internal fun sanitizeFileComponent(raw: String): String {
+    val cleaned = raw
+        .replace(Regex("""[/\\?%*:|"<>\x00-\x1f]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+        .trimEnd('.')
+    return cleaned.ifBlank { "unknown" }
+}
+
 object YoutubeQuery {
     /**
      * Default search query for one unmatched track.

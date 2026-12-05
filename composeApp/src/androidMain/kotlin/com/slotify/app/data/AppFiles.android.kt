@@ -20,15 +20,7 @@ actual object AppFiles {
 
     actual fun writeText(name: String, content: String) {
         if (androidBaseDir.isEmpty()) return
-        val f = File(androidBaseDir, name)
-        f.parentFile?.mkdirs()
-        // Beside the target — `name` may contain `metadata/…`.
-        val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeText(content)
-        if (!tmp.renameTo(f)) {
-            f.writeText(content)
-            tmp.delete()
-        }
+        writeTextAtomic(File(androidBaseDir, name), content)
     }
 
     actual fun dataDirPath(): String = androidBaseDir

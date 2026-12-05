@@ -9,7 +9,6 @@ import com.slotify.app.model.RemoteTrack
 import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.platform.nowEpochMs
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 @Serializable
 data class AppSettings(
@@ -116,11 +115,7 @@ data class TrackJson(
  */
 class AppRepository {
 
-    private val json = Json {
-        ignoreUnknownKeys = true
-        prettyPrint = false
-        encodeDefaults = true
-    }
+    private val json = AppJson
 
     // ── Settings ─────────────────────────────────────────────────────
 
@@ -243,14 +238,7 @@ class AppRepository {
         exportDir: String = portableJsonExportDir(),
     ) {
         val root = java.io.File(exportDir.ifBlank { portableJsonExportDir() })
-        root.mkdirs()
-        val tmp = java.io.File(root, "$fileName.tmp")
-        tmp.writeText(encoded)
-        val dest = java.io.File(root, fileName)
-        if (!tmp.renameTo(dest)) {
-            dest.writeText(encoded)
-            tmp.delete()
-        }
+        writeTextAtomic(java.io.File(root, fileName), encoded)
     }
 
     // ── Playback resume / shuffle ────────────────────────────────────

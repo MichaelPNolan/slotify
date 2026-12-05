@@ -2,7 +2,6 @@ package com.slotify.app.data
 
 import java.io.File
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 const val DIRECTORY_SIDECAR_FILE = "slotify-metadata.json"
 
@@ -56,7 +55,7 @@ data class DirectorySidecar(
     val songs: Map<String, SidecarSong> = emptyMap(),
 )
 
-private val sidecarJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+private val sidecarJson = AppJson
 
 /** Read the sidecar in [dir] (null when absent/unreadable). */
 fun readDirectorySidecar(dir: File): DirectorySidecar? {
@@ -70,13 +69,10 @@ fun readDirectorySidecar(dir: File): DirectorySidecar? {
 /** Write the sidecar in [dir] (atomic-ish tmp+rename). */
 fun writeDirectorySidecar(dir: File, sidecar: DirectorySidecar) {
     dir.mkdirs()
-    val file = File(dir, DIRECTORY_SIDECAR_FILE)
-    val tmp = File(dir, "$DIRECTORY_SIDECAR_FILE.tmp")
-    tmp.writeText(sidecarJson.encodeToString(DirectorySidecar.serializer(), sidecar))
-    if (!tmp.renameTo(file)) {
-        file.writeText(tmp.readText())
-        tmp.delete()
-    }
+    writeTextAtomic(
+        File(dir, DIRECTORY_SIDECAR_FILE),
+        sidecarJson.encodeToString(DirectorySidecar.serializer(), sidecar),
+    )
 }
 
 /** Insert or replace one song entry in [dir]'s sidecar. */

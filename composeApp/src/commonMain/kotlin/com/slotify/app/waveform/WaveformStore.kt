@@ -1,12 +1,13 @@
 package com.slotify.app.waveform
 
+import com.slotify.app.data.AppJson
+
 import com.slotify.app.data.AppFiles
 import com.slotify.app.data.resolveSymlinkTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 const val WAVEFORM_FILE = "waveform.json"
 
@@ -45,7 +46,7 @@ class WaveformStore(
     private val write: (String) -> Unit,
     private val now: () -> Long,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = AppJson
     private var doc: WaveformDocument? = null
 
     private val _revision = MutableStateFlow(0)

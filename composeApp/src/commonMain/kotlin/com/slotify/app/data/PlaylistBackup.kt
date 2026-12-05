@@ -9,7 +9,6 @@ import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /**
  * Per-track extras that travel with a playlist backup so another machine
@@ -46,7 +45,7 @@ data class PlaylistBackup(
     val playlistLoudness: PlaylistLoudnessProfile? = null,
 )
 
-private val backupJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+private val backupJson = AppJson
 
 /**
  * Filesystem-safe stem for a playlist backup zip / extracted audio name.

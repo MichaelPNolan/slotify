@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 
 /** Legacy single-file store (migrated once into [METADATA_DIR] shards). */
 const val METADATA_FILE = "metadata.json"
@@ -95,7 +94,7 @@ class MetadataStore(
     private val clearLegacy: () -> Unit = {},
     private val shardCount: Int = METADATA_SHARD_COUNT,
 ) {
-    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val json = AppJson
 
     /**
      * Serializes get/put/import so YouTube batch IO and Library UI reads

@@ -86,6 +86,8 @@ kotlin {
             implementation(libs.ktor.client.core)
             implementation(libs.ktor.client.content.negotiation)
             implementation(libs.ktor.serialization.kotlinx.json)
+            // Shared writeAudioMetadata lives in commonMain (both targets JVM).
+            implementation(libs.jaudiotagger)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
