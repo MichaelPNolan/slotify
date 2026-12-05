@@ -153,7 +153,7 @@ class MusicMetaService(
 
     private fun buildEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
         val http = DefaultHttpClient(
-            userAgent = "Slotify/0.3.3 (local music player; metadata speed-tuned)",
+            userAgent = "Slotify/0.3.4 (local music player; metadata speed-tuned)",
             // Fail fast: a hung source (MB under load) used to eat 10s x 3 retries
             // before Deezer/LRCLIB fallback could finish the enrich.
             timeoutMs = 5_000,
@@ -191,7 +191,7 @@ class MusicMetaService(
      */
     private fun buildThaiOnlyEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
         val http = DefaultHttpClient(
-            userAgent = "Slotify/0.3.3 (local music player; metadata speed-tuned)",
+            userAgent = "Slotify/0.3.4 (local music player; metadata speed-tuned)",
             timeoutMs = 5_000,
             maxRetries = 1,
         )
@@ -214,7 +214,7 @@ class MusicMetaService(
      */
     private val artistBrowseEngine: EnrichmentEngine by lazy {
         val http = DefaultHttpClient(
-            userAgent = "Slotify/0.3.3 (local music player; artist browse)",
+            userAgent = "Slotify/0.3.4 (local music player; artist browse)",
             timeoutMs = 5_000,
             maxRetries = 1,
         )

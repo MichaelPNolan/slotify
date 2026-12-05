@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory `MEMORY.md` under MiMoCode’s data dir; this file is the **in-repo** distilled copy so a fresh clone is enough.
 
-**Branch / release line:** **`0.3.3`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.3.3`). Older lines: `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.3.4`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.3.4`). Older lines: `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.3.3` — keep it in step with the branch when cutting a new line.
+**`VERSION` file:** `0.3.4` — keep it in step with the branch when cutting a new line.
 
 ---
 
-## Catch-up on this station (branch `0.3.3`)
+## Catch-up on this station (branch `0.3.4`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.3.3...origin/0.3.3  (new line; dirty worktree is normal until first commit)
+git status -sb          # expect: ## 0.3.4...origin/0.3.4  (new line; dirty worktree is normal until first commit)
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -30,7 +30,8 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.3.3`** — this line: cut from the `0.3.2` tip (`7bfe2d2`) after the 0.3.2 release cut; S1 confirmed-dead-code removal (audit) may be in flight on this line.
+- **`0.3.4`** — this line: cut from the `0.3.3` tip (`df4ba03`) after S1 confirmed-dead-code removal, S2 shared `AppJson` + `writeTextAtomic`, and S3 collapse of JVM expect/actual twins + shared YouTube filename helpers.
+- **`0.3.3`** — cut from the `0.3.2` tip (`7bfe2d2`) after the 0.3.2 release cut; S1–S3 refactor stages landed on this line (`abea9ff`, `df4ba03`).
 - **`0.3.2`** — cut from the `0.3.1` tip (`1a1c9c3`) after Radio short-queue (library SHUFFLE caps at `UP_NEXT_MIN_TRACKS` and tops up from the source pool), played-log `previous` (log browsing + red end-of-log in Up Next, disabled Previous at the oldest entry), and source-parameterized `topUpShufflePlaylist(pool)`.
 - **`0.3.1`** — cut from the `0.3.0` tip (`5278d1f`) after the shuffle Up Next floor (`topUpShufflePlaylist` keeps ≥10 tracks ahead of the playhead by recycling played entries), scan-folder crash fix (async SAF pick + `scanRunning` guard), volume-row rework (hidden slider default, ~4s auto-hide, mute via slider only), Limiting-threshold label + "Chip N" removal from the dynamics bar, and portable `slotify-metadata.json` + album-edit-steers-search (`fdfde07`).
 - **`0.3.0`** — cut from the `0.2.3` tip (`ed84fda`) with in-flight work kept in the tree (Thai TMT provider, m4a whitelist + AppleDouble filter, Wikipedia title-search fallback, Last.fm status text, Main.kt open-shrink grace, self-titled album art query).
