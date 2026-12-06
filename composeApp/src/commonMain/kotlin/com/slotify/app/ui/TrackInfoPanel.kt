@@ -56,13 +56,18 @@ import com.slotify.app.state.AppState
 
 /**
  * Collapsible track-info panel above the track list: shows stored metadata,
- * fetches it via MusicMeta when missing, and offers a playlist backfill.
+ * loads it from app JSON when present, fetches via MusicMeta only on a disk
+ * miss, and offers a playlist backfill.
  * Dismiss with the ✕ or a downward swipe on the header.
+ *
+ * Status wording: **Loading metadata…** = reading app-managed JSON;
+ * **Fetching metadata…** = internet providers (API).
  *
  * Phone layout: art ~⅓ on the right; left ⅔ is fields + status only.
  * All actions live in one hamburger menu at the bottom of the left column
  * so buttons never squeeze the text.
  */
+private enum class DiskStatus { Idle, Loading }
 @Composable
 fun TrackInfoPanel(
     state: AppState,
@@ -74,13 +79,17 @@ fun TrackInfoPanel(
 ) {
     val key = remember(row) { Matcher.trackKey(row.remote) }
     val metaRevision by state.metadataStore.revision.collectAsState()
-    // Prefer the row’s remote key (playlist / YT videoId); fall back to the
-    // legacy path key so a library panel still sees mirrored metadata.
-    val meta = remember(metaRevision, key, row.match?.local?.filePath) {
+    // Disk lookup: row key (playlist / YT videoId), legacy lib:<path>, then
+    // the Library panel key (file-tag synthetic remote) when a file is matched.
+    val localPath = row.match?.local?.filePath
+    val meta = remember(metaRevision, key, localPath) {
         state.metadataStore.get(key)
-            ?: row.match?.local?.filePath?.let { state.metadataStore.get("lib:$it") }
+            ?: localPath?.let { state.metadataStore.get("lib:$it") }
+            ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
     }
     val albumSearchStatus by state.albumSearchStatus.collectAsState()
+    /** Disk vs network — “Loading” = app JSON; “Fetching” = internet API. */
+    var diskStatus by remember(key) { mutableStateOf(DiskStatus.Idle) }
     var fetching by remember(key) { mutableStateOf(false) }
     var failed by remember(key) { mutableStateOf(false) }
     var retryTick by remember(key) { mutableStateOf(0) }
@@ -91,20 +100,29 @@ fun TrackInfoPanel(
     var actionsMenuOpen by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key, retryTick) {
+        // 1) Read app-managed JSON (shards / sidecar) — not the network.
+        diskStatus = DiskStatus.Loading
+        fetching = false
+        failed = false
         val existing = state.metadataStore.get(key)
-            ?: row.match?.local?.filePath?.let { state.metadataStore.get("lib:$it") }
+            ?: localPath?.let { state.metadataStore.get("lib:$it") }
+            ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
         if (existing != null) {
+            diskStatus = DiskStatus.Idle
             // Metadata known — make sure artwork is persisted for the backdrop
             // (earlier sessions fetched metadata before the cache existed).
             state.ensureArtworkForRow(row)
             return@LaunchedEffect
         }
+        // 2) Miss on disk → internet providers only.
+        diskStatus = DiskStatus.Idle
         fetching = true
-        failed = false
         state.enrichRow(row)
         fetching = false
-        failed = state.metadataStore.get(key) == null &&
-            row.match?.local?.filePath?.let { state.metadataStore.get("lib:$it") } == null
+        val now = state.metadataStore.get(key)
+            ?: localPath?.let { state.metadataStore.get("lib:$it") }
+            ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
+        failed = now == null
     }
 
     // Artwork image: per-song sidecar → metadata URL → embedded → cover.jpg.
@@ -273,6 +291,12 @@ fun TrackInfoPanel(
             }
             fetching -> Text(
                 text = "Fetching metadata…",
+                style = MaterialTheme.typography.bodySmall,
+                fontSize = 11.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            diskStatus == DiskStatus.Loading -> Text(
+                text = "Loading metadata…",
                 style = MaterialTheme.typography.bodySmall,
                 fontSize = 11.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
