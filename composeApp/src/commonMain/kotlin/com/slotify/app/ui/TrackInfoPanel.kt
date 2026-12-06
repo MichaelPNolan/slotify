@@ -91,22 +91,17 @@ fun TrackInfoPanel(
     }
     val albumSearchStatus by state.albumSearchStatus.collectAsState()
     /**
-     * Artist shown in the panel — same priority as Artists view:
-     * curated meta → playlist remote / file tags via [AppState.effectiveArtistName]
-     * when a local file is matched → row remote (playlist) → blank.
-     * File tags alone often lack the name (e.g. Tai Orathai) while grouping still has it.
+     * Single artist string for this track: metadata JSON when present
+     * (curated / search / seeded); otherwise the same seed order as
+     * [AppState.effectiveArtistName]. Multi-artist is one field (`"A; B"`).
      */
-    val displayArtist = run {
-        fun usable(s: String?): String? = s?.trim()?.takeIf {
-            it.isNotEmpty() &&
-                !it.equals("Unknown artist", ignoreCase = true) &&
-                !it.equals("Unknown", ignoreCase = true)
-        }
-        usable(meta?.artist)
-            ?: row.match?.local?.let { usable(state.effectiveArtistName(it)) }
-            ?: usable(row.remote.artistNames)
-            ?: ""
-    }
+    val displayArtist = row.match?.local?.let { local ->
+        state.effectiveArtistName(local)
+    } ?: meta?.artist?.trim()?.takeIf {
+        it.isNotEmpty() && !it.equals("Unknown artist", ignoreCase = true)
+    } ?: row.remote.artistNames.trim().takeIf {
+        it.isNotEmpty() && !it.equals("Unknown artist", ignoreCase = true)
+    } ?: ""
     /** Disk vs network — “Loading” = app JSON; “Fetching” = internet API. */
     var diskStatus by remember(key) { mutableStateOf(DiskStatus.Idle) }
     var fetching by remember(key) { mutableStateOf(false) }
@@ -119,6 +114,11 @@ fun TrackInfoPanel(
     var actionsMenuOpen by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key, retryTick) {
+        // Persist one artist for this file if JSON is still empty (side-effect
+        // free path above is display-only until this runs).
+        row.match?.local?.let { local ->
+            state.seedCanonicalArtists(listOf(local))
+        }
         // 1) Read app-managed JSON (shards / sidecar) — not the network.
         diskStatus = DiskStatus.Loading
         fetching = false

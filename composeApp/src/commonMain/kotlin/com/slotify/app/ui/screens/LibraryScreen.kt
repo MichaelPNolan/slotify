@@ -189,6 +189,13 @@ fun LibraryScreen(state: AppState) {
         library.distinctBy { it.fileIdentity() }
     }
 
+    // One JSON artist per track: seed missing rows (remote → tags) once so
+    // grouping and the info panel share a single field. Curated edits already
+    // live in JSON and are never overwritten here.
+    LaunchedEffect(base, metaRev) {
+        state.seedCanonicalArtists(base)
+    }
+
     val filtered = remember(base, query) {
         if (query.isBlank()) base
         else {

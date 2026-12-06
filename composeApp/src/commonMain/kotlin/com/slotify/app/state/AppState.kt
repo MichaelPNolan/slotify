@@ -1488,32 +1488,70 @@ class AppState(
     }
 
     /**
-     * Stored artist for Library Artists grouping.
-     * Priority: curated metadata (panel / `lib:` key) → playlist **remote**
-     * artist for rows matched to this file (e.g. “Tai Orathai” on a Spotify/YT
-     * playlist when file tags are blank or different) → file tags.
+     * Canonical artist for this track — **one JSON field** (`TrackMetadata.artist`,
+     * mirrored to `lib:` + sidecar). An artist may own many tracks; a track has
+     * a single artist entry (multi-artist = one string, e.g. `"A; B"`).
+     *
+     * Read path is side-effect free: JSON if present, else the same seed order
+     * [seedCanonicalArtists] would write (remote → tags). Call
+     * [seedCanonicalArtists] from a LaunchedEffect so JSON becomes the single
+     * source of truth; after that, tags/remotes are ignored.
      */
-    fun effectiveArtistName(track: LocalTrack): String {
-        val fromMeta = metaArtistForPath(track)
-        if (fromMeta != null) return fromMeta
-        val fromRemote = remoteArtistForPath(track.filePath)
-        if (fromRemote != null) return fromRemote
-        return track.displayArtist
-    }
+    fun effectiveArtistName(track: LocalTrack): String =
+        storedArtist(track) ?: seedArtist(track) ?: track.displayArtist
 
-    private fun metaArtistForPath(track: LocalTrack): String? {
+    /** Non-blank artist already in metadata JSON (panel / `lib:` keys). */
+    private fun storedArtist(track: LocalTrack): String? {
         val meta = metadataStore.get(panelTrackKey(track))
             ?: metadataStore.get("lib:${track.filePath}")
-        return meta?.artist?.takeIf {
-            it.isNotBlank() && !isMissingArtistName(it) && !it.equals("Unknown artist", true)
-        }
+        return usableArtist(meta?.artist)
+    }
+
+    private fun usableArtist(raw: String?): String? {
+        val t = raw?.trim().orEmpty()
+        if (t.isEmpty()) return null
+        if (isMissingArtistName(t)) return null
+        if (t.equals("Unknown artist", ignoreCase = true)) return null
+        return t
+    }
+
+    /** Seed only: playlist remote, then file tags — never overrides JSON. */
+    private fun seedArtist(track: LocalTrack): String? =
+        remoteArtistForPath(track.filePath)
+            ?: usableArtist(track.artist)
+            ?: usableArtist(track.displayArtist.takeIf { it != "Unknown artist" })
+
+    /**
+     * Write the single canonical artist into metadata JSON for this file
+     * (panel key + `lib:` + portable sidecar). No-op if JSON already has one.
+     */
+    private fun writeCanonicalArtist(track: LocalTrack, artist: String) {
+        val path = track.filePath
+        val panelKey = panelTrackKey(track)
+        val libKey = "lib:$path"
+        val existing = metadataStore.get(panelKey) ?: metadataStore.get(libKey)
+        if (usableArtist(existing?.artist) != null) return
+        val base = existing ?: TrackMetadata(trackKey = panelKey)
+        val updated = base.copy(artist = artist, trackKey = panelKey)
+        putMetaWithSidecar(path, updated)
+        metadataStore.put(updated.copy(trackKey = libKey))
     }
 
     /**
-     * Remote artist from any playlist row whose match points at [filePath]
-     * (symlink-aware). Used so Artists view shows playlist identities like
-     * “Tai Orathai” even when file tags never carried that name.
+     * Fill missing JSON artists (seed: remote → tags). Call from a launched
+     * effect, not composition. Returns rows written.
      */
+    fun seedCanonicalArtists(tracks: List<LocalTrack>): Int {
+        var wrote = 0
+        for (t in tracks) {
+            if (storedArtist(t) != null) continue
+            val seed = seedArtist(t) ?: continue
+            writeCanonicalArtist(t, seed)
+            wrote++
+        }
+        return wrote
+    }
+
     private fun remoteArtistForPath(filePath: String): String? {
         val resolved = com.slotify.app.data.resolveSymlinkTarget(filePath)
         for (pl in _playlists.value) {
@@ -1522,44 +1560,21 @@ class AppState(
                 val same = local == filePath ||
                     com.slotify.app.data.resolveSymlinkTarget(local) == resolved
                 if (!same) continue
-                val artist = row.remote.artistNames.trim()
-                if (artist.isNotEmpty() &&
-                    !isMissingArtistName(artist) &&
-                    !artist.equals("Unknown artist", true)
-                ) {
-                    return artist
-                }
+                usableArtist(row.remote.artistNames)?.let { return it }
             }
         }
         return null
     }
 
-    /** Browse rows with metadata/remote/file artist + album applied for grouping. */
+    /**
+     * Browse rows with the canonical artist applied for grouping.
+     * Read-only — pair with [seedCanonicalArtists] from a LaunchedEffect.
+     */
     fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> {
         if (tracks.isEmpty()) return tracks
-        // One pass over playlists — effectiveArtistName would re-scan per row.
-        val remoteByPath = HashMap<String, String>()
-        for (pl in _playlists.value) {
-            for (row in pl.resolvedTracks) {
-                val localPath = row.match?.local?.filePath ?: continue
-                val artist = row.remote.artistNames.trim()
-                if (artist.isEmpty() || isMissingArtistName(artist) ||
-                    artist.equals("Unknown artist", true)
-                ) {
-                    continue
-                }
-                remoteByPath[com.slotify.app.data.resolveSymlinkTarget(localPath)] = artist
-                remoteByPath[localPath] = artist
-            }
-        }
         return tracks.map { t ->
-            val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
-            val artist = metaArtistForPath(t)
-                ?: remoteByPath[resolved]
-                ?: remoteByPath[t.filePath]
-                ?: t.displayArtist
             t.copy(
-                artist = artist,
+                artist = effectiveArtistName(t),
                 album = effectiveAlbumName(t) ?: t.album,
             )
         }
