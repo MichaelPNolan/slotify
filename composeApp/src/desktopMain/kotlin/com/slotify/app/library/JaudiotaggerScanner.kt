@@ -20,9 +20,9 @@ class JaudiotaggerScanner(
             // so overlapping roots can’t double-count (200% reports).
             val files = collectAudioFiles(roots, audioExtensions, skipHidden = true)
             files.mapIndexed { i, file ->
-                onProgress("Reading tags (${i + 1}/${files.size}): ${file.name}")
+                onProgress("Reading file tags (${i + 1}/${files.size}): ${file.name}")
                 val track = readTrack(file)
-                onProgress("Reading tags (${i + 1}/${files.size})…")
+                onProgress("Reading file tags (${i + 1}/${files.size})…")
                 track
             }
         }

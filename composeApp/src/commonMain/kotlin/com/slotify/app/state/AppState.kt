@@ -2483,7 +2483,7 @@ class AppState(
         } else {
             "Scanning ${roots.size} folder(s)…"
         }
-        _scanStatus.value = "Reading tags…"
+        _scanStatus.value = "Reading file tags…"
         val result = runCatching {
             scanner.scan(roots) { line -> _scanStatus.value = line }
         }

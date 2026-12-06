@@ -113,6 +113,8 @@ fun sidecarSongToTrackMetadata(trackKey: String, song: SidecarSong): TrackMetada
  * Overlay [song] from a portable folder sidecar onto existing [stored].
  * **User flags always win** so a copy from another install is never undone.
  * Fetched fields only fill blanks when the store has no user lock/reject.
+ * Title / artist / isrc: **stored JSON wins when non-blank** — a sidecar
+ * must not clobber a local curated edit during Scan.
  */
 fun mergeSidecarSongInto(
     stored: TrackMetadata?,
@@ -121,27 +123,27 @@ fun mergeSidecarSongInto(
 ): TrackMetadata {
     if (stored == null) return sidecarSongToTrackMetadata(trackKey, song)
     return stored.copy(
-        isrc = song.isrc.ifBlank { stored.isrc },
-        title = song.title.ifBlank { stored.title },
-        artist = song.artist.ifBlank { stored.artist },
+        isrc = stored.isrc.ifBlank { song.isrc },
+        title = stored.title.ifBlank { song.title },
+        artist = stored.artist.ifBlank { song.artist },
         album = if (stored.albumLocked) {
             stored.album
         } else {
-            song.album.ifBlank { stored.album }
+            stored.album.ifBlank { song.album }
         },
         artworkUrl = when {
             stored.artworkRejected -> null
-            else -> song.artworkUrl ?: stored.artworkUrl
+            else -> stored.artworkUrl ?: song.artworkUrl
         },
         albumLocked = stored.albumLocked || song.albumLocked,
         albumRejected = stored.albumRejected || song.albumRejected,
-        albumRejectedName = song.albumRejectedName ?: stored.albumRejectedName,
+        albumRejectedName = stored.albumRejectedName ?: song.albumRejectedName,
         artworkRejected = stored.artworkRejected || song.artworkRejected,
-        lyrics = song.lyrics ?: stored.lyrics,
-        genres = song.genres.ifEmpty { stored.genres },
-        year = song.year ?: stored.year,
+        lyrics = stored.lyrics ?: song.lyrics,
+        genres = stored.genres.ifEmpty { song.genres },
+        year = stored.year ?: song.year,
         isThai = stored.isThai || song.isThai,
-        thaiSourceUrl = song.thaiSourceUrl ?: stored.thaiSourceUrl,
+        thaiSourceUrl = stored.thaiSourceUrl ?: song.thaiSourceUrl,
         fetchedAtEpochMs = maxOf(stored.fetchedAtEpochMs, song.fetchedAtEpochMs),
     )
 }
