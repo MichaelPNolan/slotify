@@ -76,6 +76,8 @@ fun TrackInfoPanel(
     onBatch: () -> Unit,
     onFindEmpty: () -> Unit = {},
     onClose: () -> Unit,
+    /** Height is owned by the caller (list layout) — do not fill the whole list area. */
+    modifier: Modifier = Modifier,
 ) {
     val key = remember(row) { Matcher.trackKey(row.remote) }
     val metaRevision by state.metadataStore.revision.collectAsState()
@@ -146,9 +148,8 @@ fun TrackInfoPanel(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .fillMaxHeight()
             .background(
                 MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                 MaterialTheme.shapes.medium,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -372,13 +373,15 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
             }
         }
 
-        // Track info panel — above the list; ✕ or swipe-down to collapse.
-        // Weighted with the list so the panel never grows past half of it.
+        // Track info panel — ~4 track rows so the list stays scrollable underneath.
+        // ✕ or swipe-down to collapse.
         AnimatedVisibility(
             visible = infoRow != null,
             enter = expandVertically(),
             exit = shrinkVertically(),
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 320.dp),
         ) {
             infoRow?.let { row ->
                 TrackInfoPanel(
@@ -395,6 +398,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                         }
                     },
                     onClose = { infoRow = null },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

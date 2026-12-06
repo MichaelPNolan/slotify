@@ -338,7 +338,7 @@ fun LibraryScreen(state: AppState) {
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             Column(Modifier.fillMaxSize()) {
-                // Track info panel — Tracks, Folders, and album drill-down share one slot.
+                // Track info panel — ~4 track rows so the list stays scrollable underneath.
                 infoTrack?.let { info ->
                     TrackInfoPanel(
                         state = state,
@@ -347,6 +347,9 @@ fun LibraryScreen(state: AppState) {
                         onBatch = {},
                         onFindEmpty = { state.findEmptyFieldsForTrack(info) },
                         onClose = { infoTrack = null },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp),
                     )
                 }
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
