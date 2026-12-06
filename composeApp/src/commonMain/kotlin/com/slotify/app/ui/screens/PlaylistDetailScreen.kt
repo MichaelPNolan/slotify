@@ -702,9 +702,10 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                                     pendingPlayIndex = index
                                     pendingPlayMark = mark
                                 }
-                                // Idle → start immediately.
+                                // Idle → rebind info if open, then start immediately.
                                 else -> {
                                     selectedIndex = index
+                                    if (infoRow != null) infoRow = row
                                     pendingPlayIndex = null
                                     pendingPlayMark = null
                                     state.requestPlaylistPick(playlist.id, index)

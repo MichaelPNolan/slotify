@@ -367,7 +367,7 @@ fun LibraryScreen(state: AppState) {
                     onAdd = { addTarget = it },
                     libraryRoots = settings.libraryRoots,
                     onShowInfo = { infoTrack = it },
-                    onSwitchInfoIfOpen = { if (infoTrack != null) infoTrack = it },
+                    onSwitchInfoIfOpen = { selected -> if (infoTrack != null) infoTrack = selected },
                     viewedPath = viewedPath,
                     onViewSelect = { viewedPath = it.filePath },
                 )
@@ -453,7 +453,7 @@ fun LibraryScreen(state: AppState) {
                             }
                         },
                         onShowInfo = { infoTrack = it },
-                        onSwitchInfoIfOpen = { if (infoTrack != null) infoTrack = it },
+                        onSwitchInfoIfOpen = { selected -> if (infoTrack != null) infoTrack = selected },
                         viewedPath = viewedPath,
                         onViewSelect = { viewedPath = it.filePath },
                     )
@@ -547,7 +547,7 @@ fun LibraryScreen(state: AppState) {
                                         onAdd = { addTarget = it },
                                         libraryRoots = settings.libraryRoots,
                                         onShowInfo = { infoTrack = it },
-                                        onSwitchInfoIfOpen = { if (infoTrack != null) infoTrack = it },
+                                        onSwitchInfoIfOpen = { selected -> if (infoTrack != null) infoTrack = selected },
                                         viewedPath = viewedPath,
                                         onViewSelect = { viewedPath = it.filePath },
                                     )
@@ -1661,6 +1661,8 @@ private fun LibraryTrackRow(
                         pendingPath = null
                         pendingMark = null
                         onViewSelect?.invoke()
+                        // If the info panel is already open, rebind it before play starts.
+                        onSwitchInfoIfOpen?.invoke()
                         state.requestLibraryPick(tracks, index)
                     }
                     // Another track while playing: select only — partial highlight;
