@@ -1488,25 +1488,81 @@ class AppState(
     }
 
     /**
-     * Stored artist for Library Artists grouping: metadata artist wins over
-     * file tags (same idea as [effectiveAlbumName]). Falls back to
-     * [LocalTrack.displayArtist].
+     * Stored artist for Library Artists grouping.
+     * Priority: curated metadata (panel / `lib:` key) → playlist **remote**
+     * artist for rows matched to this file (e.g. “Tai Orathai” on a Spotify/YT
+     * playlist when file tags are blank or different) → file tags.
      */
     fun effectiveArtistName(track: LocalTrack): String {
-        val meta = metadataStore.get(panelTrackKey(track))
-            ?: metadataStore.get("lib:${track.filePath}")
-        val fromMeta = meta?.artist?.takeIf {
-            it.isNotBlank() && !isMissingArtistName(it) && !it.equals("Unknown artist", true)
-        }
-        return fromMeta ?: track.displayArtist
+        val fromMeta = metaArtistForPath(track)
+        if (fromMeta != null) return fromMeta
+        val fromRemote = remoteArtistForPath(track.filePath)
+        if (fromRemote != null) return fromRemote
+        return track.displayArtist
     }
 
-    /** Browse rows with metadata artist/album applied for Artists/Albums grouping. */
-    fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> = tracks.map { t ->
-        t.copy(
-            artist = effectiveArtistName(t),
-            album = effectiveAlbumName(t) ?: t.album,
-        )
+    private fun metaArtistForPath(track: LocalTrack): String? {
+        val meta = metadataStore.get(panelTrackKey(track))
+            ?: metadataStore.get("lib:${track.filePath}")
+        return meta?.artist?.takeIf {
+            it.isNotBlank() && !isMissingArtistName(it) && !it.equals("Unknown artist", true)
+        }
+    }
+
+    /**
+     * Remote artist from any playlist row whose match points at [filePath]
+     * (symlink-aware). Used so Artists view shows playlist identities like
+     * “Tai Orathai” even when file tags never carried that name.
+     */
+    private fun remoteArtistForPath(filePath: String): String? {
+        val resolved = com.slotify.app.data.resolveSymlinkTarget(filePath)
+        for (pl in _playlists.value) {
+            for (row in pl.resolvedTracks) {
+                val local = row.match?.local?.filePath ?: continue
+                val same = local == filePath ||
+                    com.slotify.app.data.resolveSymlinkTarget(local) == resolved
+                if (!same) continue
+                val artist = row.remote.artistNames.trim()
+                if (artist.isNotEmpty() &&
+                    !isMissingArtistName(artist) &&
+                    !artist.equals("Unknown artist", true)
+                ) {
+                    return artist
+                }
+            }
+        }
+        return null
+    }
+
+    /** Browse rows with metadata/remote/file artist + album applied for grouping. */
+    fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> {
+        if (tracks.isEmpty()) return tracks
+        // One pass over playlists — effectiveArtistName would re-scan per row.
+        val remoteByPath = HashMap<String, String>()
+        for (pl in _playlists.value) {
+            for (row in pl.resolvedTracks) {
+                val localPath = row.match?.local?.filePath ?: continue
+                val artist = row.remote.artistNames.trim()
+                if (artist.isEmpty() || isMissingArtistName(artist) ||
+                    artist.equals("Unknown artist", true)
+                ) {
+                    continue
+                }
+                remoteByPath[com.slotify.app.data.resolveSymlinkTarget(localPath)] = artist
+                remoteByPath[localPath] = artist
+            }
+        }
+        return tracks.map { t ->
+            val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+            val artist = metaArtistForPath(t)
+                ?: remoteByPath[resolved]
+                ?: remoteByPath[t.filePath]
+                ?: t.displayArtist
+            t.copy(
+                artist = artist,
+                album = effectiveAlbumName(t) ?: t.album,
+            )
+        }
     }
 
     private fun hostProvider(url: String): String? {
