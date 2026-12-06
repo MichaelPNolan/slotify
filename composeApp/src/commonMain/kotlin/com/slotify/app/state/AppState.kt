@@ -3563,10 +3563,23 @@ class AppState(
             val priorFingerprints = playlist.resolvedTracks
                 .mapNotNull { row -> row.fingerprint?.let { Matcher.trackKey(row.remote) to it } }
                 .toMap()
+            // Existing matches whose file still exists are not re-fuzzed —
+            // only unmatched rows (or dead paths) go through bestMatch.
+            val priorRows = playlist.resolvedTracks
+                .filter { it.match?.local != null }
+                .associate { Matcher.trackKey(it.remote) to it }
             val resolved = withRowFingerprints(
                 rebindFingerprints(
                     Matcher.applyHolds(
-                        applyMarks(Matcher.matchPlaylist(playlist.remote, locals, threshold, links)),
+                        applyMarks(
+                            Matcher.matchPlaylist(
+                                playlist.remote,
+                                locals,
+                                threshold,
+                                links,
+                                prior = priorRows,
+                            ),
+                        ),
                         playlist.heldTrackKeys,
                     ),
                 ),

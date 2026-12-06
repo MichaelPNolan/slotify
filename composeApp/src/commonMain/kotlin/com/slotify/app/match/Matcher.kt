@@ -270,12 +270,18 @@ object Matcher {
      * Match every track of a playlist. Each row is scored independently
      * (a file may serve repeated rows). [manualLinks] maps [trackKey] →
      * absolute file path and pins those rows with confidence 1.0.
+     *
+     * [prior] is keyed by [trackKey]: when that row already has a match whose
+     * file still exists, it is **kept** (no fuzzy re-score). Only rows with
+     * no usable prior match are fuzzy-matched — faster rematch and stable
+     * after a user has corrected a false match.
      */
     fun matchPlaylist(
         remote: RemotePlaylist,
         locals: List<LocalTrack>,
         threshold: Double = DEFAULT_THRESHOLD,
         manualLinks: Map<String, String> = emptyMap(),
+        prior: Map<String, ResolvedPlaylistTrack> = emptyMap(),
     ): List<ResolvedPlaylistTrack> {
         val index = LocalTrackIndex(locals)
         val byPath = locals.associateBy { it.filePath }
@@ -288,9 +294,29 @@ object Matcher {
             if (manualLocal != null) {
                 ResolvedPlaylistTrack(track, TrackMatch(manualLocal, confidence = 1.0, isManual = true))
             } else {
-                ResolvedPlaylistTrack(track, index.bestMatch(track, threshold))
+                val prev = prior[key]
+                val prevLocal = prev?.match?.local
+                if (prev?.match != null && prevLocal != null && localFileUsable(prevLocal, byPath)) {
+                    // Keep the existing match (user-fixed or first good hit).
+                    ResolvedPlaylistTrack(
+                        remote = track,
+                        match = prev.match,
+                        fingerprint = prev.fingerprint,
+                        mark = prev.mark,
+                    )
+                } else {
+                    ResolvedPlaylistTrack(track, index.bestMatch(track, threshold))
+                }
             }
         }
+    }
+
+    /** True when the prior match’s file is still a usable local target. */
+    private fun localFileUsable(local: LocalTrack, byPath: Map<String, LocalTrack>): Boolean {
+        if (local.filePath in byPath) return true
+        // Content URIs (SAF) cannot be stat’d with java.io — keep if we have no better signal.
+        if (local.filePath.startsWith("content://")) return true
+        return runCatching { java.io.File(local.filePath).isFile }.getOrDefault(false)
     }
 
     /**

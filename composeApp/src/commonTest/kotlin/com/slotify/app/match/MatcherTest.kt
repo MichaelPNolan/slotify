@@ -234,6 +234,43 @@ class MatcherTest {
         assertTrue(rows.all { it.isMatched })
     }
 
+    @Test
+    fun matchPlaylistKeepsPriorMatchWhenFileStillExists() {
+        val r = remote("Blue Moon", "Billie Holiday")
+        val priorFile = local("Blue Moon", "Billie Holiday", path = "/fixed-by-user.mp3")
+        val other = local("Blue Moon (Remaster)", "Billie Holiday", path = "/other.mp3")
+        val priorRow = com.slotify.app.model.ResolvedPlaylistTrack(
+            r,
+            com.slotify.app.model.TrackMatch(priorFile, confidence = 0.76, isManual = false),
+        )
+        val rows = Matcher.matchPlaylist(
+            com.slotify.app.model.RemotePlaylist(id = "p3", name = "Keep", tracks = listOf(r)),
+            listOf(priorFile, other),
+            prior = mapOf(Matcher.trackKey(r) to priorRow),
+        )
+        assertEquals("/fixed-by-user.mp3", rows[0].match!!.local.filePath)
+        assertEquals(0.76, rows[0].match!!.confidence)
+    }
+
+    @Test
+    fun matchPlaylistRefuzzesWhenPriorFileIsGone() {
+        val r = remote("Blue Moon", "Billie Holiday")
+        val live = local("Blue Moon", "Billie Holiday", path = "/live.mp3")
+        val deadPath = "/tmp/slotify-matcher-dead-${r.name.hashCode()}.mp3"
+        val dead = local("Blue Moon", "Billie Holiday", path = deadPath)
+        val priorRow = com.slotify.app.model.ResolvedPlaylistTrack(
+            r,
+            com.slotify.app.model.TrackMatch(dead, confidence = 1.0, isManual = false),
+        )
+        val rows = Matcher.matchPlaylist(
+            com.slotify.app.model.RemotePlaylist(id = "p4", name = "Dead", tracks = listOf(r)),
+            listOf(live),
+            prior = mapOf(Matcher.trackKey(r) to priorRow),
+        )
+        // Dead path is not in the index and not on disk → fuzzy picks the live file.
+        assertEquals("/live.mp3", rows[0].match!!.local.filePath)
+    }
+
     // ── primitives ───────────────────────────────────────────────────
 
     @Test
