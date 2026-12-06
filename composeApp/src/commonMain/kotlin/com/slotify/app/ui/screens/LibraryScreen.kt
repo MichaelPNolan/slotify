@@ -364,6 +364,9 @@ fun LibraryScreen(state: AppState) {
                     onAdd = { addTarget = it },
                     libraryRoots = settings.libraryRoots,
                     onShowInfo = { infoTrack = it },
+                    onSwitchInfoIfOpen = { if (infoTrack != null) infoTrack = it },
+                    viewedPath = viewedPath,
+                    onViewSelect = { viewedPath = it.filePath },
                 )
                 LibraryMode.DIRECTORY -> {
                     // Search filters within the open folder’s tree (symlink-aware).
@@ -447,6 +450,9 @@ fun LibraryScreen(state: AppState) {
                             }
                         },
                         onShowInfo = { infoTrack = it },
+                        onSwitchInfoIfOpen = { if (infoTrack != null) infoTrack = it },
+                        viewedPath = viewedPath,
+                        onViewSelect = { viewedPath = it.filePath },
                     )
                 }
                 LibraryMode.ARTISTS -> when {
@@ -538,6 +544,9 @@ fun LibraryScreen(state: AppState) {
                                         onAdd = { addTarget = it },
                                         libraryRoots = settings.libraryRoots,
                                         onShowInfo = { infoTrack = it },
+                                        onSwitchInfoIfOpen = { if (infoTrack != null) infoTrack = it },
+                                        viewedPath = viewedPath,
+                                        onViewSelect = { viewedPath = it.filePath },
                                     )
                                 }
                             }
@@ -930,6 +939,9 @@ private fun DirectoryList(
     onTagFiles: (List<LocalTrack>) -> Unit,
     onMoveFiles: (List<LocalTrack>) -> Unit,
     onShowInfo: ((LocalTrack) -> Unit)? = null,
+    onSwitchInfoIfOpen: ((LocalTrack) -> Unit)? = null,
+    viewedPath: String? = null,
+    onViewSelect: ((LocalTrack) -> Unit)? = null,
 ) {
     val parent = parentDirectory(browse.path)
     val crumbs = remember(browse.path) { pathCrumbs(browse.path) }
@@ -1152,6 +1164,13 @@ private fun DirectoryList(
                                     selected = selected,
                                     onSelectToggle = { onToggleSelect(track.filePath) },
                                     onShowInfo = onShowInfo?.let { cb -> { cb(track) } },
+                                    onSwitchInfoIfOpen = onSwitchInfoIfOpen?.let { cb -> { cb(track) } },
+                                    onViewSelect = onViewSelect?.let { cb -> { cb(track) } },
+                                    isViewed = viewedPath != null && (
+                                        track.filePath == viewedPath ||
+                                            com.slotify.app.data.resolveSymlinkTarget(track.filePath) == viewedPath
+                                        ),
+                                    playbackActive = nowPlayingPath != null,
                                 )
                             }
                         }
@@ -1400,6 +1419,10 @@ private fun TracksList(
     onAdd: (LocalTrack) -> Unit,
     libraryRoots: List<String>,
     onShowInfo: ((LocalTrack) -> Unit)? = null,
+    /** Rebind info only when already open — never open it from a row tap. */
+    onSwitchInfoIfOpen: ((LocalTrack) -> Unit)? = null,
+    viewedPath: String? = null,
+    onViewSelect: ((LocalTrack) -> Unit)? = null,
 ) {
     if (tracks.isEmpty()) {
         Text(
@@ -1437,6 +1460,13 @@ private fun TracksList(
                     onAdd = { onAdd(track) },
                     libraryRoots = libraryRoots,
                     onShowInfo = onShowInfo?.let { cb -> { cb(track) } },
+                    onSwitchInfoIfOpen = onSwitchInfoIfOpen?.let { cb -> { cb(track) } },
+                    onViewSelect = onViewSelect?.let { cb -> { cb(track) } },
+                    isViewed = viewedPath != null && (
+                        track.filePath == viewedPath ||
+                            com.slotify.app.data.resolveSymlinkTarget(track.filePath) == viewedPath
+                        ),
+                    playbackActive = nowPlayingPath != null,
                 )
             }
         }
@@ -1453,7 +1483,15 @@ private fun LibraryTrackRow(
     isPlayed: Boolean,
     onAdd: () -> Unit,
     libraryRoots: List<String> = emptyList(),
+    /** Open or rebind the info panel (info button / first tap on playing row). */
     onShowInfo: (() -> Unit)? = null,
+    /** Rebind info only if the panel is already open — never open it. */
+    onSwitchInfoIfOpen: (() -> Unit)? = null,
+    /** Highlight this row as the user’s selected (non-playing) track. */
+    onViewSelect: (() -> Unit)? = null,
+    isViewed: Boolean = false,
+    /** True while any track is playing — other rows then select-only on first tap. */
+    playbackActive: Boolean = false,
     showTag: Boolean = false,
     onTag: (() -> Unit)? = null,
     showMove: Boolean = false,
@@ -1534,6 +1572,11 @@ private fun LibraryTrackRow(
     var pendingAlbumMark by remember {
         mutableStateOf<kotlin.time.TimeSource.Monotonic.ValueTimeMark?>(null)
     }
+    // Double-tap target within 1s: playing row → pause; other row (playback active) → play.
+    var pendingPath by remember(track.filePath) { mutableStateOf<String?>(null) }
+    var pendingMark by remember {
+        mutableStateOf<kotlin.time.TimeSource.Monotonic.ValueTimeMark?>(null)
+    }
     val viewedTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
     val rawPath = track.displayPath ?: track.filePath
     val slotifyOwned = com.slotify.app.data.isUnderSlotifyRoot(rawPath)
@@ -1550,7 +1593,7 @@ private fun LibraryTrackRow(
             .fillMaxWidth()
             .then(if (isCurrent) Modifier.playingRowCrystal() else Modifier)
             .then(
-                if (!isCurrent && pendingAlbumPath == track.filePath) {
+                if (!isCurrent && (isViewed || pendingAlbumPath == track.filePath)) {
                     Modifier.background(viewedTint)
                 } else {
                     Modifier
@@ -1578,14 +1621,51 @@ private fun LibraryTrackRow(
                     } else {
                         // First tap: change which track is viewed — not playback.
                         pendingAlbumPath = track.filePath
+                        pendingPath = null
+                        pendingMark = null
                         pendingAlbumMark = now
+                        onViewSelect?.invoke()
                     }
                     return@clickable
                 }
-                if (isCurrent) {
-                    state.togglePlay()
-                } else {
-                    state.requestLibraryPick(tracks, index)
+
+                val now = kotlin.time.TimeSource.Monotonic.markNow()
+                val forceAction = pendingPath == track.filePath &&
+                    pendingMark != null &&
+                    (now - pendingMark!!).inWholeMilliseconds < 1_000L
+                if (forceAction) {
+                    pendingPath = null
+                    pendingMark = null
+                    if (isCurrent) {
+                        state.togglePlay()
+                    } else {
+                        state.requestLibraryPick(tracks, index)
+                    }
+                    return@clickable
+                }
+
+                // First tap
+                pendingPath = track.filePath
+                pendingMark = now
+                when {
+                    // Playing row: select + show info; double-tap pauses. Never pause on first tap.
+                    isCurrent -> {
+                        onViewSelect?.invoke()
+                        onShowInfo?.invoke()
+                    }
+                    // Nothing playing: start immediately (nothing to disturb).
+                    !playbackActive -> {
+                        pendingPath = null
+                        pendingMark = null
+                        onViewSelect?.invoke()
+                        state.requestLibraryPick(tracks, index)
+                    }
+                    // Another track while playing: select only — partial highlight;
+                    // rebind info only if already open (never open it). Double-tap plays.
+                    else -> {
+                        onViewSelect?.invoke()
+                        onSwitchInfoIfOpen?.invoke()
+                    }
                 }
             }
             .padding(vertical = 8.dp),

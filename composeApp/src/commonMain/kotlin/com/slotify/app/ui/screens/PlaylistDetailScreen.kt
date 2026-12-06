@@ -670,26 +670,28 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                                 nowPlayingTitle = np.title,
                                 nowPlayingArtist = np.artist,
                             )
-                            val forcePlay = pendingPlayIndex == index &&
+                            val forceAction = pendingPlayIndex == index &&
                                 pendingPlayMark != null &&
                                 (mark - pendingPlayMark!!) < 1.seconds
                             when {
-                                // Second tap within 1s → force this track to play.
-                                forcePlay -> {
+                                // Second tap within 1s → play (other) or pause/resume (current).
+                                forceAction -> {
                                     selectedIndex = index
                                     pendingPlayIndex = null
                                     pendingPlayMark = null
                                     state.requestPlaylistPick(playlist.id, index)
                                 }
-                                // Already on this row → pause/resume.
+                                // Playing row: select + rebind info if open — never pause
+                                // on the first tap. Double-tap within 1s to pause/resume.
                                 isCurrentRow -> {
-                                    pendingPlayIndex = null
-                                    pendingPlayMark = null
-                                    state.requestPlaylistPick(playlist.id, index)
+                                    selectedIndex = index
+                                    if (infoRow != null) infoRow = row
+                                    pendingPlayIndex = index
+                                    pendingPlayMark = mark
                                 }
-                                // Another track playing → select only (no play);
-                                // if the info panel is already open, switch it to
-                                // this row. Arm double-tap so a second tap can play.
+                                // Another track while playing → select only (no play);
+                                // rebind info only if it is already open (never open it).
+                                // Arm double-tap so a second tap can play.
                                 np != null -> {
                                     selectedIndex = index
                                     if (infoRow != null) infoRow = row
