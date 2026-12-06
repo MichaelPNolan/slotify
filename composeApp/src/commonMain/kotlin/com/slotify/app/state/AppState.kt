@@ -940,12 +940,19 @@ class AppState(
             if (meta.albumLocked) return@launch
             // Need a search when rejected, or when no album name yet.
             if (!meta.albumRejected && meta.album.isNotBlank()) return@launch
-            _albumSearchStatus.value = "Album search: starting…"
+            val title = meta.title.ifBlank { row.remote.name }
+            val artist = artistContextFor(row, meta)
+            val isThai = meta.isThai || looksThai(title = title, artist = artist, album = meta.album)
+            _albumSearchStatus.value = if (isThai) {
+                "Album search: Thai Music Timeline…"
+            } else {
+                "Album search: starting…"
+            }
             val found = runCatching {
                 musicMeta.backfillAlbum(
                     trackKey = key,
-                    title = meta.title.ifBlank { row.remote.name },
-                    artist = artistContextFor(row, meta),
+                    title = title,
+                    artist = artist,
                     isrc = isrcContextFor(row) ?: meta.isrc,
                     onProgress = { _albumSearchStatus.value = it },
                 )
@@ -957,6 +964,10 @@ class AppState(
                 _albumSearchStatus.value = null
                 emit(
                     when {
+                        isThai && _settings.value.thaimusApiKey.isBlank() ->
+                            "Thai track — set a Thai Music Timeline API key in Settings to find the album"
+                        isThai ->
+                            "No album from Thai Music Timeline — try Edit album"
                         meta.albumRejected ->
                             "No usable album from Last.fm · Deezer · MusicBrainz · LRCLIB — still rejected"
                         else ->

@@ -513,6 +513,33 @@ class MusicMetaService(
             return t
         }
 
+        // Thai (manual mark or script in title/artist) → TMT only — same
+        // routing as enrichTrack. Western catalogs have no useful Thai album.
+        val isThai = existing?.isThai == true ||
+            looksThai(title = title, artist = artist, album = existing?.album)
+        if (isThai) {
+            if (!shouldUseThaiOnlyEnrichment(true, thaimusApiKey())) {
+                onProgress("Album search: Thai Music Timeline needs an API key")
+                return null
+            }
+            onProgress("Album search: Thai Music Timeline…")
+            val profile = thaiOnlyEngine.trackProfile(
+                title = searchTitle(title),
+                artist = artist,
+                identifiers = EnrichmentIdentifiers(
+                    isrc = isrc.takeIf { it.isNotBlank() },
+                    extra = mapOf(ThaiMusicTimelineProvider.FLAG_IS_THAI to "1"),
+                ),
+                types = thaiWanted,
+                forceRefresh = true,
+            )
+            val hit = acceptable(profile.trackMetadata?.albumTitle) ?: return null
+            existing?.let {
+                store.put(it.copy(album = hit, albumRejected = false, isThai = true))
+            }
+            return hit
+        }
+
         // Provider id → demoted priority for TRACK_METADATA (0 = last).
         var demoted: Map<String, Map<EnrichmentType, Int>> = emptyMap()
         var found: String? = null
