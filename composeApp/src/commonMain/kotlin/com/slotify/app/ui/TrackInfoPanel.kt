@@ -90,6 +90,23 @@ fun TrackInfoPanel(
             ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
     }
     val albumSearchStatus by state.albumSearchStatus.collectAsState()
+    /**
+     * Artist shown in the panel — same priority as Artists view:
+     * curated meta → playlist remote / file tags via [AppState.effectiveArtistName]
+     * when a local file is matched → row remote (playlist) → blank.
+     * File tags alone often lack the name (e.g. Tai Orathai) while grouping still has it.
+     */
+    val displayArtist = run {
+        fun usable(s: String?): String? = s?.trim()?.takeIf {
+            it.isNotEmpty() &&
+                !it.equals("Unknown artist", ignoreCase = true) &&
+                !it.equals("Unknown", ignoreCase = true)
+        }
+        usable(meta?.artist)
+            ?: row.match?.local?.let { usable(state.effectiveArtistName(it)) }
+            ?: usable(row.remote.artistNames)
+            ?: ""
+    }
     /** Disk vs network — “Loading” = app JSON; “Fetching” = internet API. */
     var diskStatus by remember(key) { mutableStateOf(DiskStatus.Idle) }
     var fetching by remember(key) { mutableStateOf(false) }
@@ -203,7 +220,7 @@ fun TrackInfoPanel(
                 ) {
                     MetadataFields(
                         meta.title.ifBlank { row.remote.name },
-                        meta.artist.ifBlank { row.remote.artistNames },
+                        displayArtist,
                         meta,
                         showArtworkUrl = artBitmap == null,
                         modifier = Modifier
@@ -325,7 +342,7 @@ fun TrackInfoPanel(
             ArtistEditDialog(
                 row = row,
                 state = state,
-                currentArtist = meta.artist.ifBlank { row.remote.artistNames },
+                currentArtist = displayArtist,
                 onDismiss = { showArtistEdit = false },
             )
         }
