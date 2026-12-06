@@ -53,6 +53,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -340,17 +341,20 @@ fun LibraryScreen(state: AppState) {
             Column(Modifier.fillMaxSize()) {
                 // Track info panel — ~4 track rows so the list stays scrollable underneath.
                 infoTrack?.let { info ->
-                    TrackInfoPanel(
-                        state = state,
-                        row = state.panelRow(info),
-                        batchStatus = metadataBatchStatus,
-                        onBatch = {},
-                        onFindEmpty = { state.findEmptyFieldsForTrack(info) },
-                        onClose = { infoTrack = null },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp),
-                    )
+                    // Key on path so a secondary-track rebind fully remounts the panel.
+                    key(info.filePath) {
+                        TrackInfoPanel(
+                            state = state,
+                            row = state.panelRow(info),
+                            batchStatus = metadataBatchStatus,
+                            onBatch = {},
+                            onFindEmpty = { state.findEmptyFieldsForTrack(info) },
+                            onClose = { infoTrack = null },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp),
+                        )
+                    }
                 }
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             when (mode) {
@@ -1166,9 +1170,9 @@ private fun DirectoryList(
                                     selectMode = selectMode,
                                     selected = selected,
                                     onSelectToggle = { onToggleSelect(track.filePath) },
-                                    onShowInfo = onShowInfo?.let { cb -> { cb(track) } },
-                                    onSwitchInfoIfOpen = onSwitchInfoIfOpen?.let { cb -> { cb(track) } },
-                                    onViewSelect = onViewSelect?.let { cb -> { cb(track) } },
+                                    onShowInfo = onShowInfo,
+                                    onSwitchInfoIfOpen = onSwitchInfoIfOpen,
+                                    onViewSelect = onViewSelect,
                                     isViewed = viewedPath != null && (
                                         track.filePath == viewedPath ||
                                             com.slotify.app.data.resolveSymlinkTarget(track.filePath) == viewedPath
@@ -1462,9 +1466,9 @@ private fun TracksList(
                     isPlayed = track.filePath in playedKeys,
                     onAdd = { onAdd(track) },
                     libraryRoots = libraryRoots,
-                    onShowInfo = onShowInfo?.let { cb -> { cb(track) } },
-                    onSwitchInfoIfOpen = onSwitchInfoIfOpen?.let { cb -> { cb(track) } },
-                    onViewSelect = onViewSelect?.let { cb -> { cb(track) } },
+                    onShowInfo = onShowInfo,
+                    onSwitchInfoIfOpen = onSwitchInfoIfOpen,
+                    onViewSelect = onViewSelect,
                     isViewed = viewedPath != null && (
                         track.filePath == viewedPath ||
                             com.slotify.app.data.resolveSymlinkTarget(track.filePath) == viewedPath
@@ -1487,11 +1491,11 @@ private fun LibraryTrackRow(
     onAdd: () -> Unit,
     libraryRoots: List<String> = emptyList(),
     /** Open or rebind the info panel (info button / first tap on playing row). */
-    onShowInfo: (() -> Unit)? = null,
+    onShowInfo: ((LocalTrack) -> Unit)? = null,
     /** Rebind info only if the panel is already open — never open it. */
-    onSwitchInfoIfOpen: (() -> Unit)? = null,
+    onSwitchInfoIfOpen: ((LocalTrack) -> Unit)? = null,
     /** Highlight this row as the user’s selected (non-playing) track. */
-    onViewSelect: (() -> Unit)? = null,
+    onViewSelect: ((LocalTrack) -> Unit)? = null,
     isViewed: Boolean = false,
     /** True while any track is playing — other rows then select-only on first tap. */
     playbackActive: Boolean = false,
@@ -1627,7 +1631,7 @@ private fun LibraryTrackRow(
                         pendingPath = null
                         pendingMark = null
                         pendingAlbumMark = now
-                        onViewSelect?.invoke()
+                        onViewSelect?.invoke(track)
                     }
                     return@clickable
                 }
@@ -1653,23 +1657,23 @@ private fun LibraryTrackRow(
                 when {
                     // Playing row: select + show info; double-tap pauses. Never pause on first tap.
                     isCurrent -> {
-                        onViewSelect?.invoke()
-                        onShowInfo?.invoke()
+                        onViewSelect?.invoke(track)
+                        onShowInfo?.invoke(track)
                     }
                     // Nothing playing: start immediately (nothing to disturb).
                     !playbackActive -> {
                         pendingPath = null
                         pendingMark = null
-                        onViewSelect?.invoke()
+                        onViewSelect?.invoke(track)
                         // If the info panel is already open, rebind it before play starts.
-                        onSwitchInfoIfOpen?.invoke()
+                        onSwitchInfoIfOpen?.invoke(track)
                         state.requestLibraryPick(tracks, index)
                     }
                     // Another track while playing: select only — partial highlight;
                     // rebind info only if already open (never open it). Double-tap plays.
                     else -> {
-                        onViewSelect?.invoke()
-                        onSwitchInfoIfOpen?.invoke()
+                        onViewSelect?.invoke(track)
+                        onSwitchInfoIfOpen?.invoke(track)
                     }
                 }
             }
@@ -1752,7 +1756,7 @@ private fun LibraryTrackRow(
             )
         }
         if (onShowInfo != null && !selectMode) {
-            IconButton(onClick = onShowInfo, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = { onShowInfo(track) }, modifier = Modifier.size(36.dp)) {
                 Icon(
                     Icons.Default.Info,
                     contentDescription = "Track info",
