@@ -88,9 +88,6 @@ import com.slotify.app.platform.nowEpochMs
 import com.slotify.app.platform.pickAudioFile
 import com.slotify.app.platform.pickDirectory
 import com.slotify.app.platform.readBrowserSpDcCookie
-import com.slotify.app.platform.isYoutubeAuthFailure
-import com.slotify.app.platform.youtubeAuthFailureMessage
-import com.slotify.app.platform.youtubeCookiesConfigured
 import com.slotify.app.playback.ArtistSession
 import com.slotify.app.playback.ArtistSourceItem
 import com.slotify.app.playback.AudioPlayer
@@ -107,14 +104,9 @@ import com.slotify.app.playback.splitArtistList
 import com.slotify.app.spotify.parseSpotifyPlaylistId
 import com.slotify.app.spotify.PublicPlaylistHit
 import com.slotify.app.spotify.SpotifyPublicSearch
-import com.slotify.app.youtube.YoutubeQuery
-import com.slotify.app.youtube.YoutubeRanking
 import com.slotify.app.youtube.YoutubeSearchResult
 import com.slotify.app.youtube.YoutubeSource
 import com.slotify.app.youtube.createYoutubeSource
-import com.slotify.app.youtube.preferredDownloadBaseName
-import com.slotify.app.youtube.searchUntilScore
-import com.slotify.app.youtube.youtubeStatusClearableWhenIdle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -307,9 +299,7 @@ class AppState(
         }
     }
 
-    private val _youtubeStatus = MutableStateFlow<String?>(null)
-    /** YouTube fetch progress (download %, indexing…) for the Find dialog. */
-    val youtubeStatus: StateFlow<String?> = _youtubeStatus.asStateFlow()
+    // youtubeStatus re-exported from youtubeFetch (S7b)
 
     private val _linkFillStatus = MutableStateFlow<String?>(null)
     /**
@@ -1709,12 +1699,7 @@ class AppState(
         }
     }
 
-    private val _youtubeBatchRunning = MutableStateFlow(false)
-    /** True while [batchFetchYoutube] is walking a playlist. */
-    val youtubeBatchRunning: StateFlow<Boolean> = _youtubeBatchRunning.asStateFlow()
-
-    /** In-flight batch fetch — cancelled by [stopBatchYoutube]. */
-    private var youtubeBatchJob: Job? = null
+    // youtubeBatchRunning re-exported from youtubeFetch (S7b)
 
     private val _importStatus = MutableStateFlow<String?>(null)
     val importStatus: StateFlow<String?> = _importStatus.asStateFlow()
@@ -2202,11 +2187,92 @@ class AppState(
 
     private val youtubeFetch = YoutubeFetchCoordinator(
         scope = scope,
+        youtube = youtube,
         settings = { _settings.value },
         updateSettings = { transform -> updateSettings(transform) },
         emit = { emit(it) },
+        host = YoutubeFetchCoordinator.Host(
+            readTrack = { path ->
+                withContext(Dispatchers.IO) { scanner.readTrack(path) }
+            },
+            indexIfNew = { track ->
+                withContext(Dispatchers.IO) {
+                    fingerprintsStore.ensure(track.filePath, TrackTags.from(track))
+                }
+                if (_library.value.none { it.filePath == track.filePath }) {
+                    _library.value = _library.value + track
+                    withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
+                }
+            },
+            pinAndRematch = { playlistId, remote, filePath ->
+                if (remote != null && filePath != null) {
+                    // Pin this download to the requesting row — fuzzy match often
+                    // fails on YouTube titles/artists.
+                    _manualLinks.value = _manualLinks.value.put(
+                        playlistId,
+                        Matcher.trackKey(remote),
+                        filePath,
+                    )
+                    withContext(Dispatchers.IO) { repository.saveManualLinks(_manualLinks.value) }
+                    // A fresh download is the manual replacement — release the
+                    // corrupt-reset hold and rehabilitate a quarantined path.
+                    clearManualHold(playlistId, Matcher.trackKey(remote))
+                    if (quarantine.contains(filePath)) {
+                        quarantine.remove(filePath)
+                        withContext(Dispatchers.IO) { repository.saveQuarantine(quarantine.all) }
+                    }
+                }
+                matchPlaylist(playlistId)
+            },
+            afterDownload = { filePath, remote ->
+                // After pin + rematch so the playlist's resolved rows include this
+                // path when the analysis recomputes the playlist mean.
+                if (supportsLoudnessBalance() && loudnessStore.track(filePath) == null) {
+                    analyseLoudnessAsync(filePath)
+                }
+                // Replacement/heal download: fill the sidecar for the Spotify
+                // identity we just pinned — the info panel would otherwise be
+                // the only fetch path.
+                if (remote != null) {
+                    val key = Matcher.trackKey(remote)
+                    val title = remote.name
+                    val artist = remote.artistNames
+                    val album = remote.albumName
+                    val isrc = remote.isrc ?: ""
+                    scope.launch {
+                        musicMeta.enrichTrack(
+                            trackKey = key,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            isrc = isrc,
+                        )
+                    }
+                }
+            },
+            isRowMatched = { playlistId, remote ->
+                _playlists.value.firstOrNull { it.id == playlistId }?.resolvedTracks?.any { row ->
+                    (remote == null || Matcher.trackKey(row.remote) == Matcher.trackKey(remote)) &&
+                        row.isMatched
+                } == true
+            },
+            unmatchedRemotes = { playlistId ->
+                _playlists.value.firstOrNull { it.id == playlistId }
+                    ?.resolvedTracks
+                    ?.filter { !it.isMatched }
+                    ?.map { it.remote }
+            },
+            getPlaylist = { id -> _playlists.value.find { it.id == id } },
+            appendUnmatchedRow = { playlistId, rt -> appendPlaylistRow(playlistId, rt) },
+        ),
     )
 
+    /** YouTube fetch progress (download %, indexing…) for the Find dialog. */
+    val youtubeStatus: StateFlow<String?> = youtubeFetch.status
+    /** True while a YouTube batch / playlist import is walking. */
+    val youtubeBatchRunning: StateFlow<Boolean> = youtubeFetch.batchRunning
+    /** Search hits waiting to be added to the open playlist. */
+    val youtubeAddResults: StateFlow<List<YoutubeSearchResult>> = youtubeFetch.addResults
     /** Settings status line — never cookie contents. */
     val youtubeCookiesStatus: StateFlow<String> = youtubeFetch.cookiesStatus
 
@@ -2396,253 +2462,30 @@ class AppState(
     /** Staging dir for raw YouTube downloads (see [YoutubeFetchCoordinator]). */
     fun youtubeDownloadDir(): String = youtubeFetch.youtubeDownloadDir()
 
-    /**
-     * Delete leftover staging temps under `Music/Slotify/downloads` (and the
-     * custom download folder) for a finished download.
-     */
-    private fun purgeStagingLeftovers(finalPath: String, baseName: String) =
-        youtubeFetch.purgeStagingLeftovers(finalPath, baseName)
-
-    /** Move a finished download into the download target under its final name. */
-    private fun promoteFromStaging(stagedPath: String): String =
-        youtubeFetch.promoteFromStaging(stagedPath)
-
-    /**
-     * Download [result]'s audio (stream copy), index **only that file**,
-     * pin it to the requesting playlist row when known, and rematch that
-     * playlist so the UI flips the row to matched immediately.
-     *
-     * Never runs a full library rescan — one new file must not re-read
-     * every root (backup dirs included). Progress: [youtubeStatus].
-     */
     fun fetchYoutube(
         result: YoutubeSearchResult,
         playlistId: String?,
         remoteTrack: RemoteTrack? = null,
-    ) {
-        if (!youtube.isSupported) {
-            emit("YouTube fetch unavailable — yt-dlp runtime failed to start")
-            return
-        }
-        scope.launch {
-            _youtubeStatus.value = "Starting download…"
-            val ok = downloadIndexAndPin(result, playlistId, remoteTrack)
-            if (!ok) {
-                // Keep the failure on youtubeStatus so the Find dialog shows it
-                // in-place — a snackbar alone renders behind the AlertDialog.
-                if (_youtubeStatus.value.isNullOrBlank() ||
-                    _youtubeStatus.value?.startsWith("Starting download") == true
-                ) {
-                    _youtubeStatus.value = "Download failed — see message"
-                }
-                return@launch
-            }
-            val rowMatched = playlistId?.let { id ->
-                _playlists.value.firstOrNull { it.id == id }?.resolvedTracks?.any { row ->
-                    (remoteTrack == null || Matcher.trackKey(row.remote) == Matcher.trackKey(remoteTrack)) &&
-                        row.isMatched
-                } == true
-            } == true
-            _youtubeStatus.value = when {
-                rowMatched -> "Done — added to playlist"
-                playlistId != null -> "Saved to library — playlist row still unmatched"
-                else -> "Done — added to library"
-            }
-            // Brief hold so the dialog can show Done, then re-enable picking.
-            // No snackbar here either — it would sit under the Find dialog.
-            kotlinx.coroutines.delay(1_500)
-            if (_youtubeStatus.value?.startsWith("Done") == true ||
-                _youtubeStatus.value?.startsWith("Saved") == true
-            ) {
-                _youtubeStatus.value = null
-            }
-        }
-    }
-
-    /**
-     * Walk every unmatched row of [playlistId]: search YouTube, and when the
-     * best ranked result scores **≥ [minScore]** (defaults to
-     * [AppSettings.youtubeBatchMinScore], 0.85), download + pin it. Rows below
-     * the threshold stay in “To be sourced”.
-     *
-     * While running, [stopBatchYoutube] cancels the job (same button toggles).
-     */
-    /** Brief yield after each index/metadata write so Library can recompose. */
-    private val WRITE_UI_PAUSE_MS = 80L
+    ) = youtubeFetch.fetchYoutube(result, playlistId, remoteTrack)
 
     fun batchFetchYoutube(
         playlistId: String,
         minScore: Double = _settings.value.youtubeBatchMinScore,
-    ) {
-        if (!youtube.isSupported) {
-            emit("YouTube fetch unavailable — yt-dlp runtime failed to start")
-            return
-        }
-        if (_youtubeBatchRunning.value) {
-            emit("A YouTube batch is already running — press Stop")
-            return
-        }
-        val job = scope.launch {
-            _youtubeBatchRunning.value = true
-            try {
-                val playlist = _playlists.value.firstOrNull { it.id == playlistId }
-                if (playlist == null) {
-                    _youtubeStatus.value = null
-                    emit("Playlist not found")
-                    return@launch
-                }
-                // Snapshot unmatched rows — rematch after each fetch mutates resolvedTracks.
-                val targets = playlist.resolvedTracks
-                    .filter { !it.isMatched }
-                    .map { it.remote }
-                if (targets.isEmpty()) {
-                    _youtubeStatus.value = null
-                    emit("Nothing left to source in “${playlist.name}”")
-                    return@launch
-                }
-                val pct = (minScore * 100).toInt()
-                var fetched = 0
-                var skipped = 0
-                var failed = 0
-                targets.forEachIndexed { i, remote ->
-                    // Cooperative stop between rows (suspend points also cancel).
-                    ensureActive()
-                    val n = i + 1
-                    _youtubeStatus.value = "Batch $n/${targets.size}: searching “${remote.name}”…"
-                    val ranked = runCatching {
-                        // Keep trying fallback phrasings until best score ≥ minScore
-                        // (or every variant is exhausted) — first non-empty query
-                        // alone often ranks below the bar.
-                        val attempt = searchUntilScore(
-                            youtube = youtube,
-                            baseQuery = YoutubeQuery.forTrack(remote),
-                            track = remote,
-                            minScore = minScore,
-                        )
-                        if (attempt.error != null && attempt.results.isEmpty()) throw attempt.error
-                        YoutubeRanking.rank(attempt.results, remote)
-                    }.getOrElse { e ->
-                        ensureActive()
-                        failed++
-                        emit("Search failed for “${remote.name}”: ${e.message}")
-                        return@forEachIndexed
-                    }
-                    ensureActive()
-                    val best = ranked.firstOrNull()
-                    if (best == null || best.score < minScore) {
-                        skipped++
-                        val shown = best?.let { "${(it.score * 100).toInt()}%" } ?: "no result"
-                        _youtubeStatus.value =
-                            "Batch $n/${targets.size}: skip “${remote.name}” ($shown < $pct%)"
-                        return@forEachIndexed
-                    }
-                    _youtubeStatus.value =
-                        "Batch $n/${targets.size}: download “${remote.name}” (${(best.score * 100).toInt()}%)…"
-                    val ok = downloadIndexAndPin(best.result, playlistId, remote)
-                    if (ok) {
-                        fetched++
-                    } else {
-                        failed++
-                    }
-                }
-                _youtubeStatus.value =
-                    "Batch done — $fetched fetched · $skipped under $pct% · $failed failed"
-                emit(
-                    "YouTube batch: $fetched added, $skipped left to source (under $pct%), $failed failed",
-                )
-                kotlinx.coroutines.delay(2_500)
-                if (_youtubeStatus.value?.startsWith("Batch") == true) {
-                    _youtubeStatus.value = null
-                }
-            } catch (e: CancellationException) {
-                _youtubeStatus.value = "Batch stopped"
-                // Don't leave “Batch stuck” forever — Find must accept manual downloads.
-                kotlinx.coroutines.delay(4_000)
-                if (_youtubeStatus.value == "Batch stopped") {
-                    _youtubeStatus.value = null
-                }
-                throw e
-            } finally {
-                _youtubeBatchRunning.value = false
-                youtubeBatchJob = null
-            }
-        }
-        youtubeBatchJob = job
-    }
+    ) = youtubeFetch.batchFetchYoutube(playlistId, minScore)
 
-    /** Cancel an in-flight [batchFetchYoutube] (same button as start). */
-    fun stopBatchYoutube() {
-        val job = youtubeBatchJob ?: return
-        if (!job.isActive) return
-        _youtubeStatus.value = "Stopping batch…"
-        job.cancel()
-    }
+    fun stopBatchYoutube() = youtubeFetch.stopBatchYoutube()
 
-    // ── Add tracks from YouTube (+ in the playlist header) ────────────
+    fun clearYoutubeStatusIfIdle() = youtubeFetch.clearStatusIfIdle()
 
-    private val _youtubeAddResults = MutableStateFlow<List<YoutubeSearchResult>>(emptyList())
-    /** Search hits waiting to be added to the open playlist. */
-    val youtubeAddResults: StateFlow<List<YoutubeSearchResult>> =
-        _youtubeAddResults.asStateFlow()
+    fun searchYoutubeForPlaylistAdd(query: String) = youtubeFetch.searchForPlaylistAdd(query)
 
-    private fun remoteTrackFromYoutube(r: YoutubeSearchResult) = RemoteTrack(
-        id = r.videoId,
-        name = r.title,
-        artists = r.channel?.let { listOf(RemoteArtist(name = it)) } ?: emptyList(),
-        durationMs = r.durationMs,
-    )
+    fun clearYoutubeAddResults() = youtubeFetch.clearAddResults()
 
-    /** YouTube search for the + field; results wait in [youtubeAddResults]. */
-    fun searchYoutubeForPlaylistAdd(query: String) {
-        val q = query.trim()
-        if (q.isEmpty()) return
-        scope.launch {
-            _youtubeStatus.value = "Search: $q"
-            runCatching { youtube.search(q, 8) }.fold(
-                onSuccess = { results ->
-                    _youtubeAddResults.value = results
-                    _youtubeStatus.value = if (results.isEmpty()) {
-                        "Search: no results for “$q”"
-                    } else {
-                        null
-                    }
-                },
-                onFailure = { e ->
-                    _youtubeStatus.value =
-                        "Search failed: ${e.message?.take(140) ?: "unknown"}"
-                },
-            )
-        }
-    }
+    fun addYoutubeResultToPlaylist(playlistId: String, result: YoutubeSearchResult) =
+        youtubeFetch.addResultToPlaylist(playlistId, result)
 
-    fun clearYoutubeAddResults() {
-        _youtubeAddResults.value = emptyList()
-    }
-
-    /**
-     * Add one YouTube hit as a new playlist row, then download + pin it to
-     * that row (same pipeline as Find-on-YouTube, inverted source).
-     */
-    fun addYoutubeResultToPlaylist(playlistId: String, result: YoutubeSearchResult) {
-        scope.launch {
-            val rt = remoteTrackFromYoutube(result)
-            val key = Matcher.trackKey(rt)
-            val playlist = _playlists.value.find { it.id == playlistId } ?: return@launch
-            if (playlist.resolvedTracks.any { Matcher.trackKey(it.remote) == key }) {
-                emit("“${result.title.take(40)}” is already in this playlist")
-                _youtubeAddResults.value =
-                    _youtubeAddResults.value.filterNot { it.videoId == result.videoId }
-                return@launch
-            }
-            appendPlaylistRow(playlistId, rt)
-            _youtubeAddResults.value =
-                _youtubeAddResults.value.filterNot { it.videoId == result.videoId }
-            val ok = downloadIndexAndPin(result, playlistId, rt)
-            if (!ok) {
-                emit("Added row — download failed, use Find to retry")
-            }
-        }
-    }
+    fun importYoutubePlaylistInto(playlistId: String, url: String) =
+        youtubeFetch.importPlaylistInto(playlistId, url)
 
     /** Append an unmatched row built from a YouTube result (no file yet). */
     private fun appendPlaylistRow(playlistId: String, rt: RemoteTrack) {
@@ -2657,226 +2500,6 @@ class AppState(
         }
         scope.launch {
             withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
-        }
-    }
-
-    /**
-     * Pull every track of a YouTube playlist URL into this playlist: rows
-     * first (visible as To be sourced), then sequential download + pin.
-     * Shares the batch job slot so the existing Stop button cancels it.
-     */
-    fun importYoutubePlaylistInto(playlistId: String, url: String) {
-        if (youtubeBatchJob?.isActive == true) {
-            emit("A YouTube batch is already running — stop it first")
-            return
-        }
-        val job = scope.launch {
-            _youtubeStatus.value = "Import: reading playlist…"
-            val entries = runCatching { youtube.fetchPlaylist(url, 100) }
-                .getOrElse { e ->
-                    _youtubeStatus.value =
-                        "Import failed: ${e.message?.take(160) ?: "unknown"}"
-                    return@launch
-                }
-            if (entries.isEmpty()) {
-                _youtubeStatus.value = "Import failed: no tracks found"
-                return@launch
-            }
-            _youtubeBatchRunning.value = true
-            var added = 0
-            try {
-                entries.forEachIndexed { i, r ->
-                    ensureActive()
-                    val rt = remoteTrackFromYoutube(r)
-                    val key = Matcher.trackKey(rt)
-                    val pl = _playlists.value.find { it.id == playlistId }
-                        ?: return@forEachIndexed
-                    if (pl.resolvedTracks.none { Matcher.trackKey(it.remote) == key }) {
-                        appendPlaylistRow(playlistId, rt)
-                        added++
-                    }
-                    _youtubeStatus.value =
-                        "Import ${i + 1}/${entries.size}: ${r.title.take(36)}…"
-                    downloadIndexAndPin(r, playlistId, rt)
-                }
-                _youtubeStatus.value = null
-                emit("Imported $added track(s) from playlist (${entries.size} entries)")
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                _youtubeStatus.value = "Import stopped"
-                throw e
-            } finally {
-                _youtubeBatchRunning.value = false
-                youtubeBatchJob = null
-            }
-        }
-        youtubeBatchJob = job
-    }
-
-    /**
-     * Stream-copy download → promote out of staging → index **one** file →
-     * optional manual pin → rematch that playlist only.
-     * Returns false on failure (status/snackbar already updated).
-     */
-    private suspend fun downloadIndexAndPin(
-        result: YoutubeSearchResult,
-        playlistId: String?,
-        remoteTrack: RemoteTrack?,
-    ): Boolean {
-        // Prefer Spotify artist/title for the on-disk name when the row is known —
-        // YouTube title/channel often fails fuzzy match against the playlist.
-        val preferredBase = remoteTrack?.let { preferredDownloadBaseName(it) }
-        // First ~20 chars of the *source* media title on Downloading lines (T94).
-        val sourceLabel = result.title.trim().take(20).let { t ->
-            if (result.title.trim().length > 20) "$t…" else t
-        }
-        val path = runCatching {
-            youtube.download(
-                result = result,
-                targetDir = youtubeDownloadDir(),
-                onProgress = { line ->
-                    // “Starting download of <file>…” comes from the platform
-                    // with the exact basename it passes to yt-dlp — pass through.
-                    _youtubeStatus.value = when {
-                        line.startsWith("Starting download") -> line
-                        line.startsWith("Downloading") ->
-                            "Downloading “$sourceLabel”${line.removePrefix("Downloading")}"
-                        else -> line
-                    }
-                },
-                baseName = preferredBase,
-            ).let { promoteFromStaging(it) }
-        }.getOrElse { e ->
-            // Status only — a snackbar would render *behind* Find-on-YouTube.
-            // Auth failures get dedicated copy; never log/include cookie path.
-            val chain = generateSequence(e) { it.cause }
-                .map { it.message ?: it::class.java.simpleName }
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(" · ")
-            _youtubeStatus.value = when {
-                isYoutubeAuthFailure(chain) ->
-                    youtubeAuthFailureMessage(youtubeCookiesConfigured())
-                else -> "Download failed: " + (chain.take(400).ifBlank {
-                    e.message ?: e::class.java.simpleName
-                })
-            }
-            return false
-        }
-
-        _youtubeStatus.value = "Indexing new file…"
-        val finalPath = withContext(Dispatchers.IO) {
-            retitleDownloadedFile(path, remoteTrack, preferredBase)
-        }
-        // Staging often still holds the pre-demux video / failed sidecars —
-        // drop anything that is not the promoted audio file.
-        withContext(Dispatchers.IO) {
-            purgeStagingLeftovers(finalPath, preferredBase ?: result.videoId)
-        }
-        val local = withContext(Dispatchers.IO) { scanner.readTrack(finalPath) }
-        if (local != null) {
-            withContext(Dispatchers.IO) {
-                fingerprintsStore.ensure(finalPath, TrackTags.from(local))
-            }
-        }
-        if (local != null && _library.value.none { it.filePath == local.filePath }) {
-            _library.value = _library.value + local
-            withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
-        }
-
-        if (playlistId != null) {
-            _youtubeStatus.value = "Updating playlist…"
-            if (remoteTrack != null && local != null) {
-                // Pin this download to the requesting row — fuzzy match often
-                // fails on YouTube titles/artists.
-                _manualLinks.value = _manualLinks.value.put(
-                    playlistId,
-                    Matcher.trackKey(remoteTrack),
-                    local.filePath,
-                )
-                withContext(Dispatchers.IO) { repository.saveManualLinks(_manualLinks.value) }
-                // A fresh download is the manual replacement — release the
-                // corrupt-reset hold and rehabilitate a quarantined path.
-                clearManualHold(playlistId, Matcher.trackKey(remoteTrack))
-                if (quarantine.contains(local.filePath)) {
-                    quarantine.remove(local.filePath)
-                    withContext(Dispatchers.IO) { repository.saveQuarantine(quarantine.all) }
-                }
-            }
-            matchPlaylist(playlistId)
-        }
-        // After pin + rematch so the playlist's resolved rows include this path
-        // when the analysis recomputes the playlist mean. Analyse whenever the
-        // loudness store has no entry — covers fresh downloads and older files
-        // fetched before loudness analysis existed.
-        if (supportsLoudnessBalance() && loudnessStore.track(finalPath) == null) {
-            analyseLoudnessAsync(finalPath)
-        }
-        // Replacement/heal download: fill the sidecar (art, genres, lyrics,
-        // provider album) for the Spotify identity we just pinned — the info
-        // panel would otherwise be the only fetch path.
-        if (remoteTrack != null) {
-            val key = Matcher.trackKey(remoteTrack)
-            val title = remoteTrack.name
-            val artist = remoteTrack.artistNames
-            val album = remoteTrack.albumName
-            val isrc = remoteTrack.isrc ?: ""
-            scope.launch {
-                musicMeta.enrichTrack(
-                    trackKey = key,
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    isrc = isrc,
-                )
-            }
-        }
-        // Safety pause: let Compose / Library artist view recompose from an
-        // immutable snapshot before the next download mutates the index.
-        // Writes never block on the UI; the UI never waits on writes.
-        kotlinx.coroutines.delay(WRITE_UI_PAUSE_MS)
-        return true
-    }
-
-    /**
-     * After download: overwrite tags with Spotify metadata (yt-dlp embed uses
-     * YouTube title/channel) and rename to `Artist - Title` when we know the row.
-     * Returns the path to index (may differ after rename).
-     */
-    private suspend fun retitleDownloadedFile(
-        path: String,
-        remoteTrack: RemoteTrack?,
-        preferredBase: String?,
-    ): String {
-        if (remoteTrack == null) return path
-        val src = java.io.File(path)
-        if (!src.isFile) return path
-
-        writeAudioMetadata(
-            path = src.absolutePath,
-            title = remoteTrack.name,
-            artist = remoteTrack.artistNames.ifBlank { null },
-            album = remoteTrack.albumName,
-            isrc = remoteTrack.isrc,
-        )
-
-        val base = preferredBase ?: return src.absolutePath
-        if (src.nameWithoutExtension == base) return src.absolutePath
-        val dest = java.io.File(src.parentFile, "$base.${src.extension}")
-        if (dest.absolutePath == src.absolutePath) return src.absolutePath
-        if (dest.exists()) {
-            // Same final name already present — keep this file as a numbered take.
-            val alt = java.io.File(src.parentFile, "$base (2).${src.extension}")
-            if (!alt.exists() && src.renameTo(alt)) return alt.absolutePath
-            return src.absolutePath
-        }
-        return if (src.renameTo(dest)) dest.absolutePath else src.absolutePath
-    }
-
-    /** Clear a finished YouTube status so the Find dialog can start another fetch. */
-    fun clearYoutubeStatusIfIdle() {
-        val s = _youtubeStatus.value ?: return
-        if (youtubeStatusClearableWhenIdle(s)) {
-            _youtubeStatus.value = null
         }
     }
 
