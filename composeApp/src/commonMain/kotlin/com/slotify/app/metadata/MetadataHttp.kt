@@ -80,6 +80,58 @@ class MetadataHttpClient(
         return last
     }
 
+    /**
+     * Resolve [url] through redirects and return the **final URL** (Cover Art Archive
+     * `front-1200` → archive.org). Does not download the image body.
+     */
+    suspend fun getFinalUrl(url: String, headers: Map<String, String> = emptyMap()): MetadataHttpResult<String> =
+        withContext(Dispatchers.IO) {
+            var current = url
+            var hops = 0
+            var result: MetadataHttpResult<String>? = null
+            while (result == null) {
+                val conn = (URI(current).toURL().openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", userAgent)
+                    headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                    instanceFollowRedirects = false
+                    connectTimeout = timeoutMs
+                    readTimeout = timeoutMs
+                }
+                try {
+                    val code = conn.responseCode
+                    when {
+                        code == 429 -> result = MetadataHttpResult.RateLimited(
+                            conn.getHeaderField("Retry-After")?.toLongOrNull()?.let { it * 1000 },
+                        )
+                        code in 301..303 || code == 307 || code == 308 -> {
+                            val location = conn.getHeaderField("Location")
+                            if (location == null) {
+                                result = MetadataHttpResult.ClientError(code, "redirect without Location")
+                            } else {
+                                hops++
+                                if (hops > 20) {
+                                    result = MetadataHttpResult.NetworkError("too many redirects from $url")
+                                } else {
+                                    current = conn.url.toURI().resolve(location).toString()
+                                }
+                            }
+                        }
+                        code in 200..299 -> result = MetadataHttpResult.Ok(conn.url.toString(), code)
+                        code in 400..499 -> result = MetadataHttpResult.ClientError(code, conn.errorText())
+                        else -> result = MetadataHttpResult.ServerError(code, conn.errorText())
+                    }
+                } catch (e: IOException) {
+                    result = MetadataHttpResult.NetworkError(e.message ?: "IO error", e)
+                } catch (e: Exception) {
+                    result = MetadataHttpResult.NetworkError(e.message ?: "error", e)
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            result!!
+        }
+
     /** Follow redirects (GET only), like the vendored client’s bounded hop loop. */
     private suspend fun getTextOnce(
         url: String,

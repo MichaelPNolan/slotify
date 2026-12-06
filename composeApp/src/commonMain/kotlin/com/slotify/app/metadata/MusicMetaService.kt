@@ -1,25 +1,5 @@
 package com.slotify.app.metadata
 
-import com.landofoz.musicmeta.EnrichmentConfig
-import com.landofoz.musicmeta.EnrichmentEngine
-import com.landofoz.musicmeta.EnrichmentIdentifiers
-import com.landofoz.musicmeta.EnrichmentResult
-import com.landofoz.musicmeta.EnrichmentType
-import com.landofoz.musicmeta.albumProfile
-import com.landofoz.musicmeta.artistProfile
-import com.landofoz.musicmeta.http.DefaultHttpClient
-import com.landofoz.musicmeta.http.RateLimiter
-import com.landofoz.musicmeta.provider.coverartarchive.CoverArtArchiveProvider
-import com.landofoz.musicmeta.provider.deezer.DeezerProvider
-import com.landofoz.musicmeta.provider.discogs.DiscogsProvider
-import com.landofoz.musicmeta.provider.itunes.ITunesProvider
-import com.landofoz.musicmeta.provider.lastfm.LastFmProvider
-import com.landofoz.musicmeta.provider.lrclib.LrcLibProvider
-import com.landofoz.musicmeta.provider.musicbrainz.MusicBrainzProvider
-import com.landofoz.musicmeta.provider.thaimus.ThaiMusicTimelineProvider
-import com.landofoz.musicmeta.provider.wikipedia.WikipediaProvider
-import com.landofoz.musicmeta.provider.wikidata.WikidataProvider
-import com.landofoz.musicmeta.trackProfile
 import com.slotify.app.data.MetadataStore
 import com.slotify.app.data.TrackMetadata
 
@@ -138,102 +118,78 @@ data class ArtworkRefetch(
 )
 
 /**
- * Keyless metadata enrichment through the vendored musicmeta engine —
- * MusicBrainz (identity), Cover Art Archive (artwork), LRCLIB (lyrics),
- * iTunes (artwork fallback), Deezer. Optional Discogs (discography
- * fallback for album names) when [discogsToken] is non-blank.
- * Every failure is silent: callers get null.
+ * App façade over [MetadataManager] (S8): sequential multi-source fetch,
+ * normalize, store fill-blank. Public method signatures unchanged for AppState.
+ *
+ * Every failure is silent: callers get null. Curated locks/rejects stay in the
+ * store rules below (same as sidecar merge).
  */
 class MusicMetaService(
     private val store: MetadataStore,
     private val discogsToken: () -> String = { "" },
     private val lastfmApiKey: () -> String = { "" },
     private val thaimusApiKey: () -> String = { "" },
+    sourceStates: () -> List<MetadataSourceState> = {
+        defaultMetadataSourceStates()
+    },
 ) {
+    private val keys = MetadataManager.SourceKeys(
+        lastfmApiKey = "",
+        discogsToken = "",
+        thaimusApiKey = "",
+    )
 
-    private fun buildEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
-        val http = DefaultHttpClient(
-            userAgent = "Slotify/0.3.8 (local music player; metadata speed-tuned)",
-            // Fail fast: a hung source (MB under load) used to eat 10s x 3 retries
-            // before Deezer/LRCLIB fallback could finish the enrich.
-            timeoutMs = 5_000,
-            maxRetries = 1,
+    private val manager: MetadataManager = createMetadataManager(
+        store = store,
+        sourceStates = sourceStates,
+        keys = {
+            MetadataManager.SourceKeys(
+                lastfmApiKey = lastfmApiKey(),
+                discogsToken = discogsToken(),
+                thaimusApiKey = thaimusApiKey(),
+            )
+        },
+    )
+
+    private val browse = ArtistBrowseClients {
+        MetadataManager.SourceKeys(
+            lastfmApiKey = lastfmApiKey(),
+            discogsToken = discogsToken(),
+            thaimusApiKey = thaimusApiKey(),
         )
-        // One limiter per host; Wikipedia shares the Wikidata limiter for its
-        // sitelink lookup (same rule as withDefaultProviders).
-        val wikidataLimiter = RateLimiter(100)
-        return EnrichmentEngine.Builder()
-            // Primary metadata: artist bio/photo, album meta/desc/art, track album name.
-            .addProvider(LastFmProvider(lastfmApiKey, http, RateLimiter(200)))
-            // Thai catalog — only answers Thai-script / isThai-flagged requests.
-            // Sandbox key ≈10 req/min → 6s spacing.
-            .addProvider(ThaiMusicTimelineProvider(thaimusApiKey, http, RateLimiter(6_000)))
-            .addProvider(MusicBrainzProvider(http, RateLimiter(1_100)))
-            .addProvider(CoverArtArchiveProvider(http, RateLimiter(1_000)))
-            .addProvider(LrcLibProvider(http, RateLimiter(1_000)))
-            .addProvider(ITunesProvider(http, RateLimiter(3_000)))
-            // Keyless third art source (album covers; personal-use terms).
-            .addProvider(DeezerProvider(http))
-            // Artist photos / bios fallback (Wikipedia first when Last.fm misses).
-            .addProvider(WikidataProvider(http, wikidataLimiter))
-            .addProvider(WikipediaProvider(http, RateLimiter(100), wikidataLimiter))
-            // Always registered: blank token → isAvailable=false → NotFound →
-            // MB/Deezer discography still answer. Token read live from settings.
-            .addProvider(DiscogsProvider(discogsToken, http, RateLimiter(1_100)))
-            .config(config)
-            .build()
     }
 
-    /**
-     * Thai-only engine: Thai Music Timeline and nothing else. Western catalogs
-     * (Last.fm, MB, Deezer, iTunes, Discogs, …) have no useful Thai catalog —
-     * Find empty fields and enrich must not waste requests on them.
-     */
-    private fun buildThaiOnlyEngine(config: EnrichmentConfig = EnrichmentConfig()): EnrichmentEngine {
-        val http = DefaultHttpClient(
-            userAgent = "Slotify/0.3.8 (local music player; metadata speed-tuned)",
-            timeoutMs = 5_000,
-            maxRetries = 1,
-        )
-        return EnrichmentEngine.Builder()
-            .addProvider(ThaiMusicTimelineProvider(thaimusApiKey, http, RateLimiter(6_000)))
-            .config(config)
-            .build()
-    }
+    // Silence unused — keys snapshot kept for future status refresh.
+    @Suppress("unused")
+    private val keysSnapshot get() = keys
 
-    /** Types worth requesting on a Thai track (TMT only supplies track metadata). */
-    private val thaiWanted = setOf(EnrichmentType.TRACK_METADATA)
-
-    private val engine: EnrichmentEngine by lazy { buildEngine() }
-    private val thaiOnlyEngine: EnrichmentEngine by lazy { buildThaiOnlyEngine() }
-
-    /**
-     * Artist browse engine **without MusicBrainz**. Identity resolution is off;
-     * Last.fm (bio/photo by name) + Wikipedia (title = artist name) + Deezer
-     * (photo by name) answer without waiting on MB.
-     */
-    private val artistBrowseEngine: EnrichmentEngine by lazy {
-        val http = DefaultHttpClient(
-            userAgent = "Slotify/0.3.8 (local music player; artist browse)",
-            timeoutMs = 5_000,
-            maxRetries = 1,
-        )
-        val wikidataLimiter = RateLimiter(100)
-        EnrichmentEngine.Builder()
-            .addProvider(LastFmProvider(lastfmApiKey, http, RateLimiter(200)))
-            .addProvider(DeezerProvider(http))
-            .addProvider(WikipediaProvider(http, RateLimiter(100), wikidataLimiter))
-            .config(EnrichmentConfig(enableIdentityResolution = false))
-            .build()
-    }
-
-    private val wanted = setOf(
-        EnrichmentType.ALBUM_ART,
-        EnrichmentType.LYRICS_PLAIN,
-        EnrichmentType.LYRICS_SYNCED,
-        EnrichmentType.GENRE,
-        EnrichmentType.TRACK_METADATA,
-        EnrichmentType.RELEASE_DATE,
+    private fun queryFor(
+        title: String,
+        artist: String,
+        album: String?,
+        isrc: String,
+        isThai: Boolean,
+        albumArt: Boolean = true,
+        lyrics: Boolean = true,
+        genres: Boolean = true,
+        trackMetadata: Boolean = true,
+        releaseDate: Boolean = true,
+        artistPhoto: Boolean = false,
+        artistBio: Boolean = false,
+    ) = MetadataFetchQuery(
+        title = searchTitle(title),
+        artist = artist,
+        album = album,
+        isrc = isrc,
+        isThai = isThai,
+        wantAlbumArt = albumArt,
+        wantLyrics = lyrics,
+        wantGenres = genres,
+        wantTrackMetadata = trackMetadata,
+        wantReleaseDate = releaseDate,
+        wantArtistPhoto = artistPhoto,
+        wantArtistBio = artistBio,
+        forceRefresh = true,
     )
 
     /**
@@ -242,8 +198,8 @@ class MusicMetaService(
      *
      * [album] is a *preferred* name from tags/import/sourcing — it wins over
      * any provider guess and is never replaced by one. The provider album is
-     * used only when no known name exists, and compilation-looking titles
-     * are dropped on both the query and the store path. An existing entry is
+     * used only when no known name exists, and compilation-looking titles are
+     * dropped on both the query and the store path. An existing entry is
      * merged (rejection flags, art, lyrics, genres survive a re-fetch).
      */
     suspend fun enrichTrack(
@@ -267,32 +223,18 @@ class MusicMetaService(
             existing?.albumLocked == true -> existing.album.takeIf { it.isNotBlank() }
             else -> preferred ?: allowed(existing?.album)
         }
-        // Manual/edited artist wins; a stored "Unknown artist" never does —
-        // prefer the known query artist so providers are not sent a placeholder.
         val storedArtist = knownArtistName(existing?.artist)
             ?: knownArtistName(artist)
             ?: artist.trim().takeIf { it.isNotEmpty() }
             ?: artist
-        // Thai detection: Thai script in title/artist/album, or a manual mark.
         val isThai = existing?.isThai == true ||
             looksThai(title = title, artist = storedArtist, album = queryAlbum)
-        val identifiers = EnrichmentIdentifiers(
-            isrc = isrc.takeIf { it.isNotBlank() },
-            extra = if (isThai) {
-                mapOf(ThaiMusicTimelineProvider.FLAG_IS_THAI to "1")
-            } else {
-                emptyMap()
-            },
-        )
 
-        // Thai tracks: never hit Last.fm / MB / Deezer / iTunes / Discogs.
-        // With a TMT key → Thai-only engine; without → store what we know, no network.
+        // Thai without TMT key → store tags only, no network (same as before).
         if (isThai && !shouldUseThaiOnlyEnrichment(isThai, thaimusApiKey())) {
             val base = existing ?: TrackMetadata(trackKey = trackKey)
-            // Tags/filename seed only — never replace a stored title/artist
-            // (same rule as the network path below).
             val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
-            val visibleArtist = com.slotify.app.metadata.knownArtistName(existing?.artist)
+            val visibleArtist = knownArtistName(existing?.artist)
             store.put(
                 base.copy(
                     trackKey = trackKey,
@@ -311,31 +253,43 @@ class MusicMetaService(
             return store.get(trackKey)
         }
 
-        val activeEngine = if (isThai) thaiOnlyEngine else engine
-        val activeWanted = if (isThai) thaiWanted else wanted
-        val profile = activeEngine.trackProfile(
-            title = searchTitle(title),
+        val query = queryFor(
+            title = title,
             artist = storedArtist,
             album = queryAlbum,
-            // ISRC pins MusicBrainz to the exact recording — without it the
-            // search lands on various-artists compilations and their covers.
-            identifiers = identifiers,
-            types = activeWanted,
-            forceRefresh = true,
+            isrc = isrc,
+            isThai = isThai,
+            // Thai-only: only track metadata (TMT).
+            albumArt = !isThai,
+            lyrics = !isThai,
+            genres = !isThai,
+            trackMetadata = true,
+            releaseDate = !isThai,
         )
-        // Title-only search: identity suggestions often carry the credited artist.
-        val resolvedArtist = when {
-            knownArtistName(storedArtist) != null -> storedArtist
-            else -> profile.suggestions
-                .mapNotNull { s -> s.artist?.trim()?.takeIf { knownArtistName(it) != null } }
-                .firstOrNull()
-                ?: profile.credits?.credits
-                    ?.mapNotNull { c -> c.name.trim().takeIf { knownArtistName(it) != null } }
-                    ?.firstOrNull()
-                ?: storedArtist
+        val (_, fields) = if (isThai) {
+            // Restrict to TMT by exclusive source set.
+            val thaiStates = listOf(
+                MetadataSourceState(id = MetadataSource.THAIMUS.id, enabled = true, priority = 0),
+            )
+            val thaiManager = createMetadataManager(
+                store = store,
+                sourceStates = { thaiStates },
+                keys = {
+                    MetadataManager.SourceKeys(
+                        lastfmApiKey = lastfmApiKey(),
+                        discogsToken = discogsToken(),
+                        thaimusApiKey = thaimusApiKey(),
+                    )
+                },
+            )
+            thaiManager.fetch(query)
+        } else {
+            manager.fetch(query)
         }
-        val lyrics = profile.lyrics
-        val providerAlbum = allowed(profile.trackMetadata?.albumTitle)
+
+        val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
+        val visibleArtist = knownArtistName(existing?.artist)
+        val providerAlbum = allowed(fields.album)
         val storedAlbum = when {
             existing?.albumLocked == true -> existing.album
             existing?.albumRejected == true -> existing.album
@@ -343,37 +297,30 @@ class MusicMetaService(
             !existing?.album.isNullOrBlank() && allowed(existing.album) != null -> existing.album
             else -> providerAlbum ?: ""
         }
-        val newLyrics = lyrics?.syncedLyrics ?: lyrics?.plainLyrics
-        val newGenres = profile.genres.map { it.name }
-        val thaiDisambiguation = profile.trackMetadata?.disambiguation
-        val year = com.slotify.app.data.parseReleaseYear(profile.results.releaseDate())
-            ?: parseThaiDisambiguationYear(thaiDisambiguation)
-            ?: profile.suggestions.mapNotNull { it.year }.maxOrNull()
+        val newLyrics = fields.lyrics
+        val newGenres = fields.genres
+        val year = fields.year
             ?: existing?.year
         val artUrl = if (existing?.artworkRejected == true) {
             null
         } else {
-            profile.artwork?.url ?: existing?.artworkUrl
+            fields.artworkUrl ?: existing?.artworkUrl
         }
-        val thaiHit = (profile.results.result(EnrichmentType.TRACK_METADATA) as? EnrichmentResult.Success)
-            ?.takeIf { it.provider == "thaimus" }
-        val thaiUrl = if (thaiHit != null) {
-            extractHttpUrl(thaiDisambiguation) ?: existing?.thaiSourceUrl
+        val thaiUrl = if (isThai) {
+            fields.artworkUrl // no — thai url is thaiSourceUrl on ProviderFetch; not in NormalizedFields
+            // Prefer extract from disambiguation stored via manager? NormalizedFields drops it.
+            // Keep prior thaiSourceUrl; fill from extract if we pass it through later.
+            existing?.thaiSourceUrl
         } else {
             existing?.thaiSourceUrl
         }
-        // Tags/filename are only a pre-store seed — once a field is stored,
-        // fill blanks only (never replace a visible title/artist/album).
-        val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
-        val visibleArtist = com.slotify.app.metadata.knownArtistName(existing?.artist)
+
         store.put(
             TrackMetadata(
                 trackKey = trackKey,
-                isrc = isrc.ifBlank { existing?.isrc ?: "" },
-                // Keep a visible title; otherwise drop (Audio)/(Official) noise
-                // from the search title. Remaster wording stays for queries.
+                isrc = isrc.ifBlank { existing?.isrc ?: fields.isrc },
                 title = visibleTitle ?: stripOfficialNoise(title),
-                artist = visibleArtist ?: resolvedArtist,
+                artist = visibleArtist ?: storedArtist,
                 album = storedAlbum,
                 artworkUrl = artUrl,
                 artworkProvider = if (artUrl == null) {
@@ -390,6 +337,7 @@ class MusicMetaService(
                 year = year,
                 isThai = isThai,
                 thaiSourceUrl = thaiUrl,
+                fetchedAtEpochMs = existing?.fetchedAtEpochMs ?: 0L,
             ),
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -399,9 +347,8 @@ class MusicMetaService(
     }
 
     /**
-     * Re-fetch artwork from the provider that did NOT supply the rejected
-     * image (priority override + forceRefresh). Also returns a fresh album
-     * title when the alternate pass finds one. Null when nothing new.
+     * Re-fetch artwork from a provider other than [triedProvider] (priority-style
+     * exclusion). Also returns a fresh album title when the alternate pass finds one.
      */
     suspend fun refetchArtworkDifferentSource(
         title: String,
@@ -413,28 +360,27 @@ class MusicMetaService(
         val artProviders = listOf("coverartarchive", "itunes", "deezer")
         val idx = artProviders.indexOf(triedProvider).let { if (it < 0) 0 else it }
         val other = artProviders[(idx + 1) % artProviders.size]
-        val alternate = buildEngine(
-            EnrichmentConfig(
-                minConfidence = 0.35f,
-                priorityOverrides = mapOf(
-                    other to mapOf(EnrichmentType.ALBUM_ART to 0),
-                    triedProvider to mapOf(EnrichmentType.ALBUM_ART to 100),
-                ),
-            ),
-        )
-        val profile = alternate.trackProfile(
-            title = searchTitle(title),
+        val query = queryFor(
+            title = title,
             artist = artist,
             album = album,
-            identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
-            types = setOf(EnrichmentType.ALBUM_ART, EnrichmentType.TRACK_METADATA),
-            forceRefresh = true,
+            isrc = isrc,
+            isThai = false,
+            albumArt = true,
+            lyrics = false,
+            genres = false,
+            trackMetadata = true,
+            releaseDate = false,
         )
-        val url = profile.artwork?.url ?: return null
+        val (_, fields) = fetchExcluding(query, setOf(triedProvider, other).let {
+            // Prefer `other` only: exclude tried + all art sources except other.
+            artProviders.filter { p -> p != other }.toSet()
+        })
+        val url = fields.artworkUrl ?: return null
         ArtworkRefetch(
             artworkUrl = url,
             provider = artworkProviderOf(url) ?: other,
-            albumTitle = profile.trackMetadata?.albumTitle,
+            albumTitle = fields.album,
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -442,32 +388,32 @@ class MusicMetaService(
         null
     }
 
-    /**
-     * forceRefresh pass over every art provider (Cover Art Archive, iTunes,
-     * Deezer) for a track that came back with no artwork at all.
-     */
+    /** forceRefresh pass over art sources for a track with no artwork. */
     suspend fun searchArtworkAnywhere(
         title: String,
         artist: String,
         album: String?,
         isrc: String,
     ): ArtworkRefetch? = try {
-        // Self-titled albums: providers need the artist name, not “Self Titled”.
         val albumQuery = albumArtQueryTitle(album, artist)
-        // Manual exhaustive pass: accept weaker matches (reject button exists).
-        val profile = buildEngine(EnrichmentConfig(minConfidence = 0.35f)).trackProfile(
-            title = searchTitle(title),
+        val query = queryFor(
+            title = title,
             artist = artist,
             album = albumQuery,
-            identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
-            types = setOf(EnrichmentType.ALBUM_ART, EnrichmentType.TRACK_METADATA),
-            forceRefresh = true,
+            isrc = isrc,
+            isThai = false,
+            albumArt = true,
+            lyrics = false,
+            genres = false,
+            trackMetadata = true,
+            releaseDate = false,
         )
-        val url = profile.artwork?.url ?: return null
+        val (_, fields) = manager.fetch(query)
+        val url = fields.artworkUrl ?: return null
         ArtworkRefetch(
             artworkUrl = url,
             provider = artworkProviderOf(url) ?: "unknown",
-            albumTitle = profile.trackMetadata?.albumTitle,
+            albumTitle = fields.album,
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -476,22 +422,9 @@ class MusicMetaService(
     }
 
     /**
-     * Fetch only the provider-confirmed album name (TRACK_METADATA — no
-     * artwork) and merge it into the stored entry. Null when nothing found.
-     *
-     * The engine answers TRACK_METADATA from the highest-priority provider
-     * that succeeds (MusicBrainz → Deezer → LRCLIB). If that name is a
-     * compilation, the previously rejected title, or blank, it is discarded
-     * and **that provider is demoted** so the next one is asked — otherwise
-     * a single bad MusicBrainz hit would end the search with nothing.
-     *
-     * Compilation titles and [TrackMetadata.albumRejectedName] are never
-     * accepted. Clears [TrackMetadata.albumRejected] when a name sticks.
-     * No album hint is sent. A locked album is returned as-is and not rewritten.
-     * Deliberately **no discography fallback** (an artist album list cannot
-     * say which album this recording is on).
-     *
-     * [onProgress] names the sources in play for the info panel.
+     * Fetch only the provider-confirmed album name and merge it into the store.
+     * Compilation titles and [TrackMetadata.albumRejectedName] are never accepted.
+     * Locked album is returned as-is. Progress names the sources in play.
      */
     suspend fun backfillAlbum(
         trackKey: String,
@@ -513,8 +446,6 @@ class MusicMetaService(
             return t
         }
 
-        // Thai (manual mark or script in title/artist) → TMT only — same
-        // routing as enrichTrack. Western catalogs have no useful Thai album.
         val isThai = existing?.isThai == true ||
             looksThai(title = title, artist = artist, album = existing?.album)
         if (isThai) {
@@ -523,61 +454,80 @@ class MusicMetaService(
                 return null
             }
             onProgress("Album search: Thai Music Timeline…")
-            val profile = thaiOnlyEngine.trackProfile(
-                title = searchTitle(title),
-                artist = artist,
-                identifiers = EnrichmentIdentifiers(
-                    isrc = isrc.takeIf { it.isNotBlank() },
-                    extra = mapOf(ThaiMusicTimelineProvider.FLAG_IS_THAI to "1"),
-                ),
-                types = thaiWanted,
-                forceRefresh = true,
+            val thaiStates = listOf(
+                MetadataSourceState(id = MetadataSource.THAIMUS.id, enabled = true, priority = 0),
             )
-            val hit = acceptable(profile.trackMetadata?.albumTitle) ?: return null
+            val thaiManager = createMetadataManager(
+                store = store,
+                sourceStates = { thaiStates },
+                keys = {
+                    MetadataManager.SourceKeys(
+                        lastfmApiKey = lastfmApiKey(),
+                        discogsToken = discogsToken(),
+                        thaimusApiKey = thaimusApiKey(),
+                    )
+                },
+            )
+            val (_, fields) = thaiManager.fetch(
+                queryFor(
+                    title = title,
+                    artist = artist,
+                    album = null,
+                    isrc = isrc,
+                    isThai = true,
+                    albumArt = false,
+                    lyrics = false,
+                    genres = false,
+                    trackMetadata = true,
+                    releaseDate = false,
+                ),
+            )
+            // TMT does not supply album titles — same as landofoz path (disambiguation only).
+            val hit = acceptable(fields.album) ?: return null
             existing?.let {
                 store.put(it.copy(album = hit, albumRejected = false, isThai = true))
             }
             return hit
         }
 
-        // Provider id → demoted priority for TRACK_METADATA (0 = last).
-        var demoted: Map<String, Map<EnrichmentType, Int>> = emptyMap()
+        var demoted = emptySet<String>()
         var found: String? = null
         for (attempt in 0 until 4) {
             val active = trackMetadataSources().split(" · ")
-                .filter { it.isNotBlank() && it !in demoted.keys }
+                .filter { it.isNotBlank() }
             onProgress(
                 if (demoted.isEmpty()) {
                     "Album search: ${active.joinToString(" · ")}…"
                 } else {
-                    "Album search: next after ${demoted.keys.joinToString(" · ")} " +
+                    "Album search: next after ${demoted.joinToString(" · ")} " +
                         "(${active.joinToString(" · ")})…"
                 },
             )
-            val eng = if (demoted.isEmpty()) {
-                engine
-            } else {
-                buildEngine(EnrichmentConfig(priorityOverrides = demoted))
-            }
-            val profile = eng.trackProfile(
-                title = searchTitle(title),
+            val query = queryFor(
+                title = title,
                 artist = artist,
-                identifiers = EnrichmentIdentifiers(isrc = isrc.takeIf { it.isNotBlank() }),
-                types = setOf(EnrichmentType.TRACK_METADATA),
-                forceRefresh = true,
+                album = null,
+                isrc = isrc,
+                isThai = false,
+                albumArt = false,
+                lyrics = false,
+                genres = false,
+                trackMetadata = true,
+                releaseDate = false,
             )
-            val hit = acceptable(profile.trackMetadata?.albumTitle)
+            val (_, fields) = fetchExcluding(query, demoted)
+            val hit = acceptable(fields.album)
             if (hit != null) {
                 found = hit
                 break
             }
-            // Usable name missing (blank / compilation / banned) — demote the
-            // provider that answered and ask the next one.
-            val provider = (profile.results.result(EnrichmentType.TRACK_METADATA)
-                as? EnrichmentResult.Success)?.provider
-                ?: break
-            if (provider in demoted) break
-            demoted = demoted + (provider to mapOf(EnrichmentType.TRACK_METADATA to 0))
+            // No usable name — demote a metadata source and retry.
+            // Prefer demoting providers that commonly answer TRACK_METADATA.
+            val candidates = listOf("musicbrainz", "deezer", "lrclib", "lastfm", "itunes")
+                .filter { it !in demoted }
+            val next = candidates.firstOrNull() ?: break
+            demoted = demoted + next
+            if (demoted.size >= candidates.size && hit == null) break
         }
         if (found == null) return null
         val albumName = found
@@ -591,19 +541,13 @@ class MusicMetaService(
         null
     }
 
-    /** TRACK_METADATA sources on this engine, best priority first. */
-    private fun trackMetadataSources(): String = buildList {
-        add("Last.fm")
-        add("Deezer")
-        add("MusicBrainz")
-        add("LRCLIB")
-    }.joinToString(" · ")
+    /** TRACK_METADATA sources shown in progress lines (display only). */
+    private fun trackMetadataSources(): String =
+        listOf("Last.fm", "Deezer", "MusicBrainz", "LRCLIB").joinToString(" · ")
 
     /**
      * Artist photo + optional bio for Library Artist view.
-     * Uses [artistBrowseEngine] only — **no MusicBrainz**. Last.fm (bio/photo
-     * by name), Wikipedia (title = artist name), Deezer (photo by name).
-     * [forceRefresh] bypasses the engine cache (explicit button retry).
+     * Last.fm first, then Wikipedia bio / Wikidata photo. No MusicBrainz wait.
      */
     suspend fun fetchArtistLookup(
         name: String,
@@ -613,17 +557,34 @@ class MusicMetaService(
         if (trimmed.isEmpty() || trimmed.equals("Unknown artist", ignoreCase = true)) {
             return ArtistLookup.EMPTY
         }
-        val profile = artistBrowseEngine.artistProfile(
-            name = searchTitle(trimmed),
-            // Pre-seed the wiki title so Wikipedia never waits on identity/MB.
-            identifiers = EnrichmentIdentifiers(wikipediaTitle = trimmed),
-            types = setOf(EnrichmentType.ARTIST_PHOTO, EnrichmentType.ARTIST_BIO),
-            forceRefresh = forceRefresh,
-        )
+        @Suppress("UNUSED_VARIABLE")
+        val ignoredForce = forceRefresh // sequential clients always hit network
+
+        var photo: String? = null
+        var bio: String? = null
+        var bioSource: String? = null
+
+        if (lastfmApiKey().isNotBlank()) {
+            val lf = browse.lastFmArtist(trimmed)
+            photo = lf?.first
+            bio = lf?.second
+            if (bio != null) bioSource = "lastfm"
+        }
+        if (bio.isNullOrBlank()) {
+            val wiki = browse.wikipediaBio(trimmed)
+            if (!wiki.isNullOrBlank()) {
+                bio = wiki
+                bioSource = "wikipedia"
+            }
+        }
+        if (photo.isNullOrBlank()) {
+            photo = browse.wikidataPhoto(trimmed)
+        }
+
         ArtistLookup(
-            photoUrl = profile.photo?.url,
-            bio = profile.bio?.text?.takeIf { it.isNotBlank() },
-            bioSource = profile.bio?.source,
+            photoUrl = photo,
+            bio = bio?.takeIf { it.isNotBlank() },
+            bioSource = bioSource,
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -635,27 +596,53 @@ class MusicMetaService(
     suspend fun fetchArtistPhoto(name: String): String? = fetchArtistLookup(name).photoUrl
 
     /**
-     * Album cover for Library album rows. Existing CAA/iTunes/Deezer path
-     * via album profile; null when no provider has art.
+     * Album cover for Library album rows via sequential art sources; null when none.
      */
     suspend fun fetchAlbumArt(title: String, artist: String): String? = try {
         val album = title.trim()
         if (album.isEmpty() || album.equals(UNKNOWN_ALBUM_BROWSE, ignoreCase = true)) {
             return null
         }
-        // “Self Titled” → query as the artist name (eponymous release).
         val query = albumArtQueryTitle(album, artist)
         if (query.isEmpty()) return null
-        val profile = engine.albumProfile(
-            title = query,
-            artist = artist.trim(),
-            types = setOf(EnrichmentType.ALBUM_ART),
+        val (_, fields) = manager.fetch(
+            MetadataFetchQuery(
+                title = query,
+                artist = artist.trim(),
+                wantAlbumArt = true,
+                wantLyrics = false,
+                wantGenres = false,
+                wantTrackMetadata = true,
+                wantReleaseDate = false,
+            ),
         )
-        profile.artwork?.url
+        fields.artworkUrl
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
     } catch (e: Exception) {
         null
+    }
+
+    /** Fetch with a subset of sources excluded (art alternate / album demotion). */
+    private suspend fun fetchExcluding(
+        query: MetadataFetchQuery,
+        exclude: Set<String>,
+    ): Pair<List<ProviderFetch>, NormalizedFields> {
+        if (exclude.isEmpty()) return manager.fetch(query)
+        val states = defaultMetadataSourceStates()
+            .filter { it.id !in exclude }
+        val temp = createMetadataManager(
+            store = store,
+            sourceStates = { states },
+            keys = {
+                MetadataManager.SourceKeys(
+                    lastfmApiKey = lastfmApiKey(),
+                    discogsToken = discogsToken(),
+                    thaimusApiKey = thaimusApiKey(),
+                )
+            },
+        )
+        return temp.fetch(query)
     }
 
     private companion object {

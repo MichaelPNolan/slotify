@@ -405,6 +405,9 @@ class AppState(
         discogsToken = { _settings.value.discogsToken },
         lastfmApiKey = { _settings.value.lastfmApiKey },
         thaimusApiKey = { _settings.value.thaimusApiKey },
+        sourceStates = {
+            com.slotify.app.metadata.mergeMetadataSourceStates(_settings.value.metadataSources)
+        },
     )
 
     /** Artist photos + album covers for Library Artist/Album browse views. */
