@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory `MEMORY.md` under MiMoCode’s data dir; this file is the **in-repo** distilled copy so a fresh clone is enough.
 
-**Branch / release line:** **`0.3.7`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.3.7`). Older lines: `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.3.8`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.3.8`). Older lines: `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.3.7` — keep it in step with the branch when cutting a new line.
+**`VERSION` file:** `0.3.8` — keep it in step with the branch when cutting a new line.
 
 ---
 
-## Catch-up on this station (branch `0.3.7`)
+## Catch-up on this station (branch `0.3.8`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.3.7...origin/0.3.7  (new line; dirty worktree is normal until first commit)
+git status -sb          # expect: ## 0.3.8...origin/0.3.8  (new line; dirty worktree is normal until first commit)
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -30,7 +30,8 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.3.7`** — this line: cut from the `0.3.6` tip (`a916fc2`) after S6 UI section split (Settings sections + Library chrome as view-only private composables); S1–S5 landed on `0.3.3`–`0.3.6`.
+- **`0.3.8`** — this line: cut from the `0.3.7` tip (`b95a8d5`) after S7a/S7b YouTube coordinator extraction, 1:1 track→artist JSON, keep-existing rematch, Manual Hold labels, Thai Find-album routing, and track-list tap/info-panel fixes.
+- **`0.3.7`** — cut from the `0.3.6` tip (`a916fc2`) after S6 UI section split (Settings sections + Library chrome as view-only private composables); S1–S5 landed on `0.3.3`–`0.3.6`.
 - **`0.3.6`** — cut from the `0.3.5` tip (`d6caffa`) after S5 removal of test-only orphans superseded by production paths; S1–S4 landed on `0.3.3`–`0.3.5`.
 - **`0.3.5`** — cut from the `0.3.4` tip (`e054250`) after S4 clock unify (`spotify.currentTimeMillis` → `platform.nowEpochMs`); S1–S3 landed on `0.3.3`/`0.3.4`.
 - **`0.3.4`** — cut from the `0.3.3` tip (`df4ba03`) after S1 confirmed-dead-code removal, S2 shared `AppJson` + `writeTextAtomic`, and S3 collapse of JVM expect/actual twins + shared YouTube filename helpers.
