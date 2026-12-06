@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -50,6 +51,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.slotify.app.loudness.supportsLoudnessBalance
 import com.slotify.app.loudness.usesAndroidDynamicsEngine
+import com.slotify.app.metadata.MetadataManager
+import com.slotify.app.metadata.MetadataSource
+import com.slotify.app.metadata.mergeMetadataSourceStates
+import com.slotify.app.metadata.refreshMetadataSourceStatuses
 import com.slotify.app.model.RowMark
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
@@ -103,6 +108,8 @@ fun SettingsScreen(state: AppState) {
                 }
                 HorizontalDivider()
                 YouTubeCookiesSection(state)
+                HorizontalDivider()
+                MetadataSourcesSection(state)
                 HorizontalDivider()
                 LastFmSection(state)
                 HorizontalDivider()
@@ -520,6 +527,111 @@ private fun YouTubeCookiesSection(state: AppState) {
             )
             Spacer(Modifier.width(8.dp))
             Text("Clear", color = MaterialTheme.colorScheme.error)
+        }
+    }
+}
+
+/**
+ * S8 D2 — one list of all metadata sources: enable, priority order, status.
+ * Keys stay in Last.fm / Discogs / TMT sections below.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MetadataSourcesSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    val keys = MetadataManager.SourceKeys(
+        lastfmApiKey = settings.lastfmApiKey,
+        discogsToken = settings.discogsToken,
+        thaimusApiKey = settings.thaimusApiKey,
+    )
+    val states = remember(settings.metadataSources, settings.lastfmApiKey, settings.discogsToken, settings.thaimusApiKey) {
+        val merged = mergeMetadataSourceStates(settings.metadataSources)
+        refreshMetadataSourceStatuses(
+            merged,
+            lastfmKey = keys.lastfmApiKey,
+            discogsToken = keys.discogsToken,
+            thaimusKey = keys.thaimusApiKey,
+            nowEpochMs = 0L,
+        )
+    }
+
+    SectionTitle("Metadata sources")
+    Text(
+        text = "Enable or disable sources and set fallback order (lower priority " +
+            "number runs first). Status updates from keys and the last fetch. " +
+            "Disabled sources are skipped. Fanart.tv and ListenBrainz appear here " +
+            "even when no key is configured yet.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+
+    val byPriority = states.sortedWith(compareBy({ it.priority }, { it.id }))
+    byPriority.forEachIndexed { visualIndex, row ->
+        val source = MetadataSource.fromId(row.id) ?: return@forEachIndexed
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Switch(
+                checked = row.enabled,
+                onCheckedChange = { enabled ->
+                    state.updateSettings { s ->
+                        val current = mergeMetadataSourceStates(s.metadataSources)
+                        val next = current.map {
+                            if (it.id == row.id) it.copy(enabled = enabled) else it
+                        }
+                        s.copy(metadataSources = next)
+                    }
+                },
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = source.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = row.status.ifBlank { "OK" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when {
+                        row.status.contains("Needs API key", ignoreCase = true) ->
+                            MaterialTheme.colorScheme.primary
+                        row.status.contains("HTTP", ignoreCase = true) ||
+                            row.status.contains("error", ignoreCase = true) ->
+                            MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                )
+            }
+            IconButton(
+                onClick = {
+                    state.updateSettings { s ->
+                        val current = mergeMetadataSourceStates(s.metadataSources)
+                            .sortedWith(compareBy({ it.priority }, { it.id }))
+                        val idx = current.indexOfFirst { it.id == row.id }
+                        if (idx > 0) {
+                            val swapped = current.toMutableList()
+                            val a = swapped[idx - 1]
+                            val b = swapped[idx]
+                            swapped[idx - 1] = b.copy(priority = a.priority)
+                            swapped[idx] = a.copy(priority = b.priority)
+                            // Normalize priorities to index order after swap.
+                            val renormalized = swapped.mapIndexed { i, st -> st.copy(priority = i) }
+                            s.copy(metadataSources = renormalized)
+                        } else {
+                            s.copy(metadataSources = current)
+                        }
+                    }
+                },
+                enabled = visualIndex > 0 && row.enabled,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    Icons.Default.KeyboardArrowUp,
+                    contentDescription = "Move ${source.displayName} up",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
     }
 }

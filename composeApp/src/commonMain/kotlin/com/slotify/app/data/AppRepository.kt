@@ -57,6 +57,12 @@ data class AppSettings(
      */
     val thaimusApiKey: String = "",
     /**
+     * Metadata source enable / priority / status (S8 D2). Merged with the
+     * catalog on read via [com.slotify.app.metadata.mergeMetadataSourceStates].
+     * API keys stay in their own fields above.
+     */
+    val metadataSources: List<com.slotify.app.metadata.MetadataSourceState> = emptyList(),
+    /**
      * Absolute folder where Slotify stores finished YouTube/other app downloads.
      * Blank = default managed folder (`defaultSlotifyMusicDir()`, e.g. `~/Music/Slotify`).
      * Separate from [libraryRoots] (what gets scanned), so the user can point
