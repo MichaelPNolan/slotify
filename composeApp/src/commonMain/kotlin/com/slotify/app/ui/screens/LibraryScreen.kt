@@ -217,7 +217,7 @@ fun LibraryScreen(state: AppState) {
             t.filePath == np.path ||
                 com.slotify.app.data.resolveSymlinkTarget(t.filePath) == np.path
         } ?: return@LaunchedEffect
-        val artist = track.displayArtist
+        val artist = state.effectiveArtistName(track)
         val album = state.effectiveAlbumName(track) ?: UNKNOWN_ALBUM
         mode = LibraryMode.ARTISTS
         selectedArtist = artist
@@ -239,7 +239,7 @@ fun LibraryScreen(state: AppState) {
             val albumName = selectedAlbum!!
             val albumRows = library
                 .filter { t ->
-                    t.displayArtist == artist &&
+                    state.effectiveArtistName(t) == artist &&
                         ((state.effectiveAlbumName(t) ?: UNKNOWN_ALBUM) == albumName)
                 }
                 .let { com.slotify.app.library.albumTracksInOrder(it) }
@@ -249,6 +249,39 @@ fun LibraryScreen(state: AppState) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Metadata artist + album win over file tags (effectiveArtistName /
+        // effectiveAlbumName). Built WITHOUT the search filter so artist/album
+        // detail always finds the full group; list view applies query separately.
+        val allArtistGroups = remember(base, browseArtRev, metaRev) {
+            // Snapshot the list so a mid-batch index write cannot CME while
+            // grouping (read-only; does not lock or wait on the writer).
+            groupLibraryByArtist(state.libraryTracksForBrowse(base.toList()))
+        }
+        val artistCount = allArtistGroups.size
+        val artistGroups = remember(allArtistGroups, query) {
+            if (query.isBlank()) allArtistGroups
+            else {
+                val q = query.trim().lowercase()
+                allArtistGroups.filter { it.name.lowercase().contains(q) }
+            }
+        }
+        val lettersPresent = remember(artistGroups) {
+            artistGroups.mapNotNull { g -> g.name.firstOrNull()?.uppercaseChar() }.toSet()
+        }
+        // A–Z on the artists root whenever we’re not inside an artist/album.
+        // Shown even while the search field is open so the strip never “vanishes”.
+        val showArtistIndex = mode == LibraryMode.ARTISTS &&
+            selectedArtist == null &&
+            selectedAlbum == null
+
+        // Hierarchical folder browser state.
+        LaunchedEffect(mode, settings.libraryRoots, base) {
+            if (mode != LibraryMode.DIRECTORY) return@LaunchedEffect
+            if (dirPath.isEmpty()) {
+                dirPath = defaultBrowseRoot(base, settings.libraryRoots)
+            }
+        }
+
         LibraryHeader(
             mode = mode,
             base = base,
@@ -258,7 +291,7 @@ fun LibraryScreen(state: AppState) {
             dirSelected = dirSelected,
             selectedArtist = selectedArtist,
             selectedAlbum = selectedAlbum,
-            browseArtRev = browseArtRev,
+            artistCount = artistCount,
             onBack = {
                 // Drop the search so a list query cannot hide the next level.
                 query = ""
@@ -301,42 +334,6 @@ fun LibraryScreen(state: AppState) {
                 onQueryChange = { query = it },
                 onClear = { query = "" },
             )
-        }
-
-        // A–Z on the artists root whenever we’re not inside an artist/album.
-        // Shown even while the search field is open so the strip never “vanishes”.
-        val showArtistIndex = mode == LibraryMode.ARTISTS &&
-            selectedArtist == null &&
-            selectedAlbum == null
-        // Locked/metadata album wins over file tags (effectiveAlbumName).
-        // Built WITHOUT the search filter so artist/album detail always finds
-        // the full group; list view applies query separately.
-        val allArtistGroups = remember(base, browseArtRev, metaRev) {
-            // Snapshot the list so a mid-batch index write cannot CME while
-            // grouping (read-only; does not lock or wait on the writer).
-            val frozen = base.toList()
-            val withMetaAlbum = frozen.map { t ->
-                state.effectiveAlbumName(t)?.let { a -> t.copy(album = a) } ?: t
-            }
-            groupLibraryByArtist(withMetaAlbum)
-        }
-        val artistGroups = remember(allArtistGroups, query) {
-            if (query.isBlank()) allArtistGroups
-            else {
-                val q = query.trim().lowercase()
-                allArtistGroups.filter { it.name.lowercase().contains(q) }
-            }
-        }
-        val lettersPresent = remember(artistGroups) {
-            artistGroups.mapNotNull { g -> g.name.firstOrNull()?.uppercaseChar() }.toSet()
-        }
-
-        // Hierarchical folder browser state.
-        LaunchedEffect(mode, settings.libraryRoots, base) {
-            if (mode != LibraryMode.DIRECTORY) return@LaunchedEffect
-            if (dirPath.isEmpty()) {
-                dirPath = defaultBrowseRoot(base, settings.libraryRoots)
-            }
         }
 
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -458,7 +455,7 @@ fun LibraryScreen(state: AppState) {
                         val albumName = selectedAlbum
                         if (artist != null && albumName != null) {
                             val all = base.filter {
-                                it.displayArtist == artist &&
+                                state.effectiveArtistName(it) == artist &&
                                     ((state.effectiveAlbumName(it) ?: UNKNOWN_ALBUM) == albumName)
                             }
                             val tracks = remember(all, query, albumName, metaRev) {
@@ -721,7 +718,7 @@ private fun LibraryHeader(
     dirSelected: Set<String>,
     selectedArtist: String?,
     selectedAlbum: String?,
-    browseArtRev: Int,
+    artistCount: Int,
     onBack: () -> Unit,
     onRadio: () -> Unit,
 ) {
@@ -756,12 +753,7 @@ private fun LibraryHeader(
                     LibraryMode.ARTISTS -> when {
                         selectedAlbum != null -> "Album"
                         selectedArtist != null -> selectedArtist!!
-                        else -> {
-                            val n = remember(base, browseArtRev) {
-                                groupLibraryByArtist(base).size
-                            }
-                            "$n artist(s)"
-                        }
+                        else -> "$artistCount artist(s)"
                     }
                 },
                 style = MaterialTheme.typography.bodySmall,

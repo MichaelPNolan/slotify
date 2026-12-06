@@ -74,7 +74,12 @@ fun TrackInfoPanel(
 ) {
     val key = remember(row) { Matcher.trackKey(row.remote) }
     val metaRevision by state.metadataStore.revision.collectAsState()
-    val meta = remember(metaRevision, key) { state.metadataStore.get(key) }
+    // Prefer the row’s remote key (playlist / YT videoId); fall back to the
+    // legacy path key so a library panel still sees mirrored metadata.
+    val meta = remember(metaRevision, key, row.match?.local?.filePath) {
+        state.metadataStore.get(key)
+            ?: row.match?.local?.filePath?.let { state.metadataStore.get("lib:$it") }
+    }
     val albumSearchStatus by state.albumSearchStatus.collectAsState()
     var fetching by remember(key) { mutableStateOf(false) }
     var failed by remember(key) { mutableStateOf(false) }
@@ -86,7 +91,9 @@ fun TrackInfoPanel(
     var actionsMenuOpen by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key, retryTick) {
-        if (state.metadataStore.get(key) != null) {
+        val existing = state.metadataStore.get(key)
+            ?: row.match?.local?.filePath?.let { state.metadataStore.get("lib:$it") }
+        if (existing != null) {
             // Metadata known — make sure artwork is persisted for the backdrop
             // (earlier sessions fetched metadata before the cache existed).
             state.ensureArtworkForRow(row)
@@ -96,7 +103,8 @@ fun TrackInfoPanel(
         failed = false
         state.enrichRow(row)
         fetching = false
-        failed = state.metadataStore.get(key) == null
+        failed = state.metadataStore.get(key) == null &&
+            row.match?.local?.filePath?.let { state.metadataStore.get("lib:$it") } == null
     }
 
     // Artwork image: per-song sidecar → metadata URL → embedded → cover.jpg.

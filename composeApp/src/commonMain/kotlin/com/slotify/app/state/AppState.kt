@@ -341,6 +341,57 @@ class AppState(
         }
         return stored
     }
+
+    /**
+     * Every store key that can hold metadata for this row: playlist/remote
+     * identity (YT videoId / Spotify id or name|artist), the Library panel
+     * key (file-tag synthetic remote), and legacy `lib:<path>`.
+     *
+     * YouTube downloads store under videoId; TrackInfoPanel from Library uses
+     * `title|artist` — without mirroring, edits and fetches look “empty”.
+     */
+    private fun metaKeysForRow(row: ResolvedPlaylistTrack): List<String> {
+        val remoteKey = Matcher.trackKey(row.remote)
+        val local = row.match?.local
+        return listOfNotNull(
+            remoteKey,
+            local?.let { panelTrackKey(it) },
+            local?.filePath?.let { "lib:$it" },
+        ).distinct()
+    }
+
+    private fun getMetaForRow(row: ResolvedPlaylistTrack): TrackMetadata? =
+        metaKeysForRow(row).firstNotNullOfOrNull { metadataStore.get(it) }
+
+    /** Write [meta] under every key for this row + portable sidecar beside the file. */
+    private fun putMetaForRow(row: ResolvedPlaylistTrack, meta: TrackMetadata): TrackMetadata {
+        val path = row.match?.local?.filePath
+        val primaryKey = Matcher.trackKey(row.remote)
+        val primary = putMetaWithSidecar(path, meta.copy(trackKey = primaryKey))
+        for (key in metaKeysForRow(row)) {
+            if (key == primaryKey) continue
+            metadataStore.put(primary.copy(trackKey = key))
+        }
+        return primary
+    }
+
+    /**
+     * After a fetch under one key, fill **missing** panel/`lib:` keys so the
+     * Library Tracks info panel sees the same row (never overwrites edits).
+     */
+    private fun mirrorMetaToLocalKeys(filePath: String?, meta: TrackMetadata?) {
+        if (meta == null || filePath.isNullOrBlank()) return
+        val local = _library.value.find {
+            it.filePath == filePath ||
+                com.slotify.app.data.resolveSymlinkTarget(it.filePath) ==
+                com.slotify.app.data.resolveSymlinkTarget(filePath)
+        } ?: return
+        for (key in listOf(panelTrackKey(local), "lib:${local.filePath}")) {
+            if (key != meta.trackKey && metadataStore.get(key) == null) {
+                metadataStore.put(meta.copy(trackKey = key))
+            }
+        }
+    }
     /** Peak + dominant-frequency bars for the seek waveform (waveform.json). */
     val waveformStore = appWaveformStore()
     private val _waveformData = MutableStateFlow<com.slotify.app.waveform.WaveformData?>(null)
@@ -441,6 +492,7 @@ class AppState(
             album = preferredAlbum,
             isrc = isrcContextFor(row) ?: "",
         ) ?: return null
+        mirrorMetaToLocalKeys(row.match?.local?.filePath, meta)
         // After a successful search, rewrite the local row title if it still
         // carries (Audio)/(Official)/(Official Audio).
         rewriteLocalTitleIfNeeded(row)
@@ -917,23 +969,24 @@ class AppState(
 
     /** Save an edited title — future metadata searches use it. */
     fun setMetadataTitle(row: ResolvedPlaylistTrack, title: String) {
-        val key = Matcher.trackKey(row.remote)
-        val meta = metadataStore.get(key) ?: return
         val cleaned = title.trim()
-        if (cleaned.isEmpty() || cleaned == meta.title) return
-        putMetaWithSidecar(row.match?.local?.filePath, meta.copy(title = cleaned))
+        if (cleaned.isEmpty()) return
+        val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
+        if (cleaned == meta.title) return
+        putMetaForRow(row, meta.copy(title = cleaned))
     }
 
     /**
      * Manual artist override — stored artist wins over Spotify/import and
      * file tags for every later metadata/art query ([artistContextFor]).
+     * Also groups Library Artists via [effectiveArtistName].
      */
     fun setMetadataArtist(row: ResolvedPlaylistTrack, artist: String) {
-        val key = Matcher.trackKey(row.remote)
-        val meta = metadataStore.get(key) ?: return
         val cleaned = artist.trim()
-        if (cleaned.isEmpty() || cleaned == meta.artist) return
-        putMetaWithSidecar(row.match?.local?.filePath, meta.copy(artist = cleaned))
+        if (cleaned.isEmpty()) return
+        val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
+        if (cleaned == meta.artist) return
+        putMetaForRow(row, meta.copy(artist = cleaned))
     }
 
     /**
@@ -943,13 +996,12 @@ class AppState(
      * stop a *later* fetch from replacing this name.
      */
     fun setMetadataAlbum(row: ResolvedPlaylistTrack, album: String) {
-        val key = Matcher.trackKey(row.remote)
-        val meta = metadataStore.get(key) ?: return
         val cleaned = album.trim()
         if (cleaned.isEmpty()) return
+        val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
         // Manual edit keeps an existing lock; a new name starts unlocked
         // until the user presses Lock album.
-        putMetaWithSidecar(row.match?.local?.filePath, meta.copy(album = cleaned, albumRejected = false))
+        putMetaForRow(row, meta.copy(album = cleaned, albumRejected = false))
         _albumSearchStatus.value = null
     }
 
@@ -1422,6 +1474,28 @@ class AppState(
             ?: metadataStore.get("lib:${track.filePath}")
         val fromMeta = meta?.album?.takeIf { it.isNotBlank() && !it.equals("Unknown album", true) }
         return fromMeta ?: track.album?.takeIf { it.isNotBlank() }
+    }
+
+    /**
+     * Stored artist for Library Artists grouping: metadata artist wins over
+     * file tags (same idea as [effectiveAlbumName]). Falls back to
+     * [LocalTrack.displayArtist].
+     */
+    fun effectiveArtistName(track: LocalTrack): String {
+        val meta = metadataStore.get(panelTrackKey(track))
+            ?: metadataStore.get("lib:${track.filePath}")
+        val fromMeta = meta?.artist?.takeIf {
+            it.isNotBlank() && !isMissingArtistName(it) && !it.equals("Unknown artist", true)
+        }
+        return fromMeta ?: track.displayArtist
+    }
+
+    /** Browse rows with metadata artist/album applied for Artists/Albums grouping. */
+    fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> = tracks.map { t ->
+        t.copy(
+            artist = effectiveArtistName(t),
+            album = effectiveAlbumName(t) ?: t.album,
+        )
     }
 
     private fun hostProvider(url: String): String? {
@@ -2240,13 +2314,16 @@ class AppState(
                     val album = remote.albumName
                     val isrc = remote.isrc ?: ""
                     scope.launch {
-                        musicMeta.enrichTrack(
+                        val meta = musicMeta.enrichTrack(
                             trackKey = key,
                             title = title,
                             artist = artist,
                             album = album,
                             isrc = isrc,
                         )
+                        // YT rows enrich under videoId; Library panel uses
+                        // title|artist — mirror so Tracks info is not empty.
+                        mirrorMetaToLocalKeys(filePath, meta)
                     }
                 }
             },

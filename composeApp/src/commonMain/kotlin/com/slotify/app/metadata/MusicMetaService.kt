@@ -289,11 +289,15 @@ class MusicMetaService(
         // With a TMT key → Thai-only engine; without → store what we know, no network.
         if (isThai && !shouldUseThaiOnlyEnrichment(isThai, thaimusApiKey())) {
             val base = existing ?: TrackMetadata(trackKey = trackKey)
+            // Tags/filename seed only — never replace a stored title/artist
+            // (same rule as the network path below).
+            val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
+            val visibleArtist = com.slotify.app.metadata.knownArtistName(existing?.artist)
             store.put(
                 base.copy(
                     trackKey = trackKey,
-                    title = stripOfficialNoise(title),
-                    artist = storedArtist,
+                    title = visibleTitle ?: stripOfficialNoise(title),
+                    artist = visibleArtist ?: storedArtist,
                     album = when {
                         existing?.albumLocked == true -> existing.album
                         existing?.albumRejected == true -> existing.album
