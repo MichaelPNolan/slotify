@@ -619,6 +619,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                             state = state,
                             playlistId = playlist.id,
                             row = row,
+                            isManualHold = Matcher.trackKey(row.remote) in playlist.heldTrackKeys,
                             onFindOnYoutube = { findTarget = it },
                             onLinkFile = { linkTarget = it },
                         )
@@ -747,6 +748,8 @@ private fun UnmatchedRow(
     state: AppState,
     playlistId: String,
     row: ResolvedPlaylistTrack,
+    /** Corrupt-file quarantine hold — user must Link file or download manually. */
+    isManualHold: Boolean = false,
     onFindOnYoutube: (com.slotify.app.model.RemoteTrack) -> Unit,
     onLinkFile: (com.slotify.app.model.RemoteTrack) -> Unit,
 ) {
@@ -805,17 +808,29 @@ private fun UnmatchedRow(
         )
         Spacer(Modifier.width(6.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = row.remote.name,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = row.remote.name,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (isManualHold) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "Manual Hold",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        maxLines = 1,
+                    )
+                }
+            }
             val subtitle = buildString {
                 append(row.remote.artistNames.ifBlank { "Unknown artist" })
                 row.remote.durationMs?.let { append(" · ").append(formatMs(it)) }
-                append(" · to be sourced")
+                append(if (isManualHold) " · manual hold — link or download to rematch" else " · to be sourced")
             }
             Text(
                 text = subtitle,
