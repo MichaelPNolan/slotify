@@ -337,7 +337,7 @@ class MusicMetaService(
                 year = year,
                 isThai = isThai,
                 thaiSourceUrl = thaiUrl,
-                fetchedAtEpochMs = existing?.fetchedAtEpochMs ?: 0L,
+                fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
             ),
         )
     } catch (e: kotlinx.coroutines.CancellationException) {

@@ -109,7 +109,15 @@ class MetadataStore(
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
-    /** Split legacy metadata.json → shards once; no-op if already migrated. */
+    /**
+     * First-run split of legacy `metadata.json` into shards.
+     *
+     * **Shards win.** Legacy is a backup only: every launch re-reads it while
+     * [migrated] is in-memory, so a full rewrite from legacy would revert every
+     * curated edit made after the split (and drop shard keys legacy never had).
+     * Merge policy: fill **missing** keys only; never overwrite an existing
+     * shard entry. Mark migrated once every legacy key has been considered.
+     */
     private fun ensureMigrated() {
         if (migrated) return
         val legacy = runCatching { readLegacy() }.getOrNull()
@@ -122,13 +130,30 @@ class MetadataStore(
             // Unreadable legacy — do not mark migrated (retry next launch).
             return
         }
-        val buckets = HashMap<String, MutableMap<String, TrackMetadata>>()
+        // bucket → full map (existing shard content + any missing legacy fills)
+        val dirty = HashMap<String, MutableMap<String, TrackMetadata>>()
+        var filled = 0
         for ((k, v) in doc.tracks) {
             val name = metadataShardName(k, shardCount)
-            buckets.getOrPut(name) { mutableMapOf() }[k] = v
+            val map = dirty.getOrPut(name) {
+                // Prefer this session’s cache; else re-read disk so we merge
+                // into real shard content, not a blank map.
+                shardCache[name]?.let { return@getOrPut it } ?: run {
+                    readShard(name)?.let { text ->
+                        runCatching { json.decodeFromString<MetadataDocument>(text) }
+                            .getOrNull()?.tracks?.toMutableMap()
+                    } ?: mutableMapOf()
+                }
+            }
+            if (map[k] == null) {
+                map[k] = v
+                filled++
+            }
         }
         var wrote = 0
-        for ((name, map) in buckets) {
+        for ((name, map) in dirty) {
+            // Keep cache consistent with what we are about to write.
+            shardCache[name] = map
             val ok = runCatching {
                 writeShard(
                     name,
@@ -137,10 +162,17 @@ class MetadataStore(
             }.isSuccess
             if (ok) wrote++
         }
-        // Only lock migration when every shard landed — otherwise retry next launch.
-        if (wrote == buckets.size && wrote > 0) {
+        // Only lock when every touched shard landed — otherwise retry next launch.
+        // filled == 0 means shards already had every legacy key (pure backup).
+        if (wrote == dirty.size) {
             migrated = true
-            println("SlotifyMeta: migrated ${doc.tracks.size} tracks → $wrote shards")
+            // Shards are authoritative — drop the obsolete monolith so the next
+            // launch cannot re-import it (and so it stops confusing backups).
+            runCatching { clearLegacy() }
+            println(
+                "SlotifyMeta: legacy merge ok — filled=$filled shards=${dirty.size} " +
+                    "(existing shard entries kept; metadata.json removed)",
+            )
         }
     }
 
@@ -223,4 +255,10 @@ fun appMetadataStore(): MetadataStore = MetadataStore(
     writeShard = { name, content -> AppFiles.writeText(name, content) },
     now = { nowEpochMs() },
     readLegacy = { AppFiles.readTextOrNull(METADATA_FILE) },
+    clearLegacy = {
+        runCatching {
+            val f = java.io.File(AppFiles.dataDirPath(), METADATA_FILE)
+            if (f.isFile) f.delete()
+        }
+    },
 )

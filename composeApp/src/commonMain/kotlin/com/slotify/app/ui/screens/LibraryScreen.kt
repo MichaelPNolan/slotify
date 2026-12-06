@@ -580,6 +580,7 @@ fun LibraryScreen(state: AppState) {
                         } else {
                             val artUrl = state.artistPhotoUrl(artistName)
                             val bio = state.artistBio(artistName)
+                            var showArtistPhotoPicker by remember(artistName) { mutableStateOf(false) }
                             // Key only on artist — keying browseArtRev restarted this
                             // after every fetch and wiped the status line immediately.
                             LaunchedEffect(artistName) {
@@ -601,6 +602,7 @@ fun LibraryScreen(state: AppState) {
                                     bio = bio,
                                     status = artistLookupStatus,
                                     onLookup = { state.ensureArtistLookup(artistName, force = true) },
+                                    onPickLibraryPhoto = { showArtistPhotoPicker = true },
                                     onRename = { renameArtistOpen = true },
                                 )
                                 // Weighted so the header (≈200dp) never eats the album list.
@@ -616,6 +618,13 @@ fun LibraryScreen(state: AppState) {
                                         },
                                     )
                                 }
+                            }
+                            if (showArtistPhotoPicker) {
+                                SetArtistPhotoDialog(
+                                    state = state,
+                                    artist = artistName,
+                                    onDismiss = { showArtistPhotoPicker = false },
+                                )
                             }
                         }
                     }
@@ -1921,6 +1930,7 @@ private fun ArtistHeader(
     bio: String?,
     status: String?,
     onLookup: () -> Unit,
+    onPickLibraryPhoto: () -> Unit = {},
     onRename: () -> Unit = {},
 ) {
     // Fixed ~200dp band: photo + identity + bio, list gets the rest via weight.
@@ -1979,19 +1989,40 @@ private fun ArtistHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            if (artUrl == null || bio.isNullOrBlank()) {
-                TextButton(onClick = onLookup, enabled = status?.startsWith("Looking up") != true) {
-                    Text(
-                        when {
-                            artUrl == null && bio.isNullOrBlank() -> "Look up artist info"
-                            artUrl == null -> "Find photo"
-                            else -> "Find bio"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+            val lookingUp = status?.startsWith("Looking up") == true
+            val bioPresent = !bio.isNullOrBlank()
+            when {
+                // Bio but no photo: retry network lookup *or* pin art from this artist’s library.
+                bioPresent && artUrl == null -> {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onLookup, enabled = !lookingUp) {
+                            Text("Find photo", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
+                            Text("From library…", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+                artUrl == null || !bioPresent -> {
+                    TextButton(onClick = onLookup, enabled = !lookingUp) {
+                        Text(
+                            when {
+                                artUrl == null && !bioPresent -> "Look up artist info"
+                                artUrl == null -> "Find photo"
+                                else -> "Find bio"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
             }
-            if (!bio.isNullOrBlank()) {
+            if (artUrl != null) {
+                // Allow swapping the photo even when one is already set.
+                TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
+                    Text("Change photo…", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+            if (bioPresent) {
                 Text(
                     text = bio,
                     style = MaterialTheme.typography.bodySmall,
@@ -2003,6 +2034,73 @@ private fun ArtistHeader(
             }
         }
     }
+}
+
+/**
+ * Pick one of the images already under [artist] (album covers, track art,
+ * embedded/sidecar) and pin it as the artist bio photo.
+ */
+@Composable
+private fun SetArtistPhotoDialog(
+    state: AppState,
+    artist: String,
+    onDismiss: () -> Unit,
+) {
+    var candidates by remember(artist) { mutableStateOf<List<String>?>(null) }
+    LaunchedEffect(artist) {
+        candidates = state.collectArtistArtCandidates(artist)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Artist photo") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Images from tracks and albums under “$artist”",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                when (val list = candidates) {
+                    null -> Text("Loading images…", style = MaterialTheme.typography.bodySmall)
+                    else -> if (list.isEmpty()) {
+                        Text(
+                            "No album or track art found for this artist yet",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(3),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(list, key = { it }) { url ->
+                                BrowseArtImage(
+                                    url = url,
+                                    contentDescription = "Artist photo candidate",
+                                    placeholder = BrowseArtPlaceholder.Album,
+                                    modifier = Modifier
+                                        .size(88.dp)
+                                        .clickable {
+                                            state.setArtistPhoto(artist, url)
+                                            onDismiss()
+                                        },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }
 
 @Composable

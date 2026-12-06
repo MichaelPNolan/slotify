@@ -169,3 +169,69 @@ fun trackMetadataToSidecarSong(meta: TrackMetadata, previous: SidecarSong? = nul
         isThai = meta.isThai,
         thaiSourceUrl = meta.thaiSourceUrl ?: previous?.thaiSourceUrl,
     )
+
+/**
+ * Last-writer-wins between a shard row and a directory sidecar entry.
+ *
+ * - Content comes from whichever side has the **newer** [TrackMetadata.fetchedAtEpochMs]
+ *   (blank fields still fill from the other side so portable data is not lost).
+ * - User flags (lock / reject / Thai) are **OR**’d from both.
+ * - Both results are stamped with the **same** equalized timestamp (`max` of the two)
+ *   so the next read sees matching versions and does not flip-flop.
+ *
+ * [stored] must already carry a non-blank [TrackMetadata.trackKey].
+ */
+fun reconcileTrackAndSidecar(
+    stored: TrackMetadata,
+    song: SidecarSong,
+): Pair<TrackMetadata, SidecarSong> {
+    val ts = maxOf(stored.fetchedAtEpochMs, song.fetchedAtEpochMs)
+    val storeWins = stored.fetchedAtEpochMs >= song.fetchedAtEpochMs
+    val base = if (storeWins) {
+        stored.copy(
+            isrc = stored.isrc.ifBlank { song.isrc },
+            title = stored.title.ifBlank { song.title },
+            artist = stored.artist.ifBlank { song.artist },
+            album = if (stored.albumLocked) stored.album else stored.album.ifBlank { song.album },
+            artworkUrl = when {
+                stored.artworkRejected -> null
+                else -> stored.artworkUrl ?: song.artworkUrl
+            },
+            lyrics = stored.lyrics ?: song.lyrics,
+            genres = stored.genres.ifEmpty { song.genres },
+            year = stored.year ?: song.year,
+            isThai = stored.isThai || song.isThai,
+            thaiSourceUrl = stored.thaiSourceUrl ?: song.thaiSourceUrl,
+        )
+    } else {
+        val fromSong = sidecarSongToTrackMetadata(stored.trackKey, song)
+        fromSong.copy(
+            isrc = fromSong.isrc.ifBlank { stored.isrc },
+            title = fromSong.title.ifBlank { stored.title },
+            artist = fromSong.artist.ifBlank { stored.artist },
+            album = if (fromSong.albumLocked) fromSong.album else fromSong.album.ifBlank { stored.album },
+            artworkUrl = when {
+                fromSong.artworkRejected -> null
+                else -> fromSong.artworkUrl ?: stored.artworkUrl
+            },
+            lyrics = fromSong.lyrics ?: stored.lyrics,
+            genres = fromSong.genres.ifEmpty { stored.genres },
+            year = fromSong.year ?: stored.year,
+            isThai = fromSong.isThai || stored.isThai,
+            thaiSourceUrl = fromSong.thaiSourceUrl ?: stored.thaiSourceUrl,
+            albumLocked = fromSong.albumLocked || stored.albumLocked,
+            albumRejected = fromSong.albumRejected || stored.albumRejected,
+            albumRejectedName = fromSong.albumRejectedName ?: stored.albumRejectedName,
+            artworkRejected = fromSong.artworkRejected || stored.artworkRejected,
+        )
+    }
+    val meta = base.copy(
+        albumLocked = base.albumLocked || stored.albumLocked || song.albumLocked,
+        albumRejected = base.albumRejected || stored.albumRejected || song.albumRejected,
+        albumRejectedName = base.albumRejectedName ?: stored.albumRejectedName ?: song.albumRejectedName,
+        artworkRejected = base.artworkRejected || stored.artworkRejected || song.artworkRejected,
+        fetchedAtEpochMs = ts,
+    )
+    val syncedSong = trackMetadataToSidecarSong(meta, previous = song).copy(fetchedAtEpochMs = ts)
+    return meta to syncedSong
+}

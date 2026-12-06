@@ -92,4 +92,100 @@ class DirectorySidecarMergeTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun reconcileNewerSidecarWinsAndEqualizesTimestamp() {
+        val stored = TrackMetadata(
+            trackKey = "k",
+            title = "Old Store",
+            artist = "Store Artist",
+            fetchedAtEpochMs = 100L,
+        )
+        val song = SidecarSong(
+            title = "New Sidecar",
+            artist = "Sidecar Artist",
+            fetchedAtEpochMs = 200L,
+        )
+        val (meta, synced) = reconcileTrackAndSidecar(stored, song)
+        assertEquals("New Sidecar", meta.title)
+        assertEquals("Sidecar Artist", meta.artist)
+        assertEquals(200L, meta.fetchedAtEpochMs)
+        assertEquals(200L, synced.fetchedAtEpochMs)
+        assertEquals("New Sidecar", synced.title)
+    }
+
+    @Test
+    fun reconcileNewerStoreWinsAndEqualizesTimestamp() {
+        val stored = TrackMetadata(
+            trackKey = "k",
+            title = "Curated Store",
+            artist = "Edited",
+            fetchedAtEpochMs = 500L,
+            albumLocked = true,
+        )
+        val song = SidecarSong(
+            title = "Stale Sidecar",
+            artist = "Old",
+            album = "Old Album",
+            fetchedAtEpochMs = 100L,
+        )
+        val (meta, synced) = reconcileTrackAndSidecar(stored, song)
+        assertEquals("Curated Store", meta.title)
+        assertEquals("Edited", meta.artist)
+        assertEquals(500L, meta.fetchedAtEpochMs)
+        assertEquals(500L, synced.fetchedAtEpochMs)
+        assertTrue(meta.albumLocked)
+        // Lock keeps store album over sidecar fill.
+        assertEquals("", meta.album)
+        assertTrue(synced.albumLocked)
+    }
+
+    @Test
+    fun reconcileOrsUserFlagsAcrossBothSides() {
+        val stored = TrackMetadata(
+            trackKey = "k",
+            title = "A",
+            albumLocked = true,
+            fetchedAtEpochMs = 10L,
+        )
+        val song = SidecarSong(
+            title = "B",
+            artworkRejected = true,
+            fetchedAtEpochMs = 20L,
+        )
+        val (meta, _) = reconcileTrackAndSidecar(stored, song)
+        assertEquals("B", meta.title) // newer sidecar content
+        assertTrue(meta.albumLocked) // flag from older store kept
+        assertTrue(meta.artworkRejected)
+        assertEquals(20L, meta.fetchedAtEpochMs)
+    }
+
+    @Test
+    fun importSidecarUsesReconcileNotClobber() {
+        val store = MetadataStore(
+            readShard = { null },
+            writeShard = { _, _ -> },
+            now = { 1L },
+            shardCount = 4,
+        )
+        store.put(
+            TrackMetadata(trackKey = "lib:/x/a.mp3", title = "Curated", fetchedAtEpochMs = 100L),
+        )
+        val changed = store.importSidecarSong(
+            "lib:/x/a.mp3",
+            SidecarSong(title = "Portable", fetchedAtEpochMs = 50L),
+        )
+        // Store is newer — no clobber.
+        assertFalse(changed)
+        assertEquals("Curated", store.get("lib:/x/a.mp3")?.title)
+
+        val changed2 = store.importSidecarSong(
+            "lib:/x/a.mp3",
+            SidecarSong(title = "Portable Newer", fetchedAtEpochMs = 200L),
+        )
+        assertTrue(changed2)
+        val after = store.get("lib:/x/a.mp3")!!
+        assertEquals("Portable Newer", after.title)
+        assertEquals(200L, after.fetchedAtEpochMs)
+    }
 }

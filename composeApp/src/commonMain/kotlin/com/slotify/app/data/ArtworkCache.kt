@@ -47,7 +47,9 @@ fun readSidecarSongArt(audioPath: String): ByteArray? = runCatching {
 
 /**
  * Display priority for one song: **per-song sidecar** (explicit) →
- * **embedded** in the audio file → sidecar `.cover.jpg` cache.
+ * **fetched `.cover.jpg` cache** (curated/album-search art) → **embedded**.
+ * Fetched art must beat an older embedded cover — otherwise Find art /
+ * album search never shows on the backdrop when the file already has a picture.
  * Never falls back to other files in the directory.
  */
 suspend fun resolveSongArtwork(
@@ -55,6 +57,6 @@ suspend fun resolveSongArtwork(
     readEmbedded: suspend (String) -> ByteArray?,
 ): ByteArray? =
     readSidecarSongArt(audioPath)
-        ?: readEmbedded(audioPath)
         ?: readArtworkCache(audioPath)
+        ?: readEmbedded(audioPath)
 

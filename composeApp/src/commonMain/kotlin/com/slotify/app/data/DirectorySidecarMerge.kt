@@ -1,8 +1,9 @@
 package com.slotify.app.data
 
 /**
- * Import one folder-sidecar song into [store] under [trackKey].
- * User intent is OR-ed; never clears a lock/reject the store already has.
+ * Import one folder-sidecar song into [store] under [trackKey], reconciling
+ * by update timestamp (newer wins; flags OR; both sides equalized after write
+ * via [reconcileTrackAndSidecar] + [put]).
  * Returns true when the store entry changed.
  */
 fun MetadataStore.importSidecarSong(
@@ -10,8 +11,12 @@ fun MetadataStore.importSidecarSong(
     song: SidecarSong,
 ): Boolean {
     val before = get(trackKey)
-    val merged = mergeSidecarSongInto(before, trackKey, song)
-    if (before != null && before == merged) return false
+    if (before == null) {
+        put(sidecarSongToTrackMetadata(trackKey, song))
+        return true
+    }
+    val (merged, _) = reconcileTrackAndSidecar(before.copy(trackKey = trackKey), song)
+    if (before == merged) return false
     put(merged)
     return true
 }
