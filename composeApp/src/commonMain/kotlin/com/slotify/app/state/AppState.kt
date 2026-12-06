@@ -88,17 +88,9 @@ import com.slotify.app.platform.nowEpochMs
 import com.slotify.app.platform.pickAudioFile
 import com.slotify.app.platform.pickDirectory
 import com.slotify.app.platform.readBrowserSpDcCookie
-import com.slotify.app.platform.hasSharedMusicWriteAccess
-import com.slotify.app.platform.requestSharedMusicWriteAccess
-import com.slotify.app.platform.clearYoutubeCookies
-import com.slotify.app.platform.importYoutubeCookies
 import com.slotify.app.platform.isYoutubeAuthFailure
-import com.slotify.app.platform.pickYoutubeCookiesFile
 import com.slotify.app.platform.youtubeAuthFailureMessage
 import com.slotify.app.platform.youtubeCookiesConfigured
-import com.slotify.app.platform.youtubeCookiesPathOrNull
-import com.slotify.app.platform.youtubeCookiesStatusLabel
-import com.slotify.app.platform.YoutubeCookiesImport
 import com.slotify.app.playback.ArtistSession
 import com.slotify.app.playback.ArtistSourceItem
 import com.slotify.app.playback.AudioPlayer
@@ -2205,54 +2197,27 @@ class AppState(
     }
 
     // ── YouTube cookies.txt (NOT Spotify browser sp_dc) ──────────────
+    // Slice ownership: YoutubeFetchCoordinator (S7a). AppState keeps the
+    // public API and the same StateFlow instance.
 
-    private val _youtubeCookiesStatus = MutableStateFlow(youtubeCookiesStatusLabel())
+    private val youtubeFetch = YoutubeFetchCoordinator(
+        scope = scope,
+        settings = { _settings.value },
+        updateSettings = { transform -> updateSettings(transform) },
+        emit = { emit(it) },
+    )
+
     /** Settings status line — never cookie contents. */
-    val youtubeCookiesStatus: StateFlow<String> = _youtubeCookiesStatus.asStateFlow()
-
-    private fun refreshYoutubeCookiesStatus() {
-        _youtubeCookiesStatus.value = youtubeCookiesStatusLabel()
-    }
+    val youtubeCookiesStatus: StateFlow<String> = youtubeFetch.cookiesStatus
 
     /** SAF/desktop pick → private copy. Replaces any previous cookies file. */
-    fun importYoutubeCookiesFromPicker() {
-        scope.launch {
-            val source = withContext(Dispatchers.IO) {
-                runCatching { pickYoutubeCookiesFile() }.getOrNull()
-            }
-            if (source.isNullOrBlank()) {
-                // User cancelled — keep existing status.
-                return@launch
-            }
-            val result = withContext(Dispatchers.IO) {
-                runCatching { importYoutubeCookies(source) }
-                    .getOrElse { e -> YoutubeCookiesImport.Failed(e.message ?: "import failed") }
-            }
-            when (result) {
-                is YoutubeCookiesImport.Ok -> {
-                    refreshYoutubeCookiesStatus()
-                    emit("YouTube cookies imported (${result.byteCount} bytes) — contents hidden")
-                }
-                is YoutubeCookiesImport.Failed -> {
-                    // Do not echo file paths that might include private storage layout beyond reason.
-                    emit("YouTube cookies import failed: ${result.reason}")
-                }
-                YoutubeCookiesImport.Cancelled -> Unit
-            }
-        }
-    }
+    fun importYoutubeCookiesFromPicker() = youtubeFetch.importCookiesFromPicker()
 
     /** Delete the private cookies copy (yt-dlp then runs unauthenticated). */
-    fun clearYoutubeCookiesFromSettings() {
-        scope.launch {
-            withContext(Dispatchers.IO) { clearYoutubeCookies() }
-            refreshYoutubeCookiesStatus()
-            emit("YouTube cookies cleared — downloads are unauthenticated again")
-        }
-    }
+    fun clearYoutubeCookiesFromSettings() = youtubeFetch.clearCookies()
 
     /** Absolute private path for yt-dlp `cookiefile` (null = unauthenticated). */
-    fun youtubeCookiesPathForYtDlp(): String? = youtubeCookiesPathOrNull()
+    fun youtubeCookiesPathForYtDlp(): String? = youtubeFetch.cookiesPathForYtDlp()
 
     // ── Library ──────────────────────────────────────────────────────
 
@@ -2413,185 +2378,34 @@ class AppState(
     }
 
     // ── YouTube fetch (unmatched tracks → local file) ────────────────
+    // Directory/staging helpers live on [youtubeFetch] (S7a). Public
+    // wrappers keep the existing AppState API for Settings / downloadIndexAndPin.
 
     /**
      * Music folder from Settings (`libraryRoots` first entry), e.g. `/sdcard/Music`
      * on the phone. Falls back to the platform default root.
      */
-    fun musicRootFromSettings(): String {
-        val fromSettings = _settings.value.libraryRoots
-            .map { it.trim().trimEnd('/') }
-            .filter { it.isNotEmpty() }
-            .firstOrNull()
-        if (fromSettings != null) return fromSettings
-        return com.slotify.app.data.defaultLibraryRoots()
-            .firstOrNull()?.trim()?.trimEnd('/')
-            ?: com.slotify.app.data.defaultSlotifyMusicDir().substringBeforeLast('/')
-    }
+    fun musicRootFromSettings(): String = youtubeFetch.musicRootFromSettings()
 
     /**
      * Where finished Slotify downloads land: Settings → Download folder when
      * set, else the managed Slotify music dir. Blank settings path falls back.
      */
-    fun downloadTargetDir(): String {
-        val configured = _settings.value.downloadFolder.trim().trimEnd('/')
-        if (configured.isNotEmpty()) return configured
-        return com.slotify.app.data.defaultSlotifyMusicDir()
-    }
+    fun downloadTargetDir(): String = youtubeFetch.downloadTargetDir()
 
-    /**
-     * Staging dir for raw YouTube downloads.
-     *
-     * - Custom **Download folder** (Settings): that folder directly (yt-dlp
-     *   writes in; promote only renames to the final base name).
-     * - Default: `<music root>/downloads` so staging stays temporary until
-     *   the file is promoted into the Slotify folder.
-     *
-     * Creates the folder when missing. Also ensures a library root covers
-     * the path so the new file is indexed on the next scan / single-file index.
-     */
-    fun youtubeDownloadDir(): String {
-        fun probe(dir: java.io.File): String? = runCatching {
-            if (!dir.isDirectory) dir.mkdirs()
-            if (!dir.isDirectory) return null
-            val f = java.io.File(dir, ".slotify-write-test")
-            f.writeText("ok")
-            f.delete()
-            dir.absolutePath
-        }.getOrNull()
-
-        fun ensureCovered(path: String) {
-            val roots = _settings.value.libraryRoots
-            val covered = roots.any { root ->
-                val r = root.trimEnd('/')
-                path == r || path.startsWith("$r/")
-            }
-            if (!covered) {
-                updateSettings { it.copy(libraryRoots = it.libraryRoots + path) }
-            }
-        }
-
-        val configured = _settings.value.downloadFolder.trim().trimEnd('/')
-        if (configured.isNotEmpty()) {
-            val hit = probe(java.io.File(configured))
-                ?: error(
-                    "Download folder not writable: $configured. " +
-                        "Fix the path in Settings → Download folder, then retry.",
-                )
-            ensureCovered(hit)
-            return hit
-        }
-
-        val musicRoot = musicRootFromSettings()
-        ensureCovered(musicRoot)
-        val downloads = java.io.File(musicRoot, "downloads")
-        listOf(downloads, java.io.File(musicRoot))
-            .firstNotNullOfOrNull { probe(it) }
-            ?.let { return it }
-
-        // EPERM / scoped storage: READ_MEDIA_AUDIO is not a write grant.
-        if (!hasSharedMusicWriteAccess()) {
-            requestSharedMusicWriteAccess()
-            error(
-                "Storage write access needed for $musicRoot — enable “All files access” " +
-                    "for Slotify in the Settings page that just opened, then retry the download.",
-            )
-        }
-        error(
-            "Music folder not writable: $musicRoot. " +
-                "Allow All files access for Slotify (Settings → Apps → Slotify → Permissions), then retry.",
-        )
-    }
+    /** Staging dir for raw YouTube downloads (see [YoutubeFetchCoordinator]). */
+    fun youtubeDownloadDir(): String = youtubeFetch.youtubeDownloadDir()
 
     /**
      * Delete leftover staging temps under `Music/Slotify/downloads` (and the
-     * custom download folder) for a finished download: video containers,
-     * `.part`/`.ytdl`, cover sidecars — anything that is not the promoted
-     * audio file itself. Never touches files outside staging dirs.
+     * custom download folder) for a finished download.
      */
-    private fun purgeStagingLeftovers(finalPath: String, baseName: String) {
-        val keep = runCatching {
-            java.io.File(finalPath).canonicalPath
-        }.getOrDefault(finalPath)
-        val musicRoot = musicRootFromSettings()
-        val roots = buildList {
-            add(java.io.File(musicRoot, "downloads"))
-            add(java.io.File(musicRoot, "conversions"))
-            val custom = _settings.value.downloadFolder.trim().trimEnd('/')
-            if (custom.isNotEmpty()) add(java.io.File(custom))
-        }
-        val base = baseName.trim()
-        val videoish = setOf(
-            "mp4", "webm", "mkv", "mov", "part", "ytdl", "temp", "tmp",
-            "png", "webp", "jpg", "jpeg",
-        )
-        for (dir in roots) {
-            if (!dir.isDirectory) continue
-            dir.listFiles()?.forEach { f ->
-                if (!f.isFile) return@forEach
-                val path = runCatching { f.canonicalPath }.getOrDefault(f.absolutePath)
-                if (path == keep) return@forEach
-                val ext = f.extension.lowercase()
-                val sameBase = base.isNotEmpty() && (
-                    f.nameWithoutExtension == base ||
-                        f.name.startsWith(base)
-                    )
-                // Only clear temps that clearly belong to this download (or
-                // generic staging junk like .part) — never other users’ files.
-                if (ext in videoish && (sameBase || ext in setOf("part", "ytdl"))) {
-                    runCatching { f.delete() }
-                }
-            }
-        }
-    }
+    private fun purgeStagingLeftovers(finalPath: String, baseName: String) =
+        youtubeFetch.purgeStagingLeftovers(finalPath, baseName)
 
-    /**
-     * Move a finished download into the download target (custom Download
-     * folder or the managed Slotify dir) under its final `Artist - Title.ext`
-     * name. Already at the target → no-op.
-     */
-    private fun promoteFromStaging(stagedPath: String): String {
-        val staged = java.io.File(stagedPath)
-        if (!staged.isFile) return stagedPath
-        val parent = staged.parentFile?.absolutePath
-        val targetRoot = java.io.File(downloadTargetDir())
-        val musicRoot = musicRootFromSettings()
-        // Staging under the music root, or yt-dlp wrote straight to the music
-        // root (scoped-storage fallback) — both mean "just downloaded".
-        val downloads = java.io.File(musicRoot, "downloads").absolutePath
-        val conversions = java.io.File(musicRoot, "conversions").absolutePath
-        val custom = _settings.value.downloadFolder.trim().trimEnd('/')
-        val customStaging = custom.isNotEmpty() && parent == java.io.File(custom).absolutePath
-        val promotable = parent == downloads ||
-            parent == conversions ||
-            parent == java.io.File(musicRoot).absolutePath ||
-            customStaging
-        if (!promotable) return staged.absolutePath
-        // Already sitting in the configured target under a final name.
-        if (parent == targetRoot.absolutePath) return staged.absolutePath
-
-        val resolvedTarget = runCatching {
-            targetRoot.mkdirs()
-            val probe = java.io.File(targetRoot, ".slotify-write-test")
-            probe.writeText("ok")
-            probe.delete()
-            if (targetRoot.isDirectory) targetRoot else java.io.File(musicRoot)
-        }.getOrElse { java.io.File(musicRoot) }
-
-        val dest = java.io.File(resolvedTarget, staged.name)
-        if (dest.absolutePath == staged.absolutePath) return staged.absolutePath
-        if (dest.exists()) {
-            // Same final name already present — keep staged copy as alternate take.
-            return staged.absolutePath
-        }
-        return runCatching {
-            if (staged.renameTo(dest)) {
-                dest.absolutePath
-            } else {
-                staged.copyTo(dest, overwrite = false).absolutePath.also { staged.delete() }
-            }
-        }.getOrDefault(staged.absolutePath)
-    }
+    /** Move a finished download into the download target under its final name. */
+    private fun promoteFromStaging(stagedPath: String): String =
+        youtubeFetch.promoteFromStaging(stagedPath)
 
     /**
      * Download [result]'s audio (stream copy), index **only that file**,
