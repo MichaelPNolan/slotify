@@ -67,6 +67,7 @@ import com.slotify.app.library.AlbumGroup
 import com.slotify.app.library.ArtistGroup
 import com.slotify.app.library.UNKNOWN_ALBUM
 import com.slotify.app.library.albumTracksInOrder
+import com.slotify.app.library.expandArtistCredits
 import com.slotify.app.library.browseDirectory
 import com.slotify.app.library.defaultBrowseRoot
 import com.slotify.app.library.fileIdentity
@@ -78,6 +79,9 @@ import com.slotify.app.library.trackDirectory
 import com.slotify.app.library.tracksUnderDirectory
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.model.RowMark
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.AddToPlaylistDialog
 import com.slotify.app.ui.BrowseArtImage
@@ -186,22 +190,58 @@ fun LibraryScreen(state: AppState) {
     }
 
     // Unique-by resolved path: symlink + real path must not be two rows.
+    // Path-only — resolveSymlinkTarget per row on Main froze large libraries.
     val base = remember(library) {
-        library.distinctBy { it.fileIdentity() }
+        library.distinctBy { it.filePath }
     }
 
-    // One JSON artist per track: seed missing rows (remote → tags) once so
-    // grouping and the info panel share a single field. Curated edits already
-    // live in JSON and are never overwritten here.
-    LaunchedEffect(base, metaRev) {
-        state.seedCanonicalArtists(base)
+    // Seed only when the library set changes — seed writes bump metaRev, and
+    // re-seeding on every bump cancelled the Artists group effect (empty list).
+    LaunchedEffect(base) {
+        state.seedCanonicalArtistsAsync(base)
     }
 
-    val filtered = remember(base, query) {
-        if (query.isBlank()) base
+    // Effective artist/album from shards — off Main. Tracks rows and Artists
+    // grouping both consume this so JSON edits show up without re-reading
+    // the store per row on the UI thread.
+    val scanActive = scanStatus?.let { s ->
+        s.startsWith("Scanning") || s.startsWith("Reading") ||
+            s.startsWith("Indexing") || s.startsWith("Matching")
+    } == true
+    var browseTracks by remember { mutableStateOf(base) }
+    var allArtistGroups by remember { mutableStateOf<List<ArtistGroup>>(emptyList()) }
+    var browseReady by remember { mutableStateOf(false) }
+
+    suspend fun rebuildBrowse() {
+        val snapshot = base.toList()
+        val browsed = withContext(Dispatchers.Default) {
+            state.libraryTracksForBrowse(snapshot)
+        }
+        browseTracks = browsed
+        allArtistGroups = withContext(Dispatchers.Default) {
+            groupLibraryByArtist(browsed)
+        }
+        browseReady = true
+    }
+
+    // Immediate pass when the library set changes (first paint after scan/load).
+    LaunchedEffect(base, browseArtRev) {
+        rebuildBrowse()
+    }
+    // Later JSON edits: settle first so a seed/enrich batch bump doesn’t
+    // restart this mid-flight (that left Artists empty for tens of seconds).
+    LaunchedEffect(metaRev) {
+        if (scanActive || !browseReady) return@LaunchedEffect
+        delay(400)
+        if (scanActive) return@LaunchedEffect
+        rebuildBrowse()
+    }
+
+    val filtered = remember(browseTracks, query) {
+        if (query.isBlank()) browseTracks
         else {
             val q = query.trim().lowercase()
-            base.filter {
+            browseTracks.filter {
                 it.displayTitle.lowercase().contains(q) || it.displayArtist.lowercase().contains(q)
             }
         }
@@ -222,12 +262,12 @@ fun LibraryScreen(state: AppState) {
     LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title) {
         if (!followEnabled) return@LaunchedEffect
         val np = nowPlaying ?: return@LaunchedEffect
-        val track = library.find { t ->
+        val track = browseTracks.find { t ->
             t.filePath == np.path ||
                 com.slotify.app.data.resolveSymlinkTarget(t.filePath) == np.path
         } ?: return@LaunchedEffect
-        val artist = state.effectiveArtistName(track)
-        val album = state.effectiveAlbumName(track) ?: UNKNOWN_ALBUM
+        val artist = track.displayArtist
+        val album = track.album?.takeIf { it.isNotBlank() } ?: UNKNOWN_ALBUM
         mode = LibraryMode.ARTISTS
         selectedArtist = artist
         selectedAlbum = album
@@ -246,26 +286,21 @@ fun LibraryScreen(state: AppState) {
         if (mode == LibraryMode.ARTISTS && selectedAlbum != null && selectedArtist != null) {
             val artist = selectedArtist!!
             val albumName = selectedAlbum!!
-            val albumRows = library
+            val albumRows = browseTracks
                 .filter { t ->
-                    state.effectiveArtistName(t) == artist &&
-                        ((state.effectiveAlbumName(t) ?: UNKNOWN_ALBUM) == albumName)
+                    t.displayArtist == artist &&
+                        ((t.album?.takeIf { it.isNotBlank() } ?: UNKNOWN_ALBUM) == albumName)
                 }
-                .let { com.slotify.app.library.albumTracksInOrder(it) }
+                .let { albumTracksInOrder(it) }
             val idx = playingIndex(albumRows)
             if (idx >= 0) listState.animateScrollToItem(idx)
         }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Metadata artist + album win over file tags (effectiveArtistName /
-        // effectiveAlbumName). Built WITHOUT the search filter so artist/album
-        // detail always finds the full group; list view applies query separately.
-        val allArtistGroups = remember(base, browseArtRev, metaRev) {
-            // Snapshot the list so a mid-batch index write cannot CME while
-            // grouping (read-only; does not lock or wait on the writer).
-            groupLibraryByArtist(state.libraryTracksForBrowse(base.toList()))
-        }
+        // Metadata artist + album win over file tags (browseTracks above).
+        // Built WITHOUT the search filter so artist/album detail always finds
+        // the full group; list view applies query separately.
         val artistCount = allArtistGroups.size
         val artistGroups = remember(allArtistGroups, query) {
             if (query.isBlank()) allArtistGroups
@@ -475,9 +510,14 @@ fun LibraryScreen(state: AppState) {
                         val artist = selectedArtist
                         val albumName = selectedAlbum
                         if (artist != null && albumName != null) {
-                            val all = base.filter {
-                                state.effectiveArtistName(it) == artist &&
-                                    ((state.effectiveAlbumName(it) ?: UNKNOWN_ALBUM) == albumName)
+                            // Use the group’s own tracks (post expandArtistCredits).
+                            // Re-filtering browseTracks by displayArtist missed
+                            // multi-artist / cleaned credits → album looked empty.
+                            val groupNow = allArtistGroups.find { it.name == artist }
+                            val albumGroup = groupNow?.albums?.find { it.name == albumName }
+                            val all = albumGroup?.tracks ?: expandArtistCredits(browseTracks).filter {
+                                it.displayArtist == artist &&
+                                    ((it.album?.takeIf { b -> b.isNotBlank() } ?: UNKNOWN_ALBUM) == albumName)
                             }
                             val tracks = remember(all, query, albumName, metaRev) {
                                 val ordered = albumTracksInOrder(all)
@@ -633,10 +673,13 @@ fun LibraryScreen(state: AppState) {
                     else -> {
                         if (artistGroups.isEmpty()) {
                             Text(
-                                text = if (library.isEmpty()) {
-                                    "Add folders in Settings, then press Scan to index your music."
-                                } else {
-                                    "Nothing matches \"$query\""
+                                text = when {
+                                    library.isEmpty() ->
+                                        "Add folders in Settings, then press Scan to index your music."
+                                    // Group pass still running — never claim “no match” for a full library.
+                                    !browseReady && query.isBlank() -> "Loading artists…"
+                                    query.isNotBlank() -> "Nothing matches \"$query\""
+                                    else -> "Loading artists…"
                                 },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1555,12 +1598,14 @@ private fun LibraryTrackRow(
     } else {
         null
     }
-    val settings by state.settings.collectAsState()
-    val playerSnap by state.player.snapshot.collectAsState()
-    val liveNowPlaying by state.nowPlaying.collectAsState()
     val isRadio by state.isRadioMode.collectAsState()
     var showLoudnessSheet by remember { mutableStateOf(false) }
     if (showLoudnessSheet && trackLoudness != null) {
+        // Dialog-only state — keep player position out of every row’s composition
+        // (snapshot polls ~400ms and recomposed the whole list → jank).
+        val settings by state.settings.collectAsState()
+        val playerSnap by state.player.snapshot.collectAsState()
+        val liveNowPlaying by state.nowPlaying.collectAsState()
         val resolvedPath = com.slotify.app.data.resolveSymlinkTarget(track.filePath)
         val meanLufs = if (isRadio) {
             state.playlistMeanLufs(com.slotify.app.state.RADIO_LOUDNESS_ID)

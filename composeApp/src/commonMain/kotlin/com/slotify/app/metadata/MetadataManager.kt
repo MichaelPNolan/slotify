@@ -109,11 +109,16 @@ class MetadataManager(
      * each eligible provider runs — blue progress shows one source at a time
      * (S8c; sequential order is the point for testing).
      *
+     * [stopWhen] — after each hit, if the merged fields satisfy the predicate,
+     * return immediately (Find album / art must not walk every provider after
+     * a hit; that looked like a hung search).
+     *
      * Future: concurrent searches of metadata APIs.
      */
     suspend fun fetch(
         query: MetadataFetchQuery,
         onSourceStart: (displayName: String) -> Unit = {},
+        stopWhen: (NormalizedFields) -> Boolean = { false },
     ): Pair<List<ProviderFetch>, NormalizedFields> {
         val k = keys()
         val ordered = enabledSourcesInPriorityOrder(sourceStates())
@@ -134,7 +139,11 @@ class MetadataManager(
                 // Status is reported by the caller via withSourceStatus; keep fetching.
                 continue
             }
-            if (hit != null) hits += hit
+            if (hit != null) {
+                hits += hit
+                val merged = mergeAndNormalize(hits)
+                if (stopWhen(merged)) return hits to merged
+            }
         }
         return hits to mergeAndNormalize(hits)
     }

@@ -53,6 +53,8 @@ import com.slotify.app.metadata.searchTitle
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.state.AppState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Collapsible track-info panel above the track list: shows stored metadata,
@@ -114,10 +116,12 @@ fun TrackInfoPanel(
     var actionsMenuOpen by remember(key) { mutableStateOf(false) }
 
     LaunchedEffect(key, retryTick) {
+        // Previous track’s finished search must not paint this row’s status line.
+        state.clearIdleAlbumSearchStatus()
         // Persist one artist for this file if JSON is still empty (side-effect
         // free path above is display-only until this runs).
         row.match?.local?.let { local ->
-            state.seedCanonicalArtists(listOf(local))
+            state.seedCanonicalArtistsAsync(listOf(local))
         }
         // Parse multi-artist display string → artists list + multiArtist flag
         // (one chance per open; dual-store write when something changes).
@@ -149,21 +153,24 @@ fun TrackInfoPanel(
 
     // Artwork image: per-song sidecar → metadata URL → embedded → cover.jpg.
     // Sidecar wins so an Embed-art override always shows here and on the backdrop.
+    // All byte work on IO — LaunchedEffect runs on Main (Android freeze if not).
     LaunchedEffect(key, meta?.artworkUrl, metaRevision) {
         val resolved = row.match?.local?.filePath?.let {
             resolveSymlinkTarget(it)
         }
-        val bytes = resolved?.let { com.slotify.app.data.readSidecarSongArt(it) }
-            ?: meta?.artworkUrl?.let { url ->
-                runCatching {
-                    createHttpClient().get(url).body<ByteArray>()
-                }.getOrNull()
-            }
-            ?: resolved?.let { path ->
-                com.slotify.app.data.resolveSongArtwork(path) { p ->
-                    createCoverArtReader().readArt(p)
+        val bytes = withContext(Dispatchers.IO) {
+            resolved?.let { com.slotify.app.data.readSidecarSongArt(it) }
+                ?: meta?.artworkUrl?.let { url ->
+                    runCatching {
+                        createHttpClient().get(url).body<ByteArray>()
+                    }.getOrNull()
                 }
-            }
+                ?: resolved?.let { path ->
+                    com.slotify.app.data.resolveSongArtwork(path) { p ->
+                        createCoverArtReader().readArt(p)
+                    }
+                }
+        }
         artBitmap = bytes?.let { runCatching { it.decodeToImageBitmap() }.getOrNull() }
     }
 

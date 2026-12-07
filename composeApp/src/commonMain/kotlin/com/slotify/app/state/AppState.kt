@@ -118,6 +118,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -268,6 +269,10 @@ class AppState(
         const val MAX_CONSECUTIVE_PLAY_FAILURES = 5
         /** Pause must last this long with no play-intent before the watchdog acts. */
         const val WATCHDOG_GRACE_MS = 4_000L
+        /** Whole Find-album budget (credits × demote × sources) before we give up. */
+        const val ALBUM_SEARCH_BUDGET_MS = 45_000L
+        /** Art follow-up after an album hit — shorter; album is already stored. */
+        const val ART_SEARCH_BUDGET_MS = 25_000L
     }
 
     // Empty until bootstrapStores fills them — keeps first composition off
@@ -449,6 +454,13 @@ class AppState(
     /** Phase line for “Search album again” (source names while the search runs). */
     val albumSearchStatus: StateFlow<String?> = _albumSearchStatus.asStateFlow()
     private var albumSearchJob: Job? = null
+    /** Track key the live [albumSearchJob] is running for (panel ignores other rows’ status). */
+    private var albumSearchTrackKey: String? = null
+    /**
+     * Latest Find-album request waiting for [albumSearchJob] to finish.
+     * Single slot, latest wins — a second Find while busy must not silently no-op.
+     */
+    private var pendingAlbumSearch: ResolvedPlaylistTrack? = null
     private val artHttpClient by lazy { createHttpClient() }
 
     /**
@@ -602,7 +614,9 @@ class AppState(
                         isrc = isrcContextFor(row) ?: meta.isrc,
                     )
                     if (art != null) {
-                        val updated = meta.copy(
+                        // Re-read so Edit album during the art fetch is kept.
+                        val beforeArt = getMetaForRow(row) ?: meta
+                        val updated = beforeArt.copy(
                             artworkUrl = art.artworkUrl,
                             artworkProvider = art.provider,
                         )
@@ -652,26 +666,29 @@ class AppState(
                 emit("No artwork found on any source")
                 return@launch
             }
-            val updated = meta.copy(
+            // Re-read: an Edit album during the art fetch must win over this snapshot.
+            val fresh = getMetaForRow(row) ?: meta
+            val updated = fresh.copy(
                 artworkUrl = result.artworkUrl,
                 artworkProvider = result.provider,
-                // Locked album is never rewritten by an art pass.
+                // Locked / stored (manual or prior) album is never rewritten by an art pass.
                 album = when {
-                    meta.albumLocked -> meta.album
-                    meta.albumRejected -> ""
+                    fresh.albumLocked -> fresh.album
+                    fresh.albumRejected -> ""
+                    fresh.album.isNotBlank() -> fresh.album
                     else -> albumContextFor(row)
-                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(meta.albumRejectedName, ignoreCase = true) }
+                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(fresh.albumRejectedName, ignoreCase = true) }
                         ?: result.albumTitle?.takeIf {
                             it.isNotBlank() &&
                                 !isCompilationAlbumName(it) &&
-                                !it.equals(meta.albumRejectedName, ignoreCase = true)
+                                !it.equals(fresh.albumRejectedName, ignoreCase = true)
                         }
-                        ?: meta.album
+                        ?: fresh.album
                 },
             )
             putMetaForRow(row, updated)
             persistArtworkForRow(row, updated)
-            _albumSearchStatus.value = if (meta.albumLocked) {
+            _albumSearchStatus.value = if (updated.albumLocked) {
                 "Art from ${result.provider} · album “${updated.album}”"
             } else {
                 null
@@ -706,21 +723,24 @@ class AppState(
                 emit("Alternate source returned the same image")
                 return@launch
             }
-            val updated = meta.copy(
+            // Re-read so a concurrent Edit album is not clobbered by this snapshot.
+            val fresh = getMetaForRow(row) ?: meta
+            val updated = fresh.copy(
                 artworkUrl = result.artworkUrl,
                 artworkProvider = result.provider,
                 artworkRejected = false,
                 album = when {
-                    meta.albumLocked -> meta.album
-                    meta.albumRejected -> ""
+                    fresh.albumLocked -> fresh.album
+                    fresh.albumRejected -> ""
+                    fresh.album.isNotBlank() -> fresh.album
                     else -> albumContextFor(row)
-                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(meta.albumRejectedName, ignoreCase = true) }
+                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(fresh.albumRejectedName, ignoreCase = true) }
                         ?: result.albumTitle?.takeIf {
                             it.isNotBlank() &&
                                 !isCompilationAlbumName(it) &&
-                                !it.equals(meta.albumRejectedName, ignoreCase = true)
+                                !it.equals(fresh.albumRejectedName, ignoreCase = true)
                         }
-                        ?: meta.album
+                        ?: fresh.album
                 },
             )
             putMetaForRow(row, updated)
@@ -839,6 +859,13 @@ class AppState(
     private suspend fun persistArtworkForRow(row: ResolvedPlaylistTrack, meta: TrackMetadata) {
         if (meta.artworkRejected) return
         val path = row.match?.local?.filePath ?: return
+        // HTTP download + sidecar/cover writes — IO (Android LaunchedEffect is Main).
+        withContext(Dispatchers.IO) {
+            persistArtworkForRowIo(path, meta)
+        }
+    }
+
+    private suspend fun persistArtworkForRowIo(path: String, meta: TrackMetadata) {
         val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
         val hasEmbedded = runCatching {
             createCoverArtReader().readArt(resolved)
@@ -910,6 +937,10 @@ class AppState(
      * refresh cannot accept the same name twice.
      */
     fun rejectAlbumName(row: ResolvedPlaylistTrack) {
+        albumSearchJob?.cancel()
+        albumSearchJob = null
+        pendingAlbumSearch = null
+        albumSearchTrackKey = null
         val key = Matcher.trackKey(row.remote)
         val meta = metadataStore.get(key) ?: return
         val rejected = meta.album.trim().takeIf { it.isNotEmpty() }
@@ -935,6 +966,10 @@ class AppState(
      * Requires a non-blank album to lock.
      */
     fun toggleAlbumLock(row: ResolvedPlaylistTrack) {
+        albumSearchJob?.cancel()
+        albumSearchJob = null
+        pendingAlbumSearch = null
+        albumSearchTrackKey = null
         val key = Matcher.trackKey(row.remote)
         val meta = metadataStore.get(key) ?: return
         val name = meta.album.trim()
@@ -966,74 +1001,170 @@ class AppState(
      * name must not re-anchor). Runs after Reject, or whenever album is still
      * blank. Clears reject only when a name sticks. Progress phases land on
      * [albumSearchStatus] so the panel can show which sources are running.
+     *
+     * One search at a time: a second Find while busy is **queued** (latest
+     * wins) with a visible acknowledgement — never a silent no-op. Art search
+     * after a hit still holds the job, which used to swallow Find on the next track.
      */
     fun refreshAlbumName(row: ResolvedPlaylistTrack) {
-        if (albumSearchJob?.isActive == true) return
-        albumSearchJob = scope.launch {
-            val meta = getMetaForRow(row) ?: return@launch
-            if (meta.albumLocked) return@launch
-            // Need a search when rejected, or when no album name yet.
-            if (!meta.albumRejected && meta.album.isNotBlank()) return@launch
-            val title = meta.title.ifBlank { row.remote.name }
-            val artist = artistContextFor(row, meta)
-            val isThai = meta.isThai || looksThai(title = title, artist = artist, album = meta.album)
-            _albumSearchStatus.value = if (isThai) {
-                "Album search: Thai Music Timeline…"
-            } else {
-                "Album search: starting…"
+        if (albumSearchJob?.isActive == true) {
+            pendingAlbumSearch = row
+            val cur = _albumSearchStatus.value
+            val live = cur != null && (
+                cur.startsWith("Album search") ||
+                    cur.startsWith("Art search") ||
+                    cur.startsWith("Fetching")
+                )
+            if (!live) {
+                _albumSearchStatus.value = "Album search: busy — queued…"
             }
-            val found = runCatching {
+            emit("Metadata search busy — Find album queued")
+            return
+        }
+        startAlbumSearch(row)
+    }
+
+    /** Drop a stale idle status line when the info panel opens another track. */
+    fun clearIdleAlbumSearchStatus() {
+        if (albumSearchJob?.isActive != true) {
+            _albumSearchStatus.value = null
+            albumSearchTrackKey = null
+        }
+    }
+
+    private fun startAlbumSearch(row: ResolvedPlaylistTrack) {
+        albumSearchJob = scope.launch {
+            var next: ResolvedPlaylistTrack? = row
+            while (next != null) {
+                val current = next
+                try {
+                    runAlbumSearchOnce(current)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    pendingAlbumSearch = null
+                    albumSearchTrackKey = null
+                    throw e
+                }
+                next = pendingAlbumSearch
+                pendingAlbumSearch = null
+                if (next != null) {
+                    _albumSearchStatus.value = "Album search: starting next…"
+                }
+            }
+            albumSearchTrackKey = null
+        }
+    }
+
+    private suspend fun runAlbumSearchOnce(row: ResolvedPlaylistTrack) {
+        val trackKey = Matcher.trackKey(row.remote)
+        albumSearchTrackKey = trackKey
+        val meta = getMetaForRow(row)
+        if (meta == null) {
+            _albumSearchStatus.value = null
+            emit("No metadata for Find album")
+            return
+        }
+        if (meta.albumLocked) {
+            _albumSearchStatus.value = null
+            emit("Album locked — “${meta.album}”")
+            return
+        }
+        // Need a search when rejected, or when no album name yet.
+        if (!meta.albumRejected && meta.album.isNotBlank()) {
+            _albumSearchStatus.value = null
+            emit("Album already set: ${meta.album}")
+            return
+        }
+        val title = meta.title.ifBlank { row.remote.name }
+        val artist = artistContextFor(row, meta)
+        val isThai = meta.isThai || looksThai(title = title, artist = artist, album = meta.album)
+        _albumSearchStatus.value = if (isThai) {
+            "Album search: Thai Music Timeline…"
+        } else {
+            "Album search: starting…"
+        }
+        // Overall budget: providers have 5s socket timeouts, but credits × demote
+        // passes × every source can run for minutes and looked like a hung search.
+        var albumSearchFinished = false
+        val found = withTimeoutOrNull(ALBUM_SEARCH_BUDGET_MS) {
+            val hit = runCatching {
                 musicMeta.backfillAlbum(
-                    trackKey = Matcher.trackKey(row.remote),
+                    trackKey = trackKey,
                     title = title,
                     artist = artist,
                     isrc = isrcContextFor(row) ?: meta.isrc,
                     onProgress = { _albumSearchStatus.value = it },
                 )
             }.getOrNull()
-            if (found != null) {
-                // Mirror onto every key for this row so panel + playlist agree.
-                putMetaForRow(row, meta.copy(album = found.album, albumRejected = false))
-                _albumSearchStatus.value = "Album: ${found.album}"
-                emit("Album: ${found.album}")
-                // Art search with the artist credit that produced the album hit.
-                if (meta.artworkUrl.isNullOrBlank() && !meta.artworkRejected) {
-                    val art = runCatching {
+            albumSearchFinished = true
+            hit
+        }
+        if (!albumSearchFinished) {
+            _albumSearchStatus.value = null
+            emit("Album search timed out — try Edit album")
+            return
+        }
+        if (found != null) {
+            // Re-read: Edit album during the search wins over this snapshot.
+            val fresh = getMetaForRow(row) ?: meta
+            val next = when {
+                fresh.albumLocked -> fresh
+                fresh.albumRejected -> fresh
+                fresh.album.isNotBlank() -> fresh
+                else -> fresh.copy(album = found.album, albumRejected = false)
+            }
+            // Mirror onto every key for this row so panel + playlist agree.
+            putMetaForRow(row, next)
+            _albumSearchStatus.value = if (next.album.isNotBlank() && next.album != found.album) {
+                "Album: ${next.album}"
+            } else {
+                "Album: ${found.album}"
+            }
+            if (next.album.isNotBlank()) emit("Album: ${next.album}")
+            // Art search with the artist credit that produced the album hit.
+            if (next.artworkUrl.isNullOrBlank() && !next.artworkRejected) {
+                var artSearchFinished = false
+                val art = withTimeoutOrNull(ART_SEARCH_BUDGET_MS) {
+                    val ref = runCatching {
                         musicMeta.searchArtworkAnywhere(
                             title = title,
                             artist = found.artist,
                             album = found.album,
-                            isrc = isrcContextFor(row) ?: meta.isrc,
+                            isrc = isrcContextFor(row) ?: next.isrc,
                             onSource = { name -> _albumSearchStatus.value = "Art search: $name…" },
                         )
                     }.getOrNull()
-                    if (art != null) {
-                        val fresh = getMetaForRow(row) ?: meta
-                        val updated = fresh.copy(
-                            artworkUrl = art.artworkUrl,
-                            artworkProvider = art.provider,
-                        )
-                        putMetaForRow(row, updated)
-                        persistArtworkForRow(row, updated)
-                        _albumSearchStatus.value = "Album: ${found.album} · art from ${art.provider}"
-                        emit("Album: ${found.album} · art from ${art.provider}")
-                    }
+                    artSearchFinished = true
+                    ref
                 }
-            } else {
-                _albumSearchStatus.value = null
-                emit(
-                    when {
-                        isThai && _settings.value.thaimusApiKey.isBlank() ->
-                            "Thai track — set a Thai Music Timeline API key in Settings to find the album"
-                        isThai ->
-                            "No album from Thai Music Timeline — try Edit album"
-                        meta.albumRejected ->
-                            "No usable album from Last.fm · Deezer · MusicBrainz · LRCLIB — still rejected"
-                        else ->
-                            "No album from Last.fm · Deezer · MusicBrainz · LRCLIB — try Edit album"
-                    },
-                )
+                if (art != null) {
+                    val afterArt = getMetaForRow(row) ?: next
+                    val updated = afterArt.copy(
+                        artworkUrl = art.artworkUrl,
+                        artworkProvider = art.provider,
+                    )
+                    putMetaForRow(row, updated)
+                    persistArtworkForRow(row, updated)
+                    _albumSearchStatus.value = "Album: ${updated.album} · art from ${art.provider}"
+                    emit("Album: ${updated.album} · art from ${art.provider}")
+                } else if (!artSearchFinished) {
+                    _albumSearchStatus.value = "Album: ${next.album.ifBlank { found.album }} · art timed out"
+                    emit("Album found — art search timed out")
+                }
             }
+        } else {
+            _albumSearchStatus.value = null
+            emit(
+                when {
+                    isThai && _settings.value.thaimusApiKey.isBlank() ->
+                        "Thai track — set a Thai Music Timeline API key in Settings to find the album"
+                    isThai ->
+                        "No album from Thai Music Timeline — try Edit album"
+                    meta.albumRejected ->
+                        "No usable album from Last.fm · Deezer · MusicBrainz · LRCLIB — still rejected"
+                    else ->
+                        "No album from Last.fm · Deezer · MusicBrainz · LRCLIB — try Edit album"
+                },
+            )
         }
     }
 
@@ -1043,7 +1174,9 @@ class AppState(
         if (cleaned.isEmpty()) return
         val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
         if (cleaned == meta.title) return
-        putMetaForRow(row, meta.copy(title = cleaned, fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs()))
+        val next = meta.copy(title = cleaned, fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs())
+        // Shard + sidecar rewrite can be large (base64 art) — never on the UI thread (Android ANR).
+        scope.launch(Dispatchers.IO) { putMetaForRow(row, next) }
     }
 
     /**
@@ -1056,10 +1189,9 @@ class AppState(
         if (cleaned.isEmpty()) return
         val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
         if (cleaned == meta.artist) return
-        putMetaForRow(
-            row,
-            meta.withArtistField(cleaned).copy(fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs()),
-        )
+        val next = meta.withArtistField(cleaned)
+            .copy(fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs())
+        scope.launch(Dispatchers.IO) { putMetaForRow(row, next) }
     }
 
     /**
@@ -1071,18 +1203,23 @@ class AppState(
     fun setMetadataAlbum(row: ResolvedPlaylistTrack, album: String) {
         val cleaned = album.trim()
         if (cleaned.isEmpty()) return
+        // A running Find/Search album would put a stale snapshot after this save.
+        albumSearchJob?.cancel()
+        albumSearchJob = null
+        pendingAlbumSearch = null
+        albumSearchTrackKey = null
         val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
         // Manual edit keeps an existing lock; a new name starts unlocked
         // until the user presses Lock album.
-        putMetaForRow(
-            row,
-            meta.copy(
-                album = cleaned,
-                albumRejected = false,
-                fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
-            ),
+        val next = meta.copy(
+            album = cleaned,
+            albumRejected = false,
+            fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
         )
-        _albumSearchStatus.value = null
+        scope.launch(Dispatchers.IO) {
+            putMetaForRow(row, next)
+            _albumSearchStatus.value = null
+        }
     }
 
     /**
@@ -1592,25 +1729,26 @@ class AppState(
      * synthetic remote built from the file tags (falls back to legacy `lib:`).
      */
     fun ensureLibraryTracksMeta(tracks: List<LocalTrack>) {
-        // Portable sidecar (another install) first — user locks/rejects win.
-        for (t in tracks) {
-            val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
-            val file = java.io.File(resolved)
-            val song = readDirectorySidecar(file.parentFile)?.songs?.get(file.name) ?: continue
-            val pk = panelTrackKey(t)
-            if (metadataStore.get(pk) == null) {
-                metadataStore.importSidecarSong(pk, song)
+        // Sidecar reads are disk I/O — never on the composition thread (ANR).
+        scope.launch(Dispatchers.IO) {
+            // Portable sidecar (another install) first — user locks/rejects win.
+            for (t in tracks) {
+                val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                val file = java.io.File(resolved)
+                val song = readDirectorySidecar(file.parentFile)?.songs?.get(file.name) ?: continue
+                val pk = panelTrackKey(t)
+                if (metadataStore.get(pk) == null) {
+                    metadataStore.importSidecarSong(pk, song)
+                }
+                if (metadataStore.get("lib:$resolved") == null) {
+                    metadataStore.importSidecarSong("lib:$resolved", song)
+                }
             }
-            if (metadataStore.get("lib:$resolved") == null) {
-                metadataStore.importSidecarSong("lib:$resolved", song)
+            val missing = tracks.filter { t ->
+                metadataStore.get(panelTrackKey(t)) == null &&
+                    metadataStore.get("lib:${t.filePath}") == null
             }
-        }
-        val missing = tracks.filter { t ->
-            metadataStore.get(panelTrackKey(t)) == null &&
-                metadataStore.get("lib:${t.filePath}") == null
-        }
-        if (missing.isEmpty()) return
-        scope.launch {
+            if (missing.isEmpty()) return@launch
             for (t in missing) {
                 val cleanedTitle = stripOfficialNoise(t.displayTitle)
                 if (cleanedTitle != t.displayTitle && !t.filePath.startsWith("content://")) {
@@ -1691,11 +1829,14 @@ class AppState(
         return t
     }
 
-    /** Seed only: playlist remote, then file tags — never overrides JSON. */
+    /**
+     * Seed only: **file tags first** (real artist on a YT download), then
+     * playlist remote (channel names like “7clouds Rock”). Never overrides JSON.
+     */
     private fun seedArtist(track: LocalTrack): String? =
-        remoteArtistForPath(track.filePath)
-            ?: usableArtist(track.artist)
+        usableArtist(track.artist)
             ?: usableArtist(track.displayArtist.takeIf { it != "Unknown artist" })
+            ?: remoteArtistForPath(track.filePath)
 
     /**
      * Write the single canonical artist into metadata JSON for this file
@@ -1722,47 +1863,108 @@ class AppState(
     fun ensureArtistListParsed(row: ResolvedPlaylistTrack) {
         val meta = getMetaForRow(row) ?: return
         val updated = meta.parsedForArtistList() ?: return
-        putMetaForRow(row, updated)
+        // Dual-store write (shard + sidecar) — IO, not the composition thread.
+        scope.launch(Dispatchers.IO) { putMetaForRow(row, updated) }
     }
 
     /**
-     * Fill missing JSON artists (seed: remote → tags). Call from a launched
+     * Fill missing JSON artists (seed: tags → remote). Call from a launched
      * effect, not composition. Returns rows written.
+     *
+     * Also **upgrades** a stored artist that still equals the playlist remote
+     * (e.g. YouTube “7clouds Rock”) when file tags now carry a real name.
      */
     fun seedCanonicalArtists(tracks: List<LocalTrack>): Int {
+        if (tracks.isEmpty()) return 0
+        val remoteByPath = remoteArtistIndex()
         var wrote = 0
-        for (t in tracks) {
-            if (storedArtist(t) != null) continue
-            val seed = seedArtist(t) ?: continue
-            writeCanonicalArtist(t, seed)
-            wrote++
+        // One revision bump at the end — per-put bumps cancelled the Artists
+        // group effect mid-run and left the list empty (“Nothing matches”).
+        metadataStore.beginBatch()
+        try {
+            for (t in tracks) {
+                val tags = usableArtist(t.artist)
+                    ?: usableArtist(t.displayArtist.takeIf { it != "Unknown artist" })
+                val remote = remoteByPath[t.filePath]
+                    ?: remoteByPath[runCatching {
+                        com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                    }.getOrDefault(t.filePath)]
+                val stored = storedArtist(t)
+                when {
+                    stored == null -> {
+                        val seed = tags ?: remote ?: continue
+                        writeCanonicalArtist(t, seed)
+                        wrote++
+                    }
+                    // YT channel (or any remote) stuck in JSON while tags know better.
+                    tags != null && stored == remote && tags != stored -> {
+                        val panelKey = panelTrackKey(t)
+                        val libKey = "lib:${t.filePath}"
+                        val meta = metadataStore.get(panelKey) ?: metadataStore.get(libKey) ?: continue
+                        val updated = meta.withArtistField(tags)
+                        putMetaWithSidecar(t.filePath, updated.copy(trackKey = panelKey))
+                        metadataStore.put(updated.copy(trackKey = libKey))
+                        wrote++
+                    }
+                }
+            }
+        } finally {
+            metadataStore.endBatch()
         }
         return wrote
     }
 
-    private fun remoteArtistForPath(filePath: String): String? {
-        val resolved = com.slotify.app.data.resolveSymlinkTarget(filePath)
+    /**
+     * Fill missing JSON artists (seed: remote → tags). Call from a launched
+     * effect, not composition. Returns rows written. Writes hop to IO —
+     * dual-store put is not safe on the Android main thread.
+     */
+    fun seedCanonicalArtistsAsync(tracks: List<LocalTrack>) {
+        scope.launch(Dispatchers.IO) { seedCanonicalArtists(tracks) }
+    }
+
+    private fun remoteArtistForPath(filePath: String): String? =
+        remoteArtistIndex()[filePath]
+            ?: remoteArtistIndex()[com.slotify.app.data.resolveSymlinkTarget(filePath)]
+
+    /**
+     * path → playlist remote artist (first hit). Built once per call site batch
+     * — the old nested loop was O(playlists × rows) **per track** and froze
+     * Library open on Main.
+     */
+    private fun remoteArtistIndex(): Map<String, String> {
+        val map = HashMap<String, String>()
         for (pl in _playlists.value) {
             for (row in pl.resolvedTracks) {
                 val local = row.match?.local?.filePath ?: continue
-                val same = local == filePath ||
-                    com.slotify.app.data.resolveSymlinkTarget(local) == resolved
-                if (!same) continue
-                usableArtist(row.remote.artistNames)?.let { return it }
+                val name = usableArtist(row.remote.artistNames) ?: continue
+                map.putIfAbsent(local, name)
+                val resolved = runCatching {
+                    com.slotify.app.data.resolveSymlinkTarget(local)
+                }.getOrDefault(local)
+                map.putIfAbsent(resolved, name)
             }
         }
-        return null
+        return map
     }
 
     /**
      * Browse rows with the canonical artist applied for grouping.
-     * Read-only — pair with [seedCanonicalArtists] from a LaunchedEffect.
+     * Read-only — pair with [seedCanonicalArtistsAsync] from a LaunchedEffect.
+     * Builds one remote-artist index for the whole batch (not per track).
      */
     fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> {
         if (tracks.isEmpty()) return tracks
+        val remoteByPath = remoteArtistIndex()
         return tracks.map { t ->
+            val artist = storedArtist(t)
+                ?: remoteByPath[t.filePath]
+                ?: remoteByPath[com.slotify.app.data.resolveSymlinkTarget(t.filePath)]
+                ?: usableArtist(t.artist)
+                ?: usableArtist(t.displayArtist.takeIf { it != "Unknown artist" })
+                ?: t.displayArtist
             t.copy(
-                artist = effectiveArtistName(t),
+                artist = artist,
                 album = effectiveAlbumName(t) ?: t.album,
             )
         }
@@ -2463,9 +2665,9 @@ class AppState(
                 }
 
                 val playback = repository.loadPlayback()
-
-                // Sharded metadata split (legacy metadata.json) — background only.
-                metadataStore.migrateLegacyIfNeeded()
+                // Parse loudness.json once off Main — first row chip / applyLoudness
+                // used to parse hundreds of KB on the UI thread (Library ANR).
+                runCatching { loudnessStore.load() }
 
                 quarantine = Quarantine(quarantined)
                 _library.value = library
@@ -2670,14 +2872,19 @@ class AppState(
             return
         }
         val partial = rootsOverride != null && rootsOverride.isNotEmpty()
-        _scanStatus.value = if (partial) {
-            "Scanning ${roots.size} folder(s)…"
-        } else {
-            "Scanning ${roots.size} folder(s)…"
-        }
+        _scanStatus.value = "Scanning ${roots.size} folder(s)…"
         _scanStatus.value = "Reading file tags…"
+        // Throttle per-file progress: each StateFlow emit recomposes Settings +
+        // Library on Main. Unthrottled (2×/file) → ANR while tapping tabs (2026-12-07).
+        var lastProgressAt = 0L
         val result = runCatching {
-            scanner.scan(roots) { line -> _scanStatus.value = line }
+            scanner.scan(roots) { line ->
+                val now = nowEpochMs()
+                if (now - lastProgressAt >= 150L || line.startsWith("Reading file tags (1/")) {
+                    lastProgressAt = now
+                    _scanStatus.value = line
+                }
+            }
         }
         result.onSuccess { tracks ->
             _scanStatus.value = "Indexing ${tracks.size} file(s)…"
@@ -2713,29 +2920,35 @@ class AppState(
             // may have indexed — next scan removes them from the library.
             val cleaned = library.filterNot { com.slotify.app.library.isAppleDoublePath(it.filePath) }
             _library.value = cleaned
-            repository.saveLibrary(cleaned)
+            // Large JSON encode — never on Main/Default while UI is interactive.
+            withContext(Dispatchers.IO) { repository.saveLibrary(cleaned) }
             // Portable identity: merge slotify-metadata.json (user locks/rejects)
             // from another install before empty-fields / enrich can rewrite them.
+            // Batch: one revision bump at end — per-put revision storms recompute
+            // Artists grouping on Main (Android ANR during scan, 2026-12-07).
             runCatching {
                 withContext(Dispatchers.IO) {
-                    cleaned.map { t ->
-                        com.slotify.app.data.resolveSymlinkTarget(t.filePath)
-                    }.map { java.io.File(it).parentFile }
-                        .filterNotNull()
-                        .distinctBy { it.absolutePath }
-                        .forEach { dir -> metadataStore.importDirectorySidecar(dir) }
-                }
-            }
-            // Also key by panel identity (title|artist) so info-panel lookups
-            // see the portable user flags after a fresh install scan.
-            runCatching {
-                for (t in cleaned) {
-                    val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
-                    val song = readDirectorySidecar(java.io.File(resolved).parentFile)
-                        ?.songs?.get(java.io.File(resolved).name) ?: continue
-                    val pk = panelTrackKey(t)
-                    if (metadataStore.get(pk) == null) {
-                        metadataStore.importSidecarSong(pk, song)
+                    metadataStore.beginBatch()
+                    try {
+                        cleaned.map { t ->
+                            com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                        }.map { java.io.File(it).parentFile }
+                            .filterNotNull()
+                            .distinctBy { it.absolutePath }
+                            .forEach { dir -> metadataStore.importDirectorySidecar(dir) }
+                        // Also key by panel identity (title|artist) so info-panel lookups
+                        // see the portable user flags after a fresh install scan.
+                        for (t in cleaned) {
+                            val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
+                            val song = readDirectorySidecar(java.io.File(resolved).parentFile)
+                                ?.songs?.get(java.io.File(resolved).name) ?: continue
+                            val pk = panelTrackKey(t)
+                            if (metadataStore.get(pk) == null) {
+                                metadataStore.importSidecarSong(pk, song)
+                            }
+                        }
+                    } finally {
+                        metadataStore.endBatch()
                     }
                 }
             }
@@ -2743,17 +2956,18 @@ class AppState(
             // ensure() keeps an existing fingerprint — never overwrites sidecars.
             runCatching {
                 withContext(Dispatchers.IO) {
-                    cleaned.forEach { t ->
-                        fingerprintsStore.ensure(t.filePath, TrackTags.from(t))
+                    fingerprintsStore.beginBatch()
+                    try {
+                        cleaned.forEach { t ->
+                            fingerprintsStore.ensure(t.filePath, TrackTags.from(t))
+                        }
+                    } finally {
+                        fingerprintsStore.endBatch()
                     }
                 }
             }
             if (_playlists.value.isNotEmpty()) {
-                _scanStatus.value = if (partial) {
-                    "Matching ${_playlists.value.size} playlist(s)…"
-                } else {
-                    "Matching ${_playlists.value.size} playlist(s)…"
-                }
+                _scanStatus.value = "Matching ${_playlists.value.size} playlist(s)…"
                 rematchAll()
                 setTransientScanStatus(
                     if (partial) {
@@ -3789,7 +4003,7 @@ class AppState(
                 if (it.id == id) it.copy(resolvedTracks = resolved) else it
             }
         }
-        repository.savePlaylists(_playlists.value)
+        withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
     }
 
     /** Cycle a row’s mark: none → SKIP → DELETE → none. */
@@ -5480,35 +5694,38 @@ class AppState(
             emit("Library is empty — nothing to radio")
             return
         }
-        val today = localDayKey()
-        val s = repository.loadSettings()
-        val resetPlayed = shouldResetRadioPlayed(s.radioPlayedResetDayKey, today)
-        if (resetPlayed) {
-            _playedKeys.value = emptySet()
-            resetAskSuppressed = false
-            updateSettings { it.copy(radioPlayedResetDayKey = today) }
+        // Settings/loudness/queue build can hit disk — never on the click thread.
+        scope.launch {
+            val today = localDayKey()
+            val s = _settings.value
+            val resetPlayed = shouldResetRadioPlayed(s.radioPlayedResetDayKey, today)
+            if (resetPlayed) {
+                _playedKeys.value = emptySet()
+                resetAskSuppressed = false
+                updateSettings { it.copy(radioPlayedResetDayKey = today) }
+            }
+            _isRadioMode.value = true
+            _radioLoudnessStatus.value = null
+            _radioLookaheadPaths.value = emptySet()
+            radioPathFails.clear()
+            radioSkipPaths.clear()
+            radioLastProgressAtMs = 0L
+            withContext(Dispatchers.Default) { recomputeRadioProfile() }
+            // Force shuffle so the mode button / cycle stay consistent with Radio.
+            if (_playbackMode.value != PlaybackMode.SHUFFLE) {
+                _playbackMode.value = PlaybackMode.SHUFFLE
+                _shuffleEnabled.value = true
+                playbackStore = playbackStore.copy(shuffle = true, mode = PlaybackMode.SHUFFLE.name)
+                scope.launch { repository.savePlayback(playbackStore) }
+            }
+            val startIndex = playable.indices.random()
+            playLibrary(playable, startIndex)
+            kickRadioLookahead()
+            emit(
+                if (resetPlayed) "Radio mode · played reset for today"
+                else "Radio mode",
+            )
         }
-        _isRadioMode.value = true
-        _radioLoudnessStatus.value = null
-        _radioLookaheadPaths.value = emptySet()
-        radioPathFails.clear()
-        radioSkipPaths.clear()
-        radioLastProgressAtMs = 0L
-        recomputeRadioProfile()
-        // Force shuffle so the mode button / cycle stay consistent with Radio.
-        if (_playbackMode.value != PlaybackMode.SHUFFLE) {
-            _playbackMode.value = PlaybackMode.SHUFFLE
-            _shuffleEnabled.value = true
-            playbackStore = playbackStore.copy(shuffle = true, mode = PlaybackMode.SHUFFLE.name)
-            scope.launch { repository.savePlayback(playbackStore) }
-        }
-        val startIndex = playable.indices.random()
-        playLibrary(playable, startIndex)
-        kickRadioLookahead()
-        emit(
-            if (resetPlayed) "Radio mode · played reset for today"
-            else "Radio mode",
-        )
     }
 
     /**
@@ -5678,6 +5895,13 @@ class AppState(
      *  [enableRadio=false] plays a non-Radio queue (album-as-playlist) without lookahead. */
     fun playLibrary(tracks: List<LocalTrack>, fromIndex: Int = 0, enableRadio: Boolean = true) {
         if (tracks.isEmpty()) return
+        // Queue build resolves every path (symlinks) — off the click/Main thread.
+        scope.launch {
+            playLibraryNow(tracks, fromIndex, enableRadio)
+        }
+    }
+
+    private suspend fun playLibraryNow(tracks: List<LocalTrack>, fromIndex: Int, enableRadio: Boolean) {
         persistPlaybackProgress()
         _activePlaylistId.value = null
         val mode = _playbackMode.value
@@ -5700,13 +5924,15 @@ class AppState(
         librarySource = playable
         artistSession = null
         removedFromQueue = emptySet() // fresh queue session — removals no longer apply
-        val entries = playable.map {
-            QueueEntry(
-                path = com.slotify.app.data.resolveSymlinkTarget(it.filePath),
-                title = it.displayTitle,
-                artist = it.displayArtist,
-                trackKey = "lib:${it.filePath}",
-            )
+        val entries = withContext(Dispatchers.Default) {
+            playable.map {
+                QueueEntry(
+                    path = com.slotify.app.data.resolveSymlinkTarget(it.filePath),
+                    title = it.displayTitle,
+                    artist = it.displayArtist,
+                    trackKey = "lib:${it.filePath}",
+                )
+            }
         }
         val startEntry = entries.find { it.trackKey == startKey } ?: entries.first()
         queue = when {

@@ -240,19 +240,19 @@ class MusicMetaService(
 
         // Thai without TMT key → store tags only, no network (same as before).
         if (isThai && !shouldUseThaiOnlyEnrichment(isThai, thaimusApiKey())) {
-            val base = existing ?: TrackMetadata(trackKey = trackKey)
-            val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
-            val visibleArtist = knownArtistName(existing?.artist)
+            val base = store.get(trackKey) ?: existing ?: TrackMetadata(trackKey = trackKey)
+            val visibleTitle = base.title.trim().takeIf { it.isNotEmpty() }
+            val visibleArtist = knownArtistName(base.artist)
             store.put(
                 base.copy(
                     trackKey = trackKey,
                     title = visibleTitle ?: stripOfficialNoise(title),
                     artist = visibleArtist ?: storedArtist,
                     album = when {
-                        existing?.albumLocked == true -> existing.album
-                        existing?.albumRejected == true -> existing.album
-                        preferred != null -> preferred
-                        !existing?.album.isNullOrBlank() -> existing.album
+                        base.albumLocked -> base.album
+                        base.albumRejected -> base.album
+                        preferred != null && base.album.isBlank() -> preferred
+                        base.album.isNotBlank() -> base.album
                         else -> base.album
                     },
                     isThai = true,
@@ -280,7 +280,7 @@ class MusicMetaService(
         var fields = NormalizedFields()
         for ((creditIndex, credit) in credits.withIndex()) {
             val creditQuery = if (credits.size == 1) query else query.copy(artist = credit)
-            val (_, creditFields) = if (isThai) {
+            val creditFields = if (isThai) {
                 // Restrict to TMT by exclusive source set.
                 val thaiStates = listOf(
                     MetadataSourceState(id = MetadataSource.THAIMUS.id, enabled = true, priority = 0),
@@ -296,9 +296,12 @@ class MusicMetaService(
                         )
                     },
                 )
-                thaiManager.fetch(creditQuery, onSource)
+                thaiManager.fetch(creditQuery, onSource).second
             } else {
-                manager.fetch(creditQuery, onSource)
+                // Bound one credit’s full provider walk — same hang class as Find album.
+                kotlinx.coroutines.withTimeoutOrNull(ENRICH_CREDIT_BUDGET_MS) {
+                    manager.fetch(creditQuery, onSource).second
+                } ?: NormalizedFields()
             }
             fields = creditFields
             val meaningful = creditFields.album.isNotBlank() ||
@@ -312,59 +315,62 @@ class MusicMetaService(
             onSource("(try next artist)")
         }
 
-        val visibleTitle = existing?.title?.trim()?.takeIf { it.isNotEmpty() }
-        val visibleArtist = knownArtistName(existing?.artist)
+        // Re-read immediately before put — a manual Edit album during the
+        // network pass must win over the snapshot from the start of enrich.
+        val fresh = store.get(trackKey) ?: existing
+        val visibleTitle = fresh?.title?.trim()?.takeIf { it.isNotEmpty() }
+        val visibleArtist = knownArtistName(fresh?.artist)
         val providerAlbum = allowed(fields.album)
         val storedAlbum = when {
-            existing?.albumLocked == true -> existing.album
-            existing?.albumRejected == true -> existing.album
+            fresh?.albumLocked == true -> fresh.album
+            fresh?.albumRejected == true -> fresh.album
+            !fresh?.album.isNullOrBlank() && allowed(fresh.album) != null -> fresh.album
             preferred != null -> preferred
-            !existing?.album.isNullOrBlank() && allowed(existing.album) != null -> existing.album
             else -> providerAlbum ?: ""
         }
         val newLyrics = fields.lyrics
         val newGenres = fields.genres
         val year = fields.year
-            ?: existing?.year
-        val artUrl = if (existing?.artworkRejected == true) {
+            ?: fresh?.year
+        val artUrl = if (fresh?.artworkRejected == true) {
             null
         } else {
-            fields.artworkUrl ?: existing?.artworkUrl
+            fields.artworkUrl ?: fresh?.artworkUrl
         }
         val thaiUrl = if (isThai) {
             fields.artworkUrl // no — thai url is thaiSourceUrl on ProviderFetch; not in NormalizedFields
             // Prefer extract from disambiguation stored via manager? NormalizedFields drops it.
             // Keep prior thaiSourceUrl; fill from extract if we pass it through later.
-            existing?.thaiSourceUrl
+            fresh?.thaiSourceUrl
         } else {
-            existing?.thaiSourceUrl
+            fresh?.thaiSourceUrl
         }
 
         store.put(
             TrackMetadata(
                 trackKey = trackKey,
-                isrc = isrc.ifBlank { existing?.isrc ?: fields.isrc },
+                isrc = isrc.ifBlank { fresh?.isrc ?: fields.isrc },
                 title = visibleTitle ?: stripOfficialNoise(title),
                 artist = visibleArtist ?: storedArtist,
                 artists = artistListOf(
-                    existing?.artists,
+                    fresh?.artists,
                     visibleArtist ?: storedArtist,
                 ),
-                multiArtist = existing?.multiArtist == true ||
-                    artistListOf(existing?.artists, visibleArtist ?: storedArtist).size > 1,
+                multiArtist = fresh?.multiArtist == true ||
+                    artistListOf(fresh?.artists, visibleArtist ?: storedArtist).size > 1,
                 album = storedAlbum,
                 artworkUrl = artUrl,
                 artworkProvider = if (artUrl == null) {
-                    if (existing?.artworkRejected == true) null else existing?.artworkProvider
+                    if (fresh?.artworkRejected == true) null else fresh?.artworkProvider
                 } else {
                     artworkProviderOf(artUrl)
                 },
-                albumRejected = existing?.albumRejected ?: false,
-                albumRejectedName = existing?.albumRejectedName,
-                albumLocked = existing?.albumLocked ?: false,
-                artworkRejected = existing?.artworkRejected ?: false,
-                lyrics = newLyrics ?: existing?.lyrics,
-                genres = newGenres.ifEmpty { existing?.genres ?: emptyList() },
+                albumRejected = fresh?.albumRejected ?: false,
+                albumRejectedName = fresh?.albumRejectedName,
+                albumLocked = fresh?.albumLocked ?: false,
+                artworkRejected = fresh?.artworkRejected ?: false,
+                lyrics = newLyrics ?: fresh?.lyrics,
+                genres = newGenres.ifEmpty { fresh?.genres ?: emptyList() },
                 year = year,
                 isThai = isThai,
                 thaiSourceUrl = thaiUrl,
@@ -440,7 +446,11 @@ class MusicMetaService(
             trackMetadata = true,
             releaseDate = false,
         )
-        val (_, fields) = manager.fetch(query, onSource)
+        val (_, fields) = manager.fetch(
+            query,
+            onSource,
+            stopWhen = { f -> f.artworkUrl != null },
+        )
         val url = fields.artworkUrl ?: return null
         ArtworkRefetch(
             artworkUrl = url,
@@ -526,12 +536,11 @@ class MusicMetaService(
                         releaseDate = false,
                     ),
                     onSourceStart = { name -> onProgress("Album search: $name…") },
+                    stopWhen = { f -> acceptable(f.album) != null },
                 )
                 // TMT does not supply album titles — same as landofoz path (disambiguation only).
                 val hit = acceptable(fields.album) ?: continue
-                existing?.let {
-                    store.put(it.copy(album = hit, albumRejected = false, isThai = true))
-                }
+                putAlbumUnlessEdited(trackKey, hit, isThai = true)
                 return AlbumBackfillHit(hit, credit)
             }
             return null
@@ -566,6 +575,7 @@ class MusicMetaService(
                     query,
                     demoted,
                     onSourceStart = { name -> onProgress("Album search: $name…") },
+                    stopWhen = { f -> acceptable(f.album) != null },
                 )
                 val hit = acceptable(fields.album)
                 if (hit != null) {
@@ -579,9 +589,7 @@ class MusicMetaService(
             }
             if (found != null) {
                 val albumName = found
-                existing?.let {
-                    store.put(it.copy(album = albumName, albumRejected = false))
-                }
+                putAlbumUnlessEdited(trackKey, albumName, isThai = false)
                 return AlbumBackfillHit(albumName, credit)
             }
         }
@@ -590,6 +598,25 @@ class MusicMetaService(
         throw e
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * Write a provider album only when the store still has no real name.
+     * Re-reads first so an Edit album during the network pass is not overwritten
+     * by the [backfillAlbum] snapshot (same dual-store rules: lock/reject/stored win).
+     */
+    internal fun putAlbumUnlessEdited(trackKey: String, albumName: String, isThai: Boolean) {
+        val fresh = store.get(trackKey) ?: return
+        if (fresh.albumLocked) return
+        if (fresh.albumRejected) return
+        if (fresh.album.isNotBlank()) return
+        store.put(
+            fresh.copy(
+                album = albumName,
+                albumRejected = false,
+                isThai = fresh.isThai || isThai,
+            ),
+        )
     }
 
     /** TRACK_METADATA sources for logs/fallback text only — progress is live (onSource). */
@@ -765,8 +792,9 @@ class MusicMetaService(
         query: MetadataFetchQuery,
         exclude: Set<String>,
         onSourceStart: (String) -> Unit = {},
+        stopWhen: (NormalizedFields) -> Boolean = { false },
     ): Pair<List<ProviderFetch>, NormalizedFields> {
-        if (exclude.isEmpty()) return manager.fetch(query, onSourceStart)
+        if (exclude.isEmpty()) return manager.fetch(query, onSourceStart, stopWhen)
         val states = defaultMetadataSourceStates()
             .filter { it.id !in exclude }
         val temp = createMetadataManager(
@@ -780,11 +808,13 @@ class MusicMetaService(
                 )
             },
         )
-        return temp.fetch(query, onSourceStart)
+        return temp.fetch(query, onSourceStart, stopWhen)
     }
 
     private companion object {
         const val UNKNOWN_ALBUM_BROWSE = "Unknown album"
+        /** One artist credit’s provider walk during enrich before we move on. */
+        const val ENRICH_CREDIT_BUDGET_MS = 30_000L
     }
 }
 

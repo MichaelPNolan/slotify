@@ -9,9 +9,6 @@ const val ARTISTS_FILE = "artists.json"
 /** Album covers only (Library album browse), keyed like song artist/album tags. */
 const val ALBUMS_FILE = "albums.json"
 
-/** Legacy combined file — migrated once into [ARTISTS_FILE] + [ALBUMS_FILE]. */
-const val ARTIST_ART_FILE = "artist_art.json"
-
 /** Cached remote/local image URL + optional artist prose for browse views. */
 @Serializable
 data class BrowseArtEntry(
@@ -52,39 +49,28 @@ data class AlbumsDocument(
     val albums: Map<String, BrowseArtEntry> = emptyMap(),
 )
 
-/** Legacy single-file shape (artists + albums together). */
-@Serializable
-data class LegacyBrowseArtDocument(
-    val artists: Map<String, BrowseArtEntry> = emptyMap(),
-    val albums: Map<String, BrowseArtEntry> = emptyMap(),
-)
-
 /**
  * App-private browse art — **split files**:
  * - `artists.json` — artist photo/bio
  * - `albums.json` — album cover
  *
  * Each side loads only when asked (artist photo no longer parses album art).
- * Migrates once from legacy `artist_art.json`. Song keys on each entry
- * reference the library/playlist track keys for that artist or album.
+ * Song keys on each entry reference the library/playlist track keys for that
+ * artist or album.
  */
 class BrowseArtStore(
     private val readArtists: () -> String?,
     private val writeArtists: (String) -> Unit,
     private val readAlbums: () -> String?,
     private val writeAlbums: (String) -> Unit,
-    private val readLegacy: () -> String? = { null },
-    private val writeLegacy: (String) -> Unit = {},
     private val now: () -> Long,
 ) {
     private val json = AppJson
     private var artistsDoc: ArtistsDocument? = null
     private var albumsDoc: AlbumsDocument? = null
-    private var migrated = false
 
     private fun loadArtists(): ArtistsDocument {
         artistsDoc?.let { return it }
-        migrateLegacyIfNeeded()
         val parsed = readArtists()?.let { text ->
             runCatching { json.decodeFromString<ArtistsDocument>(text) }.getOrNull()
         } ?: ArtistsDocument()
@@ -94,37 +80,11 @@ class BrowseArtStore(
 
     private fun loadAlbums(): AlbumsDocument {
         albumsDoc?.let { return it }
-        migrateLegacyIfNeeded()
         val parsed = readAlbums()?.let { text ->
             runCatching { json.decodeFromString<AlbumsDocument>(text) }.getOrNull()
         } ?: AlbumsDocument()
         albumsDoc = parsed
         return parsed
-    }
-
-    /** One-time split of `artist_art.json` → `artists.json` + `albums.json`. */
-    private fun migrateLegacyIfNeeded() {
-        if (migrated) return
-        migrated = true
-        val legacyText = runCatching { readLegacy() }.getOrNull() ?: return
-        if (legacyText.isBlank()) return
-        val legacy = runCatching {
-            json.decodeFromString<LegacyBrowseArtDocument>(legacyText)
-        }.getOrNull() ?: return
-        if (artistsDoc == null && legacy.artists.isNotEmpty()) {
-            artistsDoc = ArtistsDocument(legacy.artists)
-            runCatching {
-                writeArtists(json.encodeToString(ArtistsDocument.serializer(), artistsDoc!!))
-            }
-        }
-        if (albumsDoc == null && legacy.albums.isNotEmpty()) {
-            albumsDoc = AlbumsDocument(legacy.albums)
-            runCatching {
-                writeAlbums(json.encodeToString(AlbumsDocument.serializer(), albumsDoc!!))
-            }
-        }
-        // Leave the legacy file in place as a backup; next successful write
-        // of both sides makes it redundant (safe to delete later).
     }
 
     fun artist(name: String): BrowseArtEntry? = loadArtists().artists[normalizeArtist(name)]
@@ -209,16 +169,12 @@ class BrowseArtStore(
     }
 }
 
-/**
- * Production store: `artists.json` + `albums.json` under AppFiles, with
- * one-time migration from legacy `artist_art.json`.
- */
+/** Production store: `artists.json` + `albums.json` under AppFiles. */
 fun appBrowseArtStore(): BrowseArtStore = BrowseArtStore(
     readArtists = { AppFiles.readTextOrNull(ARTISTS_FILE) },
     writeArtists = { AppFiles.writeText(ARTISTS_FILE, it) },
     readAlbums = { AppFiles.readTextOrNull(ALBUMS_FILE) },
     writeAlbums = { AppFiles.writeText(ALBUMS_FILE, it) },
-    readLegacy = { AppFiles.readTextOrNull(ARTIST_ART_FILE) },
     now = { nowEpochMs() },
 )
 

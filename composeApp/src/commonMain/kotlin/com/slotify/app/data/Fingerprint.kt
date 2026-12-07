@@ -114,6 +114,23 @@ class FingerprintsStore(
     /** Bumped on every write so UI can re-read if it ever shows fingerprints. */
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
+    /** >0: ensure/put stay in memory; [endBatch] persists once (scan fingerprint pass). */
+    private var batchDepth = 0
+    private var batchDirty = false
+
+    fun beginBatch() {
+        batchDepth++
+    }
+
+    fun endBatch() {
+        if (batchDepth > 0) batchDepth--
+        if (batchDepth == 0 && batchDirty) {
+            batchDirty = false
+            persist()
+            _revision.value = _revision.value + 1
+        }
+    }
+
     fun load(): FingerprintsDocument {
         doc?.let { return it }
         val parsed = read()?.let { text ->
@@ -137,8 +154,12 @@ class FingerprintsStore(
             updatedAt = now(),
         )
         doc = d.copy(tracks = d.tracks + (key to entry))
-        persist()
-        _revision.value = _revision.value + 1
+        if (batchDepth > 0) {
+            batchDirty = true
+        } else {
+            persist()
+            _revision.value = _revision.value + 1
+        }
         return entry
     }
 

@@ -27,13 +27,18 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Small LRU for browse-row bitmaps (artist/album thumbs). */
+/** Small LRU for browse-row bitmaps (artist/album thumbs). Guarded — load runs on IO. */
+private val browseBitmapCacheLock = Any()
 private val browseBitmapCache =
     object : LinkedHashMap<String, ImageBitmap>(16, 0.75f, true) {
         override fun removeEldestEntry(
             eldest: MutableMap.MutableEntry<String, ImageBitmap>,
         ): Boolean = size > 48
     }
+
+/** True when the platform bitmap behind [ImageBitmap] is real (decode can yield a null native bitmap). */
+private fun ImageBitmap.isUsable(): Boolean =
+    runCatching { width > 0 && height > 0 }.getOrDefault(false)
 
 /** Disk path for a browse image URL (content-hash under app data). */
 private fun browseArtFile(url: String): File {
@@ -80,7 +85,9 @@ private fun readLocalBrowseBytes(url: String): ByteArray? {
 
 /** Memory → local file → disk cache → network. Null on failure (placeholder). */
 suspend fun loadBrowseBitmap(url: String): ImageBitmap? {
-    browseBitmapCache[url]?.let { return it }
+    synchronized(browseBitmapCacheLock) {
+        browseBitmapCache[url]?.let { return it }
+    }
     return withContext(Dispatchers.IO) {
         val local = readLocalBrowseBytes(url)
         val bytes = local ?: run {
@@ -98,10 +105,17 @@ suspend fun loadBrowseBitmap(url: String): ImageBitmap? {
                 }.getOrNull()
             }
         }
-        bytes
+        val decoded = bytes
             ?.takeIf { it.isNotEmpty() }
             ?.let { raw -> runCatching { raw.decodeToImageBitmap() }.getOrNull() }
-            ?.also { browseBitmapCache[url] = it }
+            // BitmapFactory can return null under the hood — Image() then NPEs on getWidth().
+            ?.takeIf { it.isUsable() }
+        if (decoded != null) {
+            synchronized(browseBitmapCacheLock) {
+                browseBitmapCache[url] = decoded
+            }
+        }
+        decoded
     }
 }
 
@@ -120,9 +134,11 @@ fun BrowseArtImage(
     LaunchedEffect(url) {
         bitmap = if (url.isNullOrBlank()) null else loadBrowseBitmap(url)
     }
-    if (bitmap != null) {
+    // Snapshot + re-validate: a cached ImageBitmap can wrap a null native bitmap.
+    val bmp = bitmap?.takeIf { it.isUsable() }
+    if (bmp != null) {
         Image(
-            bitmap = bitmap!!,
+            bitmap = bmp,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             modifier = modifier,

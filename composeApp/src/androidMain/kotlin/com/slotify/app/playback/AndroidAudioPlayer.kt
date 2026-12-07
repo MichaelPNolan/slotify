@@ -97,11 +97,9 @@ class AndroidAudioPlayer : AudioPlayer {
      * from Dispatchers.Default/IO — that is what froze the device on lock-screen seek.
      */
     private fun onPlayerThread(block: () -> Unit) {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            block()
-        } else {
-            mainHandler.post(block)
-        }
+        // ALWAYS post — running setDataSource on Main inside a click froze
+        // Radio / play-from-UI for the whole prepare (disk + MediaPlayer).
+        mainHandler.post(block)
     }
 
     init {

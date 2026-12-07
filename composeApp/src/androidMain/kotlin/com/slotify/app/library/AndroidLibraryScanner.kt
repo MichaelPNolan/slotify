@@ -34,9 +34,11 @@ class AndroidLibraryScanner(
             val files = collectAudioFiles(roots, audioExtensions, skipHidden = false)
             val out = ArrayList<LocalTrack>(files.size)
             files.forEachIndexed { i, file ->
-                // Announce *before* the read so a hang is visible; then
-                // bump again after so “(n/N)” is never stuck on a finished file.
-                onProgress("Reading file tags (${i + 1}/${files.size}): ${file.name}")
+                // One line per file (was 2) — AppState throttles further so Main
+                // is not flooded with recompositions during a large scan.
+                if (i == 0 || i == files.lastIndex || (i + 1) % 5 == 0) {
+                    onProgress("Reading file tags (${i + 1}/${files.size}): ${file.name}")
+                }
                 val track = withTimeoutOrNull(TAG_READ_TIMEOUT_MS) {
                     runCatching { readFileTags(file) }.getOrNull()
                 } ?: runCatching {
@@ -52,8 +54,8 @@ class AndroidLibraryScanner(
                     )
                 }.getOrNull()
                 if (track != null) out += track
-                onProgress("Reading file tags (${i + 1}/${files.size})…")
             }
+            onProgress("Reading file tags (${files.size}/${files.size})…")
             out
         }
 

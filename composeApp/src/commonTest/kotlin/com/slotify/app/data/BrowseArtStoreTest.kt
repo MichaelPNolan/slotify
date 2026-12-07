@@ -10,14 +10,12 @@ class BrowseArtStoreTest {
     private class Mem {
         var artists: String? = null
         var albums: String? = null
-        var legacy: String? = null
         val store: BrowseArtStore
             get() = BrowseArtStore(
                 readArtists = { artists },
                 writeArtists = { artists = it },
                 readAlbums = { albums },
                 writeAlbums = { albums = it },
-                readLegacy = { legacy },
                 now = { 1L },
             )
     }
@@ -73,17 +71,6 @@ class BrowseArtStoreTest {
         // Separate files: artist write never requires albums.json to parse.
         assertTrue(m.artists!!.contains("abba"))
         assertTrue(m.albums!!.contains("arrival"))
-    }
-
-    @Test
-    fun migratesLegacyCombinedFileOnce() {
-        val m = Mem()
-        m.legacy = """{"artists":{"queen":{"url":"http://x/q.jpg"}},"albums":{"queen␟jazz":{"url":"http://x/j.jpg"}}}"""
-        val store = m.store
-        assertEquals("http://x/q.jpg", store.artist("Queen")?.url)
-        assertEquals("http://x/j.jpg", store.album("Queen", "Jazz")?.url)
-        assertTrue(m.artists!!.contains("queen"))
-        assertTrue(m.albums!!.contains("jazz"))
     }
 
     @Test

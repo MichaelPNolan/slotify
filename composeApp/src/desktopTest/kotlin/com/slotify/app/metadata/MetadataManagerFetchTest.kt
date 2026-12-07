@@ -121,9 +121,45 @@ class MetadataManagerFetchTest {
         })
         manager.register(FakeProvider("deezer") { null })
         manager.register(FakeProvider("itunes") { null })
-        manager.fetch(MetadataFetchQuery(title = "T", artist = "A")) { name -> seen += name }
+        manager.fetch(
+            MetadataFetchQuery(title = "T", artist = "A"),
+            onSourceStart = { name -> seen += name },
+        )
         // Display names, one per sequential step — not a joined multi-name string.
         assertEquals(listOf("MusicBrainz", "Deezer", "iTunes"), seen)
+    }
+
+    @Test
+    fun fetchStopsEarlyWhenStopWhenSatisfied() = runBlocking {
+        val manager = MetadataManager(
+            store = emptyStore(),
+            sourceStates = {
+                listOf(
+                    MetadataSourceState(id = "musicbrainz", enabled = true, priority = 0),
+                    MetadataSourceState(id = "deezer", enabled = true, priority = 1),
+                    MetadataSourceState(id = "itunes", enabled = true, priority = 2),
+                )
+            },
+        )
+        val calls = mutableListOf<String>()
+        manager.register(FakeProvider("musicbrainz") {
+            calls += "musicbrainz"
+            ProviderFetch(sourceId = "musicbrainz", album = "Found Album")
+        })
+        manager.register(FakeProvider("deezer") {
+            calls += "deezer"
+            ProviderFetch(sourceId = "deezer", album = "Later Album")
+        })
+        manager.register(FakeProvider("itunes") {
+            calls += "itunes"
+            ProviderFetch(sourceId = "itunes", album = "Last Album")
+        })
+        val (_, fields) = manager.fetch(
+            MetadataFetchQuery(title = "T", artist = "A"),
+            stopWhen = { f -> f.album.isNotBlank() },
+        )
+        assertEquals(listOf("musicbrainz"), calls)
+        assertEquals("Found Album", fields.album)
     }
 
     @Test

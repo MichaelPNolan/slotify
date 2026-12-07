@@ -9,18 +9,11 @@ class MetadataStoreTest {
 
     private class MemShards {
         val files = mutableMapOf<String, String>()
-        var legacy: String? = null
-        var legacyCleared = false
         val store: MetadataStore
             get() = MetadataStore(
                 readShard = { files[it] },
                 writeShard = { n, c -> files[n] = c },
                 now = { 1L },
-                readLegacy = { legacy },
-                clearLegacy = {
-                    legacy = null
-                    legacyCleared = true
-                },
                 shardCount = 8,
             )
     }
@@ -75,63 +68,6 @@ class MetadataStoreTest {
         store.put(TrackMetadata(trackKey = "k3", artworkUrl = "new"))
         assertEquals("new", store.get("k3")?.artworkUrl)
         assertEquals(1, store.cachedTrackCount())
-    }
-
-    @Test
-    fun migratesLegacyMetadataJsonIntoShards() {
-        val m = MemShards()
-        m.legacy = """{"tracks":{
-            "aaa":{"trackKey":"aaa","title":"One"},
-            "bbb":{"trackKey":"bbb","title":"Two"},
-            "ccc":{"trackKey":"ccc","title":"Three"}
-        }}"""
-        val store = m.store
-        assertEquals("One", store.get("aaa")?.title)
-        assertEquals("Two", store.get("bbb")?.title)
-        assertEquals("Three", store.get("ccc")?.title)
-        // Shards written; obsolete metadata.json removed after merge.
-        assertTrue(m.files.isNotEmpty())
-        assertTrue(m.files.keys.all { it.startsWith("$METADATA_DIR/") })
-        assertTrue(m.legacyCleared)
-        assertNull(m.legacy)
-        // Second get does not re-read legacy (already migrated).
-        val before = m.files.size
-        store.get("aaa")
-        assertEquals(before, m.files.size)
-    }
-
-    @Test
-    fun legacyReimportNeverClobbersCuratedShardEdits() {
-        // Simulates restart: new store, same files, stale metadata.json still present.
-        val m = MemShards()
-        m.legacy = """{"tracks":{
-            "Choosin":{"trackKey":"Choosin","title":"Old Legacy Title","artist":"Old Artist"}
-        }}"""
-        // First session: migrate, then curate.
-        m.store.put(
-            TrackMetadata(trackKey = "Choosin", title = "Choosin' Texas", artist = "Ella Langley"),
-        )
-        assertEquals("Choosin' Texas", m.store.get("Choosin")?.title)
-
-        // Second session (fresh instance — migrated flag reset).
-        val reopened = m.store
-        assertEquals("Choosin' Texas", reopened.get("Choosin")?.title)
-        assertEquals("Ella Langley", reopened.get("Choosin")?.artist)
-    }
-
-    @Test
-    fun legacyFillsOnlyMissingKeysOnRestart() {
-        val m = MemShards()
-        m.legacy = """{"tracks":{
-            "keep":{"trackKey":"keep","title":"Legacy Keep"},
-            "fill":{"trackKey":"fill","title":"Legacy Fill"}
-        }}"""
-        // Shard already has a curated entry for "keep".
-        m.store.put(TrackMetadata(trackKey = "keep", title = "Curated Keep"))
-        // Fresh instance: merge must fill "fill" but not revert "keep".
-        val reopened = m.store
-        assertEquals("Curated Keep", reopened.get("keep")?.title)
-        assertEquals("Legacy Fill", reopened.get("fill")?.title)
     }
 
     @Test
