@@ -45,8 +45,14 @@ class InMemoryTokenStorage : TokenStorage {
  * JSON file-backed storage under a caller-supplied directory.
  * desktopMain writes `spotify_auth.json` via java.io.File; androidMain is an
  * in-memory fallback until SharedPreferences is wired (T1.6).
+ *
+ * Factory **fun** (not expect class — KT-61573 Beta without a suppress flag).
+ * Call sites keep the `JsonFileTokenStorage(dir)` constructor-style name.
  */
-expect class JsonFileTokenStorage(directory: String) : TokenStorage
+fun JsonFileTokenStorage(directory: String): TokenStorage =
+    createJsonFileTokenStorage(directory)
+
+expect fun createJsonFileTokenStorage(directory: String): TokenStorage
 
 /**
  * The [AuthTokenProvider] + [OAuthTokenRefresher] pair that backs

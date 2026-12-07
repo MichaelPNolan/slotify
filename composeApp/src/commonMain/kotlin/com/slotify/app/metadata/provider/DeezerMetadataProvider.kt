@@ -53,6 +53,26 @@ class DeezerMetadataProvider(
         )
     }
 
+    /**
+     * Artist photo via public search (no key) — alternate when Last.fm /
+     * Wikipedia / Wikidata miss. Exact name match first, else first hit.
+     */
+    suspend fun fetchArtistPhoto(name: String): String? {
+        val n = name.trim()
+        if (n.isEmpty()) return null
+        val url = "$BASE/search/artist?q=${encodeQueryValue(n)}&limit=5"
+        val body = limiter.execute { http.getText(url) }
+        val text = (body as? MetadataHttpResult.Ok)?.body ?: return null
+        val root = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return null
+        val data = root.optJSONArray("data") ?: return null
+        val artists = (0 until data.length()).mapNotNull { data.optJSONObject(it) }
+        val hit = artists.firstOrNull { it.optString("name").equals(n, ignoreCase = true) }
+            ?: artists.firstOrNull() ?: return null
+        return hit.optString("picture_xl").takeIf { it.isNotBlank() }
+            ?: hit.optString("picture_big").takeIf { it.isNotBlank() }
+            ?: hit.optString("picture_medium").takeIf { it.isNotBlank() }
+    }
+
     companion object {
         const val BASE = "https://api.deezer.com"
     }

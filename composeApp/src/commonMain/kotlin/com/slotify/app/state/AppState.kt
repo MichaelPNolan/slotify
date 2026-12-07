@@ -1191,6 +1191,9 @@ class AppState(
     /** Live status line for artist photo/bio lookup (null = idle). */
     private val _artistLookupStatus = MutableStateFlow<String?>(null)
     val artistLookupStatus: StateFlow<String?> = _artistLookupStatus.asStateFlow()
+    /** Artist name with an in-flight lookup — UI greys only *this* artist’s button. */
+    private val _artistLookupTarget = MutableStateFlow<String?>(null)
+    val artistLookupTarget: StateFlow<String?> = _artistLookupTarget.asStateFlow()
     private var artistLookupInFlight = false
 
     /** Cached album cover URL, or null. Accepts http(s) and local `file://`. */
@@ -1307,22 +1310,59 @@ class AppState(
         }
         if (artistLookupInFlight) return
         artistLookupInFlight = true
-        _artistLookupStatus.value = "Looking up “$name” · Last.fm · Wikipedia · Deezer…"
+        _artistLookupTarget.value = name
+
+        // Cycle: force skips bio sources already tried this cycle; when every
+        // source is spent, reset and run the full chain again (user 2026-12-07).
+        val allBio = musicMeta.bioSourceOrder().toSet()
+        val triedBefore = cached?.bioTriedSources?.toSet().orEmpty().intersect(allBio)
+        val skipBio = if (force && needBio && triedBefore.size < allBio.size) {
+            triedBefore
+        } else {
+            emptySet()
+        }
+        val cycleLabel = if (skipBio.isNotEmpty() && needBio) {
+            " · next untried bio"
+        } else {
+            ""
+        }
+        _artistLookupStatus.value =
+            "Looking up “$name” · Last.fm · Wikipedia · Wikidata · Deezer$cycleLabel…"
+
         scope.launch {
             try {
-                val lookup = musicMeta.fetchArtistLookup(name, forceRefresh = force)
+                val lookup = musicMeta.fetchArtistLookup(
+                    name,
+                    forceRefresh = force,
+                    skipBioSources = skipBio,
+                    onProgress = { step ->
+                        _artistLookupStatus.value = "Looking up “$name” · $step…"
+                    },
+                )
                 val prev = cached ?: BrowseArtEntry()
                 val newPhoto = lookup.photoUrl?.takeIf { isUsableArtistPhotoUrl(it) }
                 // Keep prev photo unless the new one is a real usable image.
                 val mergedUrl = newPhoto ?: prevPhoto
                 val hasPhoto = mergedUrl != null
+                val mergedTriedBio = (prev.bioTriedSources + lookup.bioSourcesTried)
+                    .distinct()
+                    .let { list ->
+                        // Full pass done (hit or every source spent) → reset cycle.
+                        if (list.toSet().containsAll(musicMeta.bioSourceOrder())) {
+                            emptyList()
+                        } else {
+                            list
+                        }
+                    }
                 val stored = browseArtStore.putArtist(
                     name,
                     prev.copy(
                         url = mergedUrl,
                         provider = when {
                             newPhoto != null ->
-                                artworkProviderOf(newPhoto) ?: hostProvider(newPhoto)
+                                lookup.photoSource
+                                    ?: artworkProviderOf(newPhoto)
+                                    ?: hostProvider(newPhoto)
                             else -> prev.provider.takeIf { hasPhoto } ?: prev.provider
                         },
                         notFound = !hasPhoto,
@@ -1334,21 +1374,34 @@ class AppState(
                             // Keep bioNotFound false if we already have a bio.
                             prev.bio.isNullOrBlank()
                         },
+                        // Keep sources that answered/missed so the next Find bio
+                        // skips them; reset only when the full order is spent.
+                        bioTriedSources = mergedTriedBio,
                     ).copy(fetchedAtEpochMs = 0L),
                     trackKeys = libraryTrackKeysForArtist(name),
                 )
                 _browseArtRevision.value++
                 val photoVia = stored.provider ?: "provider"
                 val bioVia = stored.bioSource ?: "Wikipedia"
+                val nextBio = musicMeta.bioSourceOrder()
+                    .firstOrNull { it !in stored.bioTriedSources.toSet() }
                 val outcome = when {
                     hasPhoto && !stored.bio.isNullOrBlank() ->
                         "Photo via $photoVia · bio via $bioVia"
+                    hasPhoto && stored.bioTriedSources.isNotEmpty() && nextBio != null ->
+                        "Photo via $photoVia · no bio yet — Find bio tries $nextBio next"
                     hasPhoto ->
                         "Photo via $photoVia · no bio (Last.fm key may need Pro · Wikipedia miss)"
                     !stored.bio.isNullOrBlank() ->
                         "Bio via $bioVia · no photo"
+                    stored.bioTriedSources.isNotEmpty() && nextBio != null ->
+                        "No bio yet — Find bio tries $nextBio next · photo sources left: " +
+                            musicMeta.photoSourceOrder()
+                                .filterNot { it in lookup.photoSourcesTried }
+                                .joinToString(" · ")
+                                .ifEmpty { "none" }
                     else ->
-                        "No artist info — Last.fm key may need Pro · Wikipedia/Deezer had nothing"
+                        "No artist info — Last.fm key may need Pro · Wikipedia/Wikidata/Deezer had nothing"
                 }
                 _artistLookupStatus.value = outcome
                 emit(outcome)
@@ -1360,6 +1413,7 @@ class AppState(
                 emit("Artist lookup failed — try again")
             } finally {
                 artistLookupInFlight = false
+                _artistLookupTarget.value = null
             }
         }
     }

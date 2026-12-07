@@ -11,6 +11,7 @@ import com.slotify.app.metadata.provider.MusicBrainzMetadataProvider
 import com.slotify.app.metadata.provider.ThaiMusicTimelineMetadataProvider
 import com.slotify.app.metadata.provider.WikidataMetadataProvider
 import com.slotify.app.metadata.provider.WikipediaMetadataProvider
+import com.slotify.app.metadata.provider.ArtistWikiPage
 
 /**
  * Builds a [MetadataManager] with the S8b provider set (sequential, non-ktor HTTP).
@@ -71,8 +72,10 @@ class ArtistBrowseClients(
     private val lastFm = LastFmMetadataProvider({ keys().lastfmApiKey }, http)
     private val wikipedia = WikipediaMetadataProvider(http)
     private val wikidata = WikidataMetadataProvider(http)
+    private val deezer = DeezerMetadataProvider(http)
 
     suspend fun lastFmArtist(name: String): Pair<String?, String?>? = lastFm.fetchArtist(name)
-    suspend fun wikipediaBio(name: String): String? = wikipedia.fetchArtistBio(name)
+    suspend fun wikipediaPage(name: String): ArtistWikiPage? = wikipedia.fetchArtistPage(name)
     suspend fun wikidataPhoto(name: String): String? = wikidata.fetchArtistPhoto(name)
+    suspend fun deezerPhoto(name: String): String? = deezer.fetchArtistPhoto(name)
 }

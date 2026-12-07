@@ -143,7 +143,6 @@ class MetadataManager(
         /** Fill-blank merge across sources, then pure normalize. */
         fun mergeAndNormalize(hits: List<ProviderFetch>): NormalizedFields {
             if (hits.isEmpty()) return NormalizedFields()
-            val first = hits.first()
             val title = hits.firstNotNullOfOrNull { it.title?.takeIf { t -> t.isNotBlank() } }
             // First hit that carries any artist field wins (single string or list).
             val artist = hits.firstNotNullOfOrNull { hit ->
@@ -173,7 +172,7 @@ class MetadataManager(
                 suggestionYears = suggestionYears,
                 lyrics = lyrics,
                 artworkUrl = artworkUrl,
-            ).also { _ -> first /* keep first for future provenance */ }
+            )
         }
 
         /**

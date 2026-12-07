@@ -129,7 +129,8 @@ class MetadataHttpClient(
                     conn.disconnect()
                 }
             }
-            result!!
+            // while (result == null) only exits once a terminal result is set.
+            result
         }
 
     /** Follow redirects (GET only), like the vendored client’s bounded hop loop. */
@@ -182,7 +183,8 @@ class MetadataHttpClient(
                 conn.disconnect()
             }
         }
-        result!!
+        // while (result == null) only exits once a terminal result is set.
+        result
     }
 
     private fun HttpURLConnection.streamText(): String {

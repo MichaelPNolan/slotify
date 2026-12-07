@@ -27,6 +27,12 @@ data class BrowseArtEntry(
     /** Prior bio lookup found nothing. */
     val bioNotFound: Boolean = false,
     /**
+     * Bio sources already tried this cycle (e.g. `lastfm`, `wikipedia`).
+     * Force “Find bio” skips these and tries the next untried provider;
+     * when the list covers every source it resets and starts over.
+     */
+    val bioTriedSources: List<String> = emptyList(),
+    /**
      * Song keys (Matcher.trackKey / `lib:` path) that belong to this artist
      * or album — filled from the library when art is stored so the browse
      * file can resolve tracks without re-scanning every row.

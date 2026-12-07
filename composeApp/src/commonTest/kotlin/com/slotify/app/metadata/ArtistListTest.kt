@@ -2,6 +2,7 @@ package com.slotify.app.metadata
 
 import com.slotify.app.data.TrackMetadata
 import com.slotify.app.data.parsedForArtistList
+import com.slotify.app.data.withArtistField
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -15,7 +16,17 @@ class ArtistListTest {
     fun splitsSemicolonAndComma() {
         assertEquals(listOf("Alice", "Bob"), parseArtistList("Alice; Bob"))
         assertEquals(listOf("Alice", "Bob"), parseArtistList("Alice, Bob"))
-        assertEquals(listOf("Alice", "Bob"), parseArtistList("Alice & Bob"))
+    }
+
+    @Test
+    fun ampersandIsPartOfDuoNameNotASeparator() {
+        // Surname duo acts — & is the act name (user case: Essential Brooks & Dunn).
+        assertEquals(listOf("Brooks & Dunn"), parseArtistList("Brooks & Dunn"))
+        assertEquals(listOf("Simon & Garfunkel"), parseArtistList("Simon & Garfunkel"))
+        assertEquals(listOf("Hall & Oates"), parseArtistList("Hall & Oates"))
+        // Separate artists still use ; or ,
+        assertEquals(listOf("Buddy Guy", "Bonnie Raitt"), parseArtistList("Buddy Guy; Bonnie Raitt"))
+        assertEquals(listOf("Buddy Guy", "Bonnie Raitt"), parseArtistList("Buddy Guy, Bonnie Raitt"))
     }
 
     @Test
@@ -42,12 +53,14 @@ class ArtistListTest {
         assertEquals(listOf("A", "B"), artistListOf(listOf("A", "B"), "ignored; string"))
         assertEquals(listOf("A", "B"), artistListOf(emptyList(), "A; B"))
         assertEquals(listOf("John"), artistListOf(null, "John and Friends"))
+        assertEquals(listOf("Brooks & Dunn"), artistListOf(null, "Brooks & Dunn"))
     }
 
     @Test
     fun joinUsesSemicolonSeparator() {
         assertEquals("Alice; Bob", joinArtistList(listOf("Alice", "Bob")))
         assertEquals("", joinArtistList(emptyList()))
+        assertEquals("Brooks & Dunn", joinArtistList(listOf("Brooks & Dunn")))
     }
 
     @Test
@@ -62,10 +75,34 @@ class ArtistListTest {
     }
 
     @Test
+    fun panelOpenParseDuoAmpersandStaysSingleCredit() {
+        val duo = TrackMetadata(trackKey = "k", artist = "Brooks & Dunn")
+        val parsed = assertNotNull(duo.parsedForArtistList())
+        assertEquals(listOf("Brooks & Dunn"), parsed.artists)
+        assertFalse(parsed.multiArtist)
+        assertEquals("Brooks & Dunn", parsed.artist)
+    }
+
+    @Test
     fun panelOpenParseSingleArtistClearsMultiFlag() {
         val single = TrackMetadata(trackKey = "k", artist = "Solo", multiArtist = true, artists = listOf("Solo"))
         val fixed = assertNotNull(single.parsedForArtistList())
         assertFalse(fixed.multiArtist)
         assertEquals(listOf("Solo"), fixed.artists)
+    }
+
+    @Test
+    fun alreadySplitDuoSurnamesRequireManualEditNotAutoMerge() {
+        // Prior bad split stays until the user edits the display artist.
+        val broken = TrackMetadata(
+            trackKey = "k",
+            artist = "Brooks; Dunn",
+            artists = listOf("Brooks", "Dunn"),
+            multiArtist = true,
+        )
+        assertNull(broken.parsedForArtistList(), "list already present — no silent re-merge")
+        val fixed = broken.withArtistField("Brooks & Dunn")
+        assertEquals(listOf("Brooks & Dunn"), fixed.artists)
+        assertFalse(fixed.multiArtist)
     }
 }

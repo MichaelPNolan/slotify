@@ -142,13 +142,23 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
             }
             cachedX11Wid = wid
 
-            // ── T13 first-open race (user 2026-12-06) — ORDER IS LOAD-BEARING.
-            // DO NOT move XSelectInput after map adopt, and do not drop the
-            // ignoreXUntilMs arm around adopt, without express permission.
-            // Why: selecting after the one-shot setSize let ConfigureNotify race
-            // the adopt (ignore window not armed yet) → soft-open 1100×740 box
-            // stuck inside a larger niri tile ("regression bug from hell").
+            // ── T13 first-open race (user 2026-12-06; intermittent return
+            // 2026-12-07) — ORDER IS LOAD-BEARING. DO NOT move XSelectInput
+            // after map adopt without express permission.
+            //
+            // Why select first: otherwise ConfigureNotify can race the one-shot
+            // setSize (ignore not armed yet) → soft-open 1100×740 box stuck in
+            // a larger niri tile.
+            //
+            // Why we do NOT pre-arm ignoreXUntilMs around adopt (fix for the
+            // intermittent comeback): if map adopt runs before niri has tiled
+            // (readGeom still soft-open → no-op setSize), a pre-armed ignore
+            // **swallows the only ConfigureNotify that carries the real tile
+            // size**. ignoreXUntilMs is set only inside applyAwtSize when we
+            // actually setSize (echo breaker). noShrinkUntilMs still blocks
+            // client-size shrinks for OPEN_SHRINK_GRACE_MS after map.
             // Pair: App.kt holds ColdStartLoading ≥2s so adopt can settle.
+            // Rule 14: no poll, no ±inset, no 64px band, never write windowState.
             // StructureNotifyMask — our Display connection; does not steal AWT’s mask.
             lib.XSelectInput(dpy, wid, X11.StructureNotifyMask.toLong())
             lib.XFlush(dpy)
@@ -156,15 +166,14 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
 
             // One-shot unstick: AWT may still be at soft-open with no ComponentEvent.
             // XWayland surface size only (niri has no X frame to walk).
-            // ignoreXUntilMs (~250ms) MUST be set BEFORE map adopt so map/echo
-            // ConfigureNotify cannot apply while we tile-fill; noShrinkUntilMs
-            // then blocks X-driven shrinks briefly (client-size cfg must not
-            // undo the fill). Grows still apply. Rule 14: no poll, no ±inset,
-            // no 64px band, never write windowState from this thread.
-            val now = System.currentTimeMillis()
-            ignoreXUntilMs = now + 250
-            noShrinkUntilMs = now + OPEN_SHRINK_GRACE_MS
-            readGeom(dpy, wid)?.let { applyAwtSize(awt, it.w, it.h, source = "map") }
+            noShrinkUntilMs = System.currentTimeMillis() + OPEN_SHRINK_GRACE_MS
+            val geom = readGeom(dpy, wid)
+            println(
+                "RESIZE[map] xgeom=${geom?.w}x${geom?.h} " +
+                    "awt=${awt.width}x${awt.height} ignoreX=${ignoreXUntilMs} " +
+                    "noShrink=$noShrinkUntilMs",
+            )
+            geom?.let { applyAwtSize(awt, it.w, it.h, source = "map") }
 
             val event = X11.XEvent()
             var events = 0

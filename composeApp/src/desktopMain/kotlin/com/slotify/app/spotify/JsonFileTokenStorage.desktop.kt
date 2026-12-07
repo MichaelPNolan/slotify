@@ -1,5 +1,5 @@
 // Written fresh for Slotify — desktop actual of the commonMain
-// expect JsonFileTokenStorage (no Parachord equivalent; their Android store
+// expect createJsonFileTokenStorage (no Parachord equivalent; their Android store
 // was SecureTokenStore-backed).
 
 package com.slotify.app.spotify
@@ -8,8 +8,10 @@ import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-actual class JsonFileTokenStorage actual constructor(directory: String) : TokenStorage {
-    private val file = File(directory, "spotify_auth.json")
+actual fun createJsonFileTokenStorage(directory: String): TokenStorage =
+    FileJsonTokenStorage(File(directory, "spotify_auth.json"))
+
+private class FileJsonTokenStorage(private val file: File) : TokenStorage {
     private val mutex = Mutex()
 
     override suspend fun load(): AuthCredential? = mutex.withLock {

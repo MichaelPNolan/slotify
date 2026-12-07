@@ -116,6 +116,7 @@ fun LibraryScreen(state: AppState) {
     val metaRev by state.metadataStore.revision.collectAsState()
     val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
     val artistLookupStatus by state.artistLookupStatus.collectAsState()
+    val artistLookupTarget by state.artistLookupTarget.collectAsState()
     val listState = rememberLazyListState()
     val artistListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -601,6 +602,7 @@ fun LibraryScreen(state: AppState) {
                                     artUrl = artUrl,
                                     bio = bio,
                                     status = artistLookupStatus,
+                                    lookingUp = artistLookupTarget.equals(artistName, ignoreCase = true),
                                     onLookup = { state.ensureArtistLookup(artistName, force = true) },
                                     onPickLibraryPhoto = { showArtistPhotoPicker = true },
                                     onRename = { renameArtistOpen = true },
@@ -782,10 +784,14 @@ private fun LibraryHeader(
                                 if (untagged > 0) " · $untagged untagged" else ""
                         }
                     }
-                    LibraryMode.ARTISTS -> when {
-                        selectedAlbum != null -> "Album"
-                        selectedArtist != null -> selectedArtist!!
-                        else -> "$artistCount artist(s)"
+                    LibraryMode.ARTISTS -> {
+                        val album = selectedAlbum
+                        val artistSel = selectedArtist
+                        when {
+                            album != null -> "Album"
+                            artistSel != null -> artistSel
+                            else -> "$artistCount artist(s)"
+                        }
                     }
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -1929,6 +1935,8 @@ private fun ArtistHeader(
     artUrl: String?,
     bio: String?,
     status: String?,
+    /** True only while *this* artist’s lookup is in flight (not a global flag). */
+    lookingUp: Boolean = false,
     onLookup: () -> Unit,
     onPickLibraryPhoto: () -> Unit = {},
     onRename: () -> Unit = {},
@@ -1972,7 +1980,13 @@ private fun ArtistHeader(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             // Progress / outcome line — same pattern as album search status.
-            status?.let { s ->
+            // Only surface “Looking up…” when it belongs to this artist.
+            val statusForThis = when {
+                lookingUp -> status
+                status != null && status.startsWith("Looking up") -> null
+                else -> status
+            }
+            statusForThis?.let { s ->
                 val active = s.startsWith("Looking up")
                 Text(
                     text = s,
@@ -1989,37 +2003,34 @@ private fun ArtistHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val lookingUp = status?.startsWith("Looking up") == true
             val bioPresent = !bio.isNullOrBlank()
-            when {
-                // Bio but no photo: retry network lookup *or* pin art from this artist’s library.
-                bioPresent && artUrl == null -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = onLookup, enabled = !lookingUp) {
-                            Text("Find photo", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
-                            Text("From library…", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
+            // Always offer a network lookup so the user can cycle untried bio
+            // sources even after a photo/bio is already on screen (user 2026-12-07).
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onLookup, enabled = !lookingUp) {
+                    Text(
+                        when {
+                            artUrl == null && !bioPresent -> "Look up artist info"
+                            artUrl == null -> "Find photo"
+                            else -> "Find bio"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                    )
                 }
-                artUrl == null || !bioPresent -> {
+                if (artUrl == null && bioPresent) {
+                    TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
+                        Text("From library…", style = MaterialTheme.typography.labelMedium)
+                    }
+                    // Bio present but photo missing — also allow re-query for another bio source.
                     TextButton(onClick = onLookup, enabled = !lookingUp) {
-                        Text(
-                            when {
-                                artUrl == null && !bioPresent -> "Look up artist info"
-                                artUrl == null -> "Find photo"
-                                else -> "Find bio"
-                            },
-                            style = MaterialTheme.typography.labelMedium,
-                        )
+                        Text("Find bio", style = MaterialTheme.typography.labelMedium)
                     }
                 }
-            }
-            if (artUrl != null) {
-                // Allow swapping the photo even when one is already set.
-                TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
-                    Text("Change photo…", style = MaterialTheme.typography.labelMedium)
+                if (artUrl != null) {
+                    // Swap art even when one is set; Find bio above still cycles sources.
+                    TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
+                        Text("Change photo…", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
             if (bioPresent) {

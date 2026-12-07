@@ -124,11 +124,8 @@ fun refreshMetadataSourceStatuses(
         val hasKey = sourceHasKey(source, lastfmKey, discogsToken, thaimusKey)
         val base = statusForSource(source, hasKey)
         // Keep a recent transport error visible until the next successful call clears it.
-        val status = if (st.lastError != null && base == "OK") {
-            st.lastError!!
-        } else {
-            base
-        }
+        val lastError = st.lastError
+        val status = if (lastError != null && base == "OK") lastError else base
         st.copy(status = status, statusUpdatedAtEpochMs = nowEpochMs)
     }
 

@@ -1,11 +1,19 @@
 package com.slotify.app.data
 
-/** App-private file storage (settings/playlists/library index live here). */
-expect object AppFiles {
-    fun readTextOrNull(name: String): String?
-    fun writeText(name: String, content: String)
-    fun dataDirPath(): String
+/**
+ * App-private file storage (settings/playlists/library index live here).
+ * Thin common wrapper — platform work is in [appFilesReadTextOrNull] etc.
+ * (expect **fun**, not expect class — KT-61573 Beta without a suppress flag).
+ */
+object AppFiles {
+    fun readTextOrNull(name: String): String? = appFilesReadTextOrNull(name)
+    fun writeText(name: String, content: String): Unit = appFilesWriteText(name, content)
+    fun dataDirPath(): String = appFilesDataDirPath()
 }
+
+expect fun appFilesReadTextOrNull(name: String): String?
+expect fun appFilesWriteText(name: String, content: String)
+expect fun appFilesDataDirPath(): String
 
 /** Read an arbitrary filesystem path (e.g. a pasted playlist JSON file). */
 expect fun readExternalTextOrNull(path: String): String?

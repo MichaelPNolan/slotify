@@ -14,8 +14,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
@@ -191,7 +191,7 @@ fun PlayerBar(state: AppState) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next")
                 }
                 IconButton(onClick = { showQueue = true }, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Default.QueueMusic, contentDescription = "Up next")
+                    Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Up next")
                 }
             }
         }

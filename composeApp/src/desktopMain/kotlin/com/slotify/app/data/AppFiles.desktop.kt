@@ -8,18 +8,16 @@ private fun dataDir(): File {
     return File(base, "slotify").apply { mkdirs() }
 }
 
-actual object AppFiles {
-    actual fun readTextOrNull(name: String): String? {
-        val f = File(dataDir(), name)
-        return if (f.isFile) runCatching { f.readText() }.getOrNull() else null
-    }
-
-    actual fun writeText(name: String, content: String) {
-        writeTextAtomic(File(dataDir(), name), content)
-    }
-
-    actual fun dataDirPath(): String = dataDir().absolutePath
+actual fun appFilesReadTextOrNull(name: String): String? {
+    val f = File(dataDir(), name)
+    return if (f.isFile) runCatching { f.readText() }.getOrNull() else null
 }
+
+actual fun appFilesWriteText(name: String, content: String) {
+    writeTextAtomic(File(dataDir(), name), content)
+}
+
+actual fun appFilesDataDirPath(): String = dataDir().absolutePath
 
 actual fun readExternalTextOrNull(path: String): String? {
     val f = File(path)

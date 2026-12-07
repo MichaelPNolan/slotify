@@ -13,34 +13,46 @@ plugins {
 }
 
 // ── BuildInfo: branch + timestamp written into the loading screen ─────────
+// Single source for splash identity: BRANCH / VERSION / BUILD_TIME live only
+// in BuildInfo.kt (generated here). UI must read BuildInfo.* — never inline.
+// Always rewrite at execution time: a declared outputs.file alone left this
+// UP-TO-DATE forever and the splash stuck on an old branch (user 2026-12-06).
 val generateBuildInfo = tasks.register("generateBuildInfo") {
     val buildInfoFile = layout.projectDirectory
         .file("src/commonMain/kotlin/com/slotify/app/BuildInfo.kt").asFile
-    val branch = providers.exec {
-        commandLine("git", "rev-parse", "--abbrev-ref", "HEAD")
-        workingDir = rootProject.projectDir
-        isIgnoreExitValue = true
-    }.standardOutput.asText.map { it.trim().ifBlank { "unknown" } }.orElse("unknown")
-    val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
-    val versionFile = rootProject.projectDir.resolve("VERSION")
-    val version = if (versionFile.isFile) versionFile.readText().trim() else "0.0.0"
     outputs.file(buildInfoFile)
+    outputs.upToDateWhen { false }
     doLast {
-        val b = branch.get()
+        val branch = providers.exec {
+            commandLine("git", "rev-parse", "--abbrev-ref", "HEAD")
+            workingDir = rootProject.projectDir
+            isIgnoreExitValue = true
+        }.standardOutput.asText.get().trim().ifBlank { "unknown" }
+        val versionFile = rootProject.projectDir.resolve("VERSION")
+        val version = if (versionFile.isFile) versionFile.readText().trim() else "0.0.0"
+        val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
         buildInfoFile.writeText(
             """
             |package com.slotify.app
             |
-            |/** Injected by :composeApp:generateBuildInfo — shown on the loading screen. */
+            |/**
+            | * Public build identity for the loading screen — **generated** by
+            | * `:composeApp:generateBuildInfo` (git branch + VERSION + timestamp).
+            | * Do not hand-edit; do not duplicate these values in UI code.
+            | * Every Kotlin compile depends on the generator.
+            | */
             |object BuildInfo {
-            |    const val BRANCH: String = "$b"
-            |    const val BUILD_TIME: String = "$stamp"
-            |    const val VERSION: String = "$version"
+            |    /** Current git branch (e.g. `0.3.9`). */
+            |    val BRANCH: String = "$branch"
+            |    /** Release line from the root `VERSION` file. */
+            |    val VERSION: String = "$version"
+            |    /** Local clock when this build’s sources were compiled. */
+            |    val BUILD_TIME: String = "$stamp"
             |}
             |
             """.trimMargin(),
         )
-        println("BuildInfo: branch=$b version=$version time=$stamp")
+        println("BuildInfo: branch=$branch version=$version time=$stamp")
     }
 }
 

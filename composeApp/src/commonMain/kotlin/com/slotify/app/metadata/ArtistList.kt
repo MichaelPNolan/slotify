@@ -3,10 +3,12 @@ package com.slotify.app.metadata
 /**
  * Parse a raw artist credit into individual names.
  *
- * Splits on `;` `,` `&` `feat`/`ft`/`featuring`/`with` (incl. bracketed
- * `(feat. X)` / `[Featuring X]` / `Feat: X`). Drops standalone
- * `friends` / `and friends` tokens and strips a trailing `and friends`
- * suffix (`"John and Friends"` → `"John"`).
+ * Splits on `;` `,` and `feat`/`ft`/`featuring` (incl. bracketed
+ * `(feat. X)` / `[Featuring X]` / `Feat: X`). **Does not split on `&` or
+ * `and`** — those are often part of a duo/act name (`Brooks & Dunn`,
+ * `Simon & Garfunkel`, surname-only credits). Use `;` or `,` for separate
+ * artists. Drops standalone `friends` tokens and strips a trailing
+ * `and friends` suffix (`"John and Friends"` → `"John"`).
  *
  * Result is the JSON **list** form; display reprints with [ARTIST_JOIN_SEPARATOR].
  */
@@ -17,18 +19,19 @@ fun parseArtistList(raw: String?): List<String> {
     // Bracketed credit → promote names into the split stream: (feat. X) → ", X"
     val unbracketed = base.replace(
         Regex(
-            """[\(\[]\s*(?:feat|ft|featuring|with)\.?\s+([^\)\]]+)[\)\]]""",
+            """[\(\[]\s*(?:feat|ft|featuring)\.?\s+([^\)\]]+)[\)\]]""",
             RegexOption.IGNORE_CASE,
         ),
     ) { ", ${it.groupValues[1]}" }
 
-    // Bare Feat:/ft: prefixes before a name.
+    // Bare Feat:/ft: prefixes before a name (not a bare “with” — act names).
     val prepared = unbracketed
         .replace(Regex("""\s+(?:feat|ft|featuring)\.?\s*:\s*""", RegexOption.IGNORE_CASE), ", ")
         .replace(Regex("""\s+(?:feat|ft|featuring)\.?\s+""", RegexOption.IGNORE_CASE), ", ")
 
     return prepared
-        .split(";", ",", " & ", " and ", " with ")
+        // No " & " / " and " / " with " — Brooks & Dunn stays one credit.
+        .split(";", ",")
         .map { stripFriendsSuffix(it.trim()) }
         .map { it.trim() }
         .filter { it.isNotEmpty() && !isFriendsToken(it) }

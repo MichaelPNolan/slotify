@@ -11,20 +11,18 @@ internal var androidBaseDir: String = ""
 @Volatile
 internal var androidAppContext: Context? = null
 
-actual object AppFiles {
-    actual fun readTextOrNull(name: String): String? {
-        if (androidBaseDir.isEmpty()) return null
-        val f = File(androidBaseDir, name)
-        return if (f.isFile) runCatching { f.readText() }.getOrNull() else null
-    }
-
-    actual fun writeText(name: String, content: String) {
-        if (androidBaseDir.isEmpty()) return
-        writeTextAtomic(File(androidBaseDir, name), content)
-    }
-
-    actual fun dataDirPath(): String = androidBaseDir
+actual fun appFilesReadTextOrNull(name: String): String? {
+    if (androidBaseDir.isEmpty()) return null
+    val f = File(androidBaseDir, name)
+    return if (f.isFile) runCatching { f.readText() }.getOrNull() else null
 }
+
+actual fun appFilesWriteText(name: String, content: String) {
+    if (androidBaseDir.isEmpty()) return
+    writeTextAtomic(File(androidBaseDir, name), content)
+}
+
+actual fun appFilesDataDirPath(): String = androidBaseDir
 
 actual fun readExternalTextOrNull(path: String): String? {
     val p = path.trim()

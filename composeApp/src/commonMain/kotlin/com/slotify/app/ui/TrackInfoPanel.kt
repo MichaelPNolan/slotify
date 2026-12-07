@@ -408,12 +408,13 @@ private fun TrackInfoActionsMenu(
                 state.setTrackIsThai(row, !meta.isThai)
             },
         )
-        if (meta.isThai && !meta.thaiSourceUrl.isNullOrBlank()) {
+        val thaiUrl = meta.thaiSourceUrl
+        if (meta.isThai && !thaiUrl.isNullOrBlank()) {
             DropdownMenuItem(
                 text = { Text("Thai source link", fontSize = 13.sp) },
                 onClick = {
                     onDismiss()
-                    state.showMessage(meta.thaiSourceUrl!!)
+                    state.showMessage(thaiUrl)
                 },
             )
         }
@@ -643,7 +644,11 @@ private fun MetadataFields(
             .verticalScroll(rememberScrollState()),
     ) {
         InfoLine("Title", title)
-        InfoLine("Artist", artist)
+        // Multi-credit JSON (artists list / multiArtist) → plural label.
+        InfoLine(
+            if (meta.multiArtist || meta.artists.size > 1) "Artist(s)" else "Artist",
+            artist,
+        )
         if (meta.isThai) InfoLine("Thai", "Yes — Thai Music Timeline when keyed")
         if (meta.album.isNotBlank()) InfoLine("Album", meta.album)
         if (meta.isrc.isNotBlank()) InfoLine("ISRC", meta.isrc)

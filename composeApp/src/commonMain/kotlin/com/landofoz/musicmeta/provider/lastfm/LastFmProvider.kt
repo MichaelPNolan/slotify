@@ -108,8 +108,7 @@ public class LastFmProvider(
                 when (type) {
                     EnrichmentType.SIMILAR_TRACKS -> enrichSimilarTracks(trackRequest, type)
                     EnrichmentType.TRACK_POPULARITY -> enrichTrackPopularity(trackRequest, type)
-                    EnrichmentType.TRACK_METADATA -> enrichTrackMetadata(trackRequest, type)
-                    else -> EnrichmentResult.NotFound(type, id)
+                    else -> enrichTrackMetadata(trackRequest, type)
                 }
             } catch (e: Exception) {
                 mapError(type, e)

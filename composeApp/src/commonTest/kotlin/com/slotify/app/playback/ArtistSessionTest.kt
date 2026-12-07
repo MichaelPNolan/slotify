@@ -95,11 +95,16 @@ class ArtistSessionTest {
     fun primaryArtistTakesFirstBeforeCommaOrSemicolon() {
         assertEquals("Buddy Guy", primaryArtistName("Buddy Guy, Bonnie Raitt"))
         assertEquals("Buddy Guy", primaryArtistName("Buddy Guy; Bonnie Raitt"))
-        assertEquals("Buddy Guy", primaryArtistName("Buddy Guy & Bonnie Raitt"))
+        // & is part of an act name (Brooks & Dunn), not a collab separator.
+        assertEquals("Buddy Guy & Bonnie Raitt", primaryArtistName("Buddy Guy & Bonnie Raitt"))
         assertEquals("Queen", primaryArtistName("Queen"))
         assertEquals(
             listOf("Buddy Guy", "Bonnie Raitt"),
             splitArtistList("Buddy Guy, Bonnie Raitt"),
+        )
+        assertEquals(
+            listOf("Brooks & Dunn"),
+            splitArtistList("Brooks & Dunn"),
         )
     }
 

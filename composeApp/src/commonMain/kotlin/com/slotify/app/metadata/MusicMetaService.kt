@@ -596,13 +596,35 @@ class MusicMetaService(
     private fun trackMetadataSources(): String =
         listOf("Last.fm", "Deezer", "MusicBrainz", "LRCLIB").joinToString(" · ")
 
+    /** Bio sources in priority order (Last.fm only when a key is set). */
+    fun bioSourceOrder(): List<String> = buildList {
+        if (lastfmApiKey().isNotBlank()) add("lastfm")
+        add("wikipedia")
+    }
+
+    /** Photo sources in priority order (Last.fm only when a key is set). */
+    fun photoSourceOrder(): List<String> = buildList {
+        if (lastfmApiKey().isNotBlank()) add("lastfm")
+        add("wikipedia")
+        add("wikidata")
+        add("deezer")
+    }
+
     /**
      * Artist photo + optional bio for Library Artist view.
-     * Last.fm first, then Wikipedia bio / Wikidata photo. No MusicBrainz wait.
+     *
+     * [skipBioSources] / [skipPhotoSources] let a force retry **cycle** through
+     * providers not yet tried (user 2026-12-07): pass the tried set, get only
+     * the remaining sources. Empty skip = full chain (first soft fetch).
+     * [onProgress] reports each source as it runs (`"bio: wikipedia"` / `"photo: deezer"`).
+     * Returns which bio sources this call actually attempted.
      */
     suspend fun fetchArtistLookup(
         name: String,
         forceRefresh: Boolean = false,
+        skipBioSources: Set<String> = emptySet(),
+        skipPhotoSources: Set<String> = emptySet(),
+        onProgress: (String) -> Unit = {},
     ): ArtistLookup = try {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || trimmed.equals("Unknown artist", ignoreCase = true)) {
@@ -614,28 +636,92 @@ class MusicMetaService(
         var photo: String? = null
         var bio: String? = null
         var bioSource: String? = null
+        var photoSource: String? = null
+        val bioTried = linkedSetOf<String>()
+        val photoTried = linkedSetOf<String>()
 
-        if (lastfmApiKey().isNotBlank()) {
-            val lf = browse.lastFmArtist(trimmed)
-            photo = lf?.first
-            bio = lf?.second
-            if (bio != null) bioSource = "lastfm"
-        }
-        if (bio.isNullOrBlank()) {
-            val wiki = browse.wikipediaBio(trimmed)
-            if (!wiki.isNullOrBlank()) {
-                bio = wiki
-                bioSource = "wikipedia"
+        // ── Bio: lastfm → wikipedia (only untried this cycle) ──
+        for (src in bioSourceOrder()) {
+            if (src in skipBioSources) continue
+            if (!bio.isNullOrBlank()) break
+            bioTried += src
+            onProgress("bio: $src")
+            when (src) {
+                "lastfm" -> {
+                    val lf = browse.lastFmArtist(trimmed)
+                    val b = lf?.second?.takeIf { it.isNotBlank() }
+                    if (b != null && lf != null) {
+                        bio = b
+                        bioSource = "lastfm"
+                        if (photo.isNullOrBlank()) {
+                            lf.first?.takeIf { it.isNotBlank() }?.let {
+                                photo = it
+                                photoSource = "lastfm"
+                                photoTried += "lastfm"
+                            }
+                        }
+                    }
+                }
+                "wikipedia" -> {
+                    val wiki = browse.wikipediaPage(trimmed)
+                    wiki?.bio?.takeIf { it.isNotBlank() }?.let {
+                        bio = it
+                        bioSource = "wikipedia"
+                    }
+                    if (photo.isNullOrBlank()) {
+                        wiki?.photo?.takeIf { it.isNotBlank() }?.let {
+                            photo = it
+                            photoSource = "wikipedia"
+                            photoTried += "wikipedia"
+                        }
+                    }
+                }
             }
         }
-        if (photo.isNullOrBlank()) {
-            photo = browse.wikidataPhoto(trimmed)
+
+        // ── Photo: remaining sources not already filled/tried ──
+        for (src in photoSourceOrder()) {
+            if (src in skipPhotoSources || src in photoTried) continue
+            if (!photo.isNullOrBlank()) break
+            photoTried += src
+            onProgress("photo: $src")
+            when (src) {
+                "lastfm" -> {
+                    if (lastfmApiKey().isNotBlank()) {
+                        browse.lastFmArtist(trimmed)?.first?.takeIf { it.isNotBlank() }?.let {
+                            photo = it
+                            photoSource = "lastfm"
+                        }
+                    }
+                }
+                "wikipedia" -> {
+                    browse.wikipediaPage(trimmed)?.photo?.takeIf { it.isNotBlank() }?.let {
+                        photo = it
+                        photoSource = "wikipedia"
+                    }
+                }
+                "wikidata" -> {
+                    browse.wikidataPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
+                        photo = it
+                        photoSource = "wikidata"
+                    }
+                }
+                "deezer" -> {
+                    browse.deezerPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
+                        photo = it
+                        photoSource = "deezer"
+                    }
+                }
+            }
         }
 
         ArtistLookup(
             photoUrl = photo,
+            photoSource = photoSource,
             bio = bio?.takeIf { it.isNotBlank() },
             bioSource = bioSource,
+            bioSourcesTried = bioTried,
+            photoSourcesTried = photoTried,
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -705,8 +791,13 @@ class MusicMetaService(
 /** Result of an artist metadata lookup (photo + Wikipedia-style bio). */
 data class ArtistLookup(
     val photoUrl: String? = null,
+    val photoSource: String? = null,
     val bio: String? = null,
     val bioSource: String? = null,
+    /** Bio providers this call actually hit (for the cycle cache). */
+    val bioSourcesTried: Set<String> = emptySet(),
+    /** Photo providers this call actually hit (for the cycle cache). */
+    val photoSourcesTried: Set<String> = emptySet(),
 ) {
     companion object {
         val EMPTY = ArtistLookup()

@@ -73,7 +73,11 @@ fun App(state: AppState) {
     // larger WM tile" regression. Order is intentional: wait for stores first,
     // never drop the 2s floor, never show the shell early to "feel snappier."
     // Revisit only if the sizing bug returns or the user asks to alter this.
+    // 2026-12-07: intermittent “no splash + T13 back” — gate logic unchanged;
+    // SPLASH logs added to catch a skipped frame vs a short miss.
     var splashMinElapsed by remember { mutableStateOf(false) }
+    var splashShowLogged by remember { mutableStateOf(false) }
+    var splashHideLogged by remember { mutableStateOf(false) }
 
     LaunchedEffect(state) {
         state.messages.collect { snackbarHostState.showSnackbar(it) }
@@ -84,10 +88,24 @@ fun App(state: AppState) {
         splashMinElapsed = true
     }
 
+    // Diagnostic only — one line each when splash appears / is replaced.
+    LaunchedEffect(storesReady, splashMinElapsed) {
+        if (storesReady && splashMinElapsed && !splashHideLogged) {
+            splashHideLogged = true
+            println("SPLASH hide: storesReady=true minElapsed=true (gate passed)")
+        }
+    }
+
     MaterialTheme(colorScheme = SlotifyColors) {
         Surface(modifier = Modifier.fillMaxSize()) {
             // Keep both conditions — && not ||. Dropping either reopens T13/splash.
             if (!storesReady || !splashMinElapsed) {
+                if (!splashShowLogged) {
+                    splashShowLogged = true
+                    println(
+                        "SPLASH show: storesReady=$storesReady minElapsed=$splashMinElapsed",
+                    )
+                }
                 ColdStartLoading()
                 return@Surface
             }
@@ -204,6 +222,7 @@ private fun ColdStartLoading() {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
+                // Identity strings come only from BuildInfo (generated) — one place.
                 Text(
                     text = "v${BuildInfo.VERSION} · ${BuildInfo.BRANCH}",
                     style = MaterialTheme.typography.labelSmall,
