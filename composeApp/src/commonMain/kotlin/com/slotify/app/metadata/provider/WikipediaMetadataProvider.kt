@@ -45,6 +45,6 @@ class WikipediaMetadataProvider(
 
     companion object {
         const val BASE = "https://en.wikipedia.org"
-        const val USER_AGENT = "Slotify/0.3.8 (local music player; metadata)"
+        const val USER_AGENT = "Slotify/0.3.9 (local music player; metadata)"
     }
 }
