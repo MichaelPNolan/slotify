@@ -1,5 +1,6 @@
 package com.slotify.app.playback
 
+import com.slotify.app.metadata.parseArtistList
 import kotlin.random.Random
 
 /** One playable track reduced to what artist ordering needs.
@@ -11,12 +12,20 @@ data class ArtistSourceItem(
     val allArtists: List<String> = listOf(artist),
 )
 
-/** Split a raw artist tag/list on collaboration indicators. */
-fun splitArtistList(raw: String): List<String> =
-    raw.split(";", ",", " & ", " feat. ", " feat ", " ft. ", " ft ", " featuring ", " with ")
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
-        .ifEmpty { listOf(raw.trim()).filter { it.isNotEmpty() } }
+/**
+ * Split a raw artist tag/list on collaboration indicators (shared
+ * [parseArtistList]: feat/brackets/friends strip).
+ */
+fun splitArtistList(raw: String): List<String> {
+    val parsed = parseArtistList(raw)
+    if (parsed.isNotEmpty()) return parsed
+    val t = raw.trim()
+    return when {
+        t.isEmpty() -> emptyList()
+        com.slotify.app.metadata.isFriendsToken(t) -> emptyList()
+        else -> listOf(t)
+    }
+}
 
 /** First artist of a collab string — "Buddy Guy, Bonnie Raitt" → "Buddy Guy". */
 fun primaryArtistName(raw: String): String =

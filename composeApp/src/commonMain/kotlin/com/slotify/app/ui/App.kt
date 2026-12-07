@@ -44,6 +44,7 @@ import com.slotify.app.ui.screens.LibraryScreen
 import com.slotify.app.ui.screens.PlaylistDetailScreen
 import com.slotify.app.ui.screens.PlaylistsScreen
 import com.slotify.app.ui.screens.SettingsScreen
+import kotlinx.coroutines.delay
 
 private val SlotifyColors = darkColorScheme(
     primary = Color(0xFF4DD0E1),
@@ -64,13 +65,29 @@ fun App(state: AppState) {
     // First run shows the legal notice until acknowledged; Settings can re-open it.
     var showLegalNotice by remember { mutableStateOf(false) }
 
+    // ── Desktop cold-start gate (user 2026-12-06) — DO NOT CHANGE without
+    // express permission. Splash holds until BOTH storesReady AND a ≥2s floor.
+    // Why: desktop bootstrap is often <100ms so BuildInfo branch/build stamp
+    // was invisible; the hold also lets the X11 map adopt (Main.kt T13) settle
+    // before the shell reflows — paired fix for the "soft-open box inside a
+    // larger WM tile" regression. Order is intentional: wait for stores first,
+    // never drop the 2s floor, never show the shell early to "feel snappier."
+    // Revisit only if the sizing bug returns or the user asks to alter this.
+    var splashMinElapsed by remember { mutableStateOf(false) }
+
     LaunchedEffect(state) {
         state.messages.collect { snackbarHostState.showSnackbar(it) }
     }
 
+    LaunchedEffect(Unit) {
+        delay(2_000)
+        splashMinElapsed = true
+    }
+
     MaterialTheme(colorScheme = SlotifyColors) {
         Surface(modifier = Modifier.fillMaxSize()) {
-            if (!storesReady) {
+            // Keep both conditions — && not ||. Dropping either reopens T13/splash.
+            if (!storesReady || !splashMinElapsed) {
                 ColdStartLoading()
                 return@Surface
             }

@@ -74,6 +74,32 @@ class LibraryGroupsTest {
     }
 
     @Test
+    fun multiArtistTrackFansOutUnderEachCredit() {
+        val groups = groupLibraryByArtist(
+            listOf(
+                track("/m/1.mp3", "Duet", "Alice; Bob", "Shared Album", 1),
+                track("/s/1.mp3", "Solo", "Carol", "Her Album", 1),
+            ),
+        )
+        assertEquals(listOf("Alice", "Bob", "Carol"), groups.map { it.name })
+        assertEquals(1, groups.first { it.name == "Alice" }.trackCount)
+        assertEquals(1, groups.first { it.name == "Bob" }.trackCount)
+        // Same file under both credits — not a second library row elsewhere.
+        assertEquals(
+            groups.first { it.name == "Alice" }.tracks.single().filePath,
+            groups.first { it.name == "Bob" }.tracks.single().filePath,
+        )
+    }
+
+    @Test
+    fun friendsTokenStrippedFromArtistFanOut() {
+        val groups = groupLibraryByArtist(
+            listOf(track("/f/1.mp3", "Song", "John and Friends", null)),
+        )
+        assertEquals(listOf("John"), groups.map { it.name })
+    }
+
+    @Test
     fun albumTracksInOrderUsesTrackNumberThenTitle() {
         val ordered = albumTracksInOrder(
             listOf(

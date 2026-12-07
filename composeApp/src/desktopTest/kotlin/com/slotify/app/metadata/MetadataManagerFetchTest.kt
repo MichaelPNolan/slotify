@@ -104,6 +104,29 @@ class MetadataManagerFetchTest {
     }
 
     @Test
+    fun fetchReportsLiveSourceStartsInPriorityOrder() = runBlocking {
+        val manager = MetadataManager(
+            store = emptyStore(),
+            sourceStates = {
+                listOf(
+                    MetadataSourceState(id = "musicbrainz", enabled = true, priority = 0),
+                    MetadataSourceState(id = "deezer", enabled = true, priority = 1),
+                    MetadataSourceState(id = "itunes", enabled = true, priority = 2),
+                )
+            },
+        )
+        val seen = mutableListOf<String>()
+        manager.register(FakeProvider("musicbrainz") {
+            ProviderFetch(sourceId = "musicbrainz", album = "A")
+        })
+        manager.register(FakeProvider("deezer") { null })
+        manager.register(FakeProvider("itunes") { null })
+        manager.fetch(MetadataFetchQuery(title = "T", artist = "A")) { name -> seen += name }
+        // Display names, one per sequential step — not a joined multi-name string.
+        assertEquals(listOf("MusicBrainz", "Deezer", "iTunes"), seen)
+    }
+
+    @Test
     fun loadStillWorksAfterFetchSetup() {
         val store = emptyStore()
         store.put(TrackMetadata(trackKey = "x", title = "X"))

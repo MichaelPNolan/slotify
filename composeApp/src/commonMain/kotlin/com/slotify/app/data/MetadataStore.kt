@@ -1,5 +1,6 @@
 package com.slotify.app.data
 
+import com.slotify.app.metadata.artistListOf
 import com.slotify.app.platform.nowEpochMs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -38,7 +39,22 @@ data class TrackMetadata(
     val trackKey: String,
     val isrc: String = "",
     val title: String = "",
+    /**
+     * Display artist — multi-credit joined with `"; "` (rule: 1:1 track→artist
+     * JSON string). Prefer [artists] for queries / Artists-view fan-out.
+     */
     val artist: String = "",
+    /**
+     * Parsed individual artists (no friends/feat tokens). Empty on legacy rows
+     * until the next write re-parses [artist]. Display still uses [artist].
+     */
+    val artists: List<String> = emptyList(),
+    /**
+     * True once [artist] has been parsed into [artists] with 2+ credits.
+     * Set on info-panel open (and on artist edits) — never inferred at read
+     * time without a write so JSON stays the single source of truth.
+     */
+    val multiArtist: Boolean = false,
     val album: String = "",
     val artworkUrl: String? = null,
     /** Provider that supplied [artworkUrl] (e.g. "coverartarchive", "itunes"). */
@@ -76,6 +92,39 @@ data class TrackMetadata(
 data class MetadataDocument(
     val tracks: Map<String, TrackMetadata> = emptyMap(),
 )
+
+/**
+ * Write display [TrackMetadata.artist] and keep [TrackMetadata.artists] in
+ * sync (parsed list, friends stripped). [TrackMetadata.multiArtist] is true
+ * when 2+ credits remain after parse. Use on every artist write.
+ */
+fun TrackMetadata.withArtistField(raw: String): TrackMetadata {
+    val cleaned = raw.trim()
+    val names = artistListOf(null, cleaned)
+    return copy(
+        artist = names.joinToString("; ").ifEmpty { cleaned },
+        artists = names,
+        multiArtist = names.size > 1,
+    )
+}
+
+/**
+ * One-shot parse for info-panel open: fill [TrackMetadata.artists] from
+ * [TrackMetadata.artist] when empty, set [TrackMetadata.multiArtist], and
+ * leave display [TrackMetadata.artist] as the `"; "` join.
+ * Returns null when nothing needs writing (already parsed / blank artist).
+ */
+fun TrackMetadata.parsedForArtistList(): TrackMetadata? {
+    val names = artistListOf(artists, artist)
+    if (names.isEmpty()) return null
+    val already = artists.isNotEmpty() && multiArtist == (names.size > 1)
+    if (already && artists == names) return null
+    return copy(
+        artist = names.joinToString("; "),
+        artists = names,
+        multiArtist = names.size > 1,
+    )
+}
 
 /**
  * Sharded track metadata: **one small JSON per hash bucket**, never the whole

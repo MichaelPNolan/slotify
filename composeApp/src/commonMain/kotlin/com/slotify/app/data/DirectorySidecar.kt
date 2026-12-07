@@ -20,6 +20,10 @@ const val DIRECTORY_SIDECAR_FORMAT_USER_FLAGS = 2
 data class SidecarSong(
     val title: String = "",
     val artist: String = "",
+    /** Parsed multi-artist credits (portable with the folder sidecar). */
+    val artists: List<String> = emptyList(),
+    /** True when [artists] holds 2+ credits (set after panel-open parse). */
+    val multiArtist: Boolean = false,
     val album: String = "",
     val isrc: String = "",
     val genres: List<String> = emptyList(),
@@ -95,6 +99,8 @@ fun sidecarSongToTrackMetadata(trackKey: String, song: SidecarSong): TrackMetada
         isrc = song.isrc,
         title = song.title,
         artist = song.artist,
+        artists = song.artists,
+        multiArtist = song.multiArtist || song.artists.size > 1,
         album = song.album,
         artworkUrl = song.artworkUrl,
         albumLocked = song.albumLocked,
@@ -126,6 +132,8 @@ fun mergeSidecarSongInto(
         isrc = stored.isrc.ifBlank { song.isrc },
         title = stored.title.ifBlank { song.title },
         artist = stored.artist.ifBlank { song.artist },
+        artists = stored.artists.ifEmpty { song.artists },
+        multiArtist = stored.multiArtist || song.multiArtist || stored.artists.size > 1,
         album = if (stored.albumLocked) {
             stored.album
         } else {
@@ -153,6 +161,9 @@ fun trackMetadataToSidecarSong(meta: TrackMetadata, previous: SidecarSong? = nul
     SidecarSong(
         title = meta.title.ifBlank { previous?.title ?: "" },
         artist = meta.artist.ifBlank { previous?.artist ?: "" },
+        artists = meta.artists.ifEmpty { previous?.artists ?: emptyList() },
+        multiArtist = meta.multiArtist || meta.artists.size > 1 ||
+            (previous?.multiArtist == true),
         album = meta.album.ifBlank { previous?.album ?: "" },
         isrc = meta.isrc.ifBlank { previous?.isrc ?: "" },
         genres = meta.genres.ifEmpty { previous?.genres ?: emptyList() },
@@ -192,6 +203,8 @@ fun reconcileTrackAndSidecar(
             isrc = stored.isrc.ifBlank { song.isrc },
             title = stored.title.ifBlank { song.title },
             artist = stored.artist.ifBlank { song.artist },
+            artists = stored.artists.ifEmpty { song.artists },
+            multiArtist = stored.multiArtist || song.multiArtist || stored.artists.size > 1,
             album = if (stored.albumLocked) stored.album else stored.album.ifBlank { song.album },
             artworkUrl = when {
                 stored.artworkRejected -> null
@@ -209,6 +222,8 @@ fun reconcileTrackAndSidecar(
             isrc = fromSong.isrc.ifBlank { stored.isrc },
             title = fromSong.title.ifBlank { stored.title },
             artist = fromSong.artist.ifBlank { stored.artist },
+            artists = fromSong.artists.ifEmpty { stored.artists },
+            multiArtist = fromSong.multiArtist || stored.multiArtist || fromSong.artists.size > 1,
             album = if (fromSong.albumLocked) fromSong.album else fromSong.album.ifBlank { stored.album },
             artworkUrl = when {
                 fromSong.artworkRejected -> null

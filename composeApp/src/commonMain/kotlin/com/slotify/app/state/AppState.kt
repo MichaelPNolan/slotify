@@ -8,6 +8,8 @@ import com.slotify.app.data.PlaylistTrackExtra
 import com.slotify.app.data.TrackTags
 import com.slotify.app.data.TrackMetadata
 import com.slotify.app.data.applyPlaylistTrackExtraArtwork
+import com.slotify.app.data.parsedForArtistList
+import com.slotify.app.data.withArtistField
 import com.slotify.app.data.applyPlaylistTrackExtraIdentity
 import com.slotify.app.data.extractBackupFiles
 import com.slotify.app.data.openExternalInputStream
@@ -525,7 +527,12 @@ class AppState(
             artist = artistContextFor(row, stored),
             album = preferredAlbum,
             isrc = isrcContextFor(row) ?: "",
-        ) ?: return null
+            onSource = { name -> _albumSearchStatus.value = "Fetching: $name…" },
+        ) ?: run {
+            _albumSearchStatus.value = null
+            return null
+        }
+        _albumSearchStatus.value = null
         mirrorMetaToLocalKeys(row.match?.local?.filePath, meta)
         // After a successful search, rewrite the local row title if it still
         // carries (Audio)/(Official)/(Official Audio).
@@ -579,13 +586,31 @@ class AppState(
                 putMetaForRow(row, meta.copy(album = localAlbum))
                 meta = getMetaForRow(row) ?: meta
             } else if (meta.album.isBlank()) {
-                musicMeta.backfillAlbum(
+                val albumHit = musicMeta.backfillAlbum(
                     trackKey = key,
                     title = meta.title.ifBlank { row.remote.name },
                     artist = artistContextFor(row, meta),
                     isrc = isrcContextFor(row) ?: "",
                 )
                 meta = getMetaForRow(row) ?: meta
+                // Album found → art search with the credit that hit (user 2026-12-06).
+                if (albumHit != null && meta.artworkUrl.isNullOrBlank() && !meta.artworkRejected) {
+                    val art = musicMeta.searchArtworkAnywhere(
+                        title = meta.title.ifBlank { row.remote.name },
+                        artist = albumHit.artist,
+                        album = albumHit.album,
+                        isrc = isrcContextFor(row) ?: meta.isrc,
+                    )
+                    if (art != null) {
+                        val updated = meta.copy(
+                            artworkUrl = art.artworkUrl,
+                            artworkProvider = art.provider,
+                        )
+                        putMetaForRow(row, updated)
+                        persistArtworkForRow(row, updated)
+                        meta = updated
+                    }
+                }
             }
         }
         persistArtworkForRow(row, meta)
@@ -621,6 +646,7 @@ class AppState(
                 artist = artistHint,
                 album = albumHint,
                 isrc = isrcContextFor(row) ?: meta.isrc,
+                onSource = { name -> _albumSearchStatus.value = "Art search: $name…" },
             ) ?: run {
                 _albumSearchStatus.value = null
                 emit("No artwork found on any source")
@@ -967,9 +993,32 @@ class AppState(
             }.getOrNull()
             if (found != null) {
                 // Mirror onto every key for this row so panel + playlist agree.
-                putMetaForRow(row, meta.copy(album = found, albumRejected = false))
-                _albumSearchStatus.value = "Album: $found"
-                emit("Album: $found")
+                putMetaForRow(row, meta.copy(album = found.album, albumRejected = false))
+                _albumSearchStatus.value = "Album: ${found.album}"
+                emit("Album: ${found.album}")
+                // Art search with the artist credit that produced the album hit.
+                if (meta.artworkUrl.isNullOrBlank() && !meta.artworkRejected) {
+                    val art = runCatching {
+                        musicMeta.searchArtworkAnywhere(
+                            title = title,
+                            artist = found.artist,
+                            album = found.album,
+                            isrc = isrcContextFor(row) ?: meta.isrc,
+                            onSource = { name -> _albumSearchStatus.value = "Art search: $name…" },
+                        )
+                    }.getOrNull()
+                    if (art != null) {
+                        val fresh = getMetaForRow(row) ?: meta
+                        val updated = fresh.copy(
+                            artworkUrl = art.artworkUrl,
+                            artworkProvider = art.provider,
+                        )
+                        putMetaForRow(row, updated)
+                        persistArtworkForRow(row, updated)
+                        _albumSearchStatus.value = "Album: ${found.album} · art from ${art.provider}"
+                        emit("Album: ${found.album} · art from ${art.provider}")
+                    }
+                }
             } else {
                 _albumSearchStatus.value = null
                 emit(
@@ -1007,7 +1056,10 @@ class AppState(
         if (cleaned.isEmpty()) return
         val meta = getMetaForRow(row) ?: TrackMetadata(trackKey = Matcher.trackKey(row.remote))
         if (cleaned == meta.artist) return
-        putMetaForRow(row, meta.copy(artist = cleaned, fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs()))
+        putMetaForRow(
+            row,
+            meta.withArtistField(cleaned).copy(fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs()),
+        )
     }
 
     /**
@@ -1079,7 +1131,7 @@ class AppState(
                 listOf(panelTrackKey(t), "lib:${t.filePath}").forEach { key ->
                     val meta = metadataStore.get(key) ?: return@forEach
                     if (meta.artist.equals(old, ignoreCase = true) || meta.artist.isBlank()) {
-                        metadataStore.put(meta.copy(artist = cleaned))
+                        metadataStore.put(meta.withArtistField(cleaned))
                     }
                 }
             }
@@ -1602,9 +1654,21 @@ class AppState(
         val existing = metadataStore.get(panelKey) ?: metadataStore.get(libKey)
         if (usableArtist(existing?.artist) != null) return
         val base = existing ?: TrackMetadata(trackKey = panelKey)
-        val updated = base.copy(artist = artist, trackKey = panelKey)
+        val updated = base.withArtistField(artist).copy(trackKey = panelKey)
         putMetaWithSidecar(path, updated)
         metadataStore.put(updated.copy(trackKey = libKey))
+    }
+
+    /**
+     * Info-panel open: parse display [TrackMetadata.artist] into
+     * [TrackMetadata.artists] once and set [TrackMetadata.multiArtist] when
+     * 2+ credits. No-op if already parsed. Writes go through
+     * [putMetaWithSidecar] (shard + portable sidecar, same timestamp).
+     */
+    fun ensureArtistListParsed(row: ResolvedPlaylistTrack) {
+        val meta = getMetaForRow(row) ?: return
+        val updated = meta.parsedForArtistList() ?: return
+        putMetaForRow(row, updated)
     }
 
     /**
@@ -1792,12 +1856,12 @@ class AppState(
                     }
                     val stored = meta ?: TrackMetadata(trackKey = key)
                     if (isMissingArtistName(stored.artist)) {
-                        metadataStore.put(stored.copy(artist = artist, trackKey = key))
+                        metadataStore.put(stored.withArtistField(artist).copy(trackKey = key))
                     }
                     listOf("lib:${track.filePath}").forEach { legacy ->
                         val m = metadataStore.get(legacy) ?: return@forEach
                         if (isMissingArtistName(m.artist)) {
-                            metadataStore.put(m.copy(artist = artist, trackKey = legacy))
+                            metadataStore.put(m.withArtistField(artist).copy(trackKey = legacy))
                         }
                     }
                     artistFilled = true
@@ -1835,6 +1899,10 @@ class AppState(
                         artist = artistQuery,
                         album = meta?.album?.takeIf { it.isNotBlank() } ?: track.album,
                         isrc = meta?.isrc ?: track.isrc ?: "",
+                        onSource = { name ->
+                            _metadataBatchStatus.value =
+                                "Find empty · ${if (isThai) "Thai·" else ""}$title · $name"
+                        },
                     )
                     enriched = true
                     // Provider may have resolved the artist — persist tags if we now have one.

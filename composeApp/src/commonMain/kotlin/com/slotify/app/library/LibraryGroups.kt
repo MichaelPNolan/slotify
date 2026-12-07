@@ -1,6 +1,7 @@
 package com.slotify.app.library
 
 import com.slotify.app.data.resolveSymlinkTarget
+import com.slotify.app.metadata.artistListOf
 import com.slotify.app.model.LocalTrack
 
 /** One album (or “Unknown album”) under an artist. */
@@ -33,13 +34,31 @@ fun LocalTrack.fileIdentity(): String =
     resolveSymlinkTarget(filePath).ifBlank { filePath }
 
 /**
+ * Expand multi-artist rows so a collab appears under **each** credit
+ * (`"A; B"` → one row under A and one under B). Same file identity —
+ * call after [distinctBy] fileIdentity, not before. Also rewrites a single
+ * credit to the cleaned name (`"John and Friends"` → `"John"`).
+ */
+fun expandArtistCredits(tracks: List<LocalTrack>): List<LocalTrack> =
+    tracks.flatMap { t ->
+        val names = artistListOf(null, t.displayArtist)
+        when {
+            names.isEmpty() -> listOf(t)
+            names.size == 1 -> listOf(t.copy(artist = names[0]))
+            else -> names.map { n -> t.copy(artist = n) }
+        }
+    }
+
+/**
  * Group [tracks] by display artist, then by album, for the Library Artist view.
  * Dedupes by [fileIdentity] so a symlink + real path (or a double-scanned
- * path) never produces two rows. Artists/albums sort A→Z with Unknown last;
+ * path) never produces two rows. Multi-artist credits fan out (track shows
+ * under each artist). Artists/albums sort A→Z with Unknown last;
  * tracks keep track-number order when present, else title. Pure — no I/O.
  */
 fun groupLibraryByArtist(tracks: List<LocalTrack>): List<ArtistGroup> {
-    val byArtist = tracks.distinctBy { it.fileIdentity() }.groupBy { it.displayArtist }
+    val byArtist = expandArtistCredits(tracks.distinctBy { it.fileIdentity() })
+        .groupBy { it.displayArtist }
     return byArtist
         .map { (artist, artistTracks) ->
             val albums = artistTracks

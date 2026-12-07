@@ -119,6 +119,9 @@ fun TrackInfoPanel(
         row.match?.local?.let { local ->
             state.seedCanonicalArtists(listOf(local))
         }
+        // Parse multi-artist display string → artists list + multiArtist flag
+        // (one chance per open; dual-store write when something changes).
+        state.ensureArtistListParsed(row)
         // 1) Read app-managed JSON (shards / sidecar) — not the network.
         diskStatus = DiskStatus.Loading
         fetching = false
@@ -308,10 +311,17 @@ fun TrackInfoPanel(
                 }
             }
             fetching -> Text(
-                text = "Fetching metadata…",
+                // S8c: live sequential source name on the blue line when present
+                // (albumSearchStatus is set by enrichRow’s onSource callback).
+                text = albumSearchStatus ?: "Fetching metadata…",
                 style = MaterialTheme.typography.bodySmall,
                 fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (albumSearchStatus != null) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 2,
             )
             diskStatus == DiskStatus.Loading -> Text(
                 text = "Loading metadata…",

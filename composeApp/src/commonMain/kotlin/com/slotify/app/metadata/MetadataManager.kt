@@ -105,9 +105,16 @@ class MetadataManager(
      * First non-null provider fields win per field (fill-blank merge across sources).
      * Applies [normalizeFields] before returning.
      *
+     * [onSourceStart] fires with the catalog display name **immediately before**
+     * each eligible provider runs — blue progress shows one source at a time
+     * (S8c; sequential order is the point for testing).
+     *
      * Future: concurrent searches of metadata APIs.
      */
-    suspend fun fetch(query: MetadataFetchQuery): Pair<List<ProviderFetch>, NormalizedFields> {
+    suspend fun fetch(
+        query: MetadataFetchQuery,
+        onSourceStart: (displayName: String) -> Unit = {},
+    ): Pair<List<ProviderFetch>, NormalizedFields> {
         val k = keys()
         val ordered = enabledSourcesInPriorityOrder(sourceStates())
             .filter { st ->
@@ -118,6 +125,7 @@ class MetadataManager(
         for (state in ordered) {
             val provider = providers[state.id] ?: continue
             if (!provider.isAvailable()) continue
+            onSourceStart(MetadataSource.fromId(state.id)?.displayName ?: state.id)
             val hit = try {
                 provider.fetch(query)
             } catch (e: kotlinx.coroutines.CancellationException) {
