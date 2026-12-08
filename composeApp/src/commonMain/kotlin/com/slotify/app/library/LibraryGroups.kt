@@ -1,8 +1,8 @@
 package com.slotify.app.library
 
 import com.slotify.app.data.resolveSymlinkTarget
-import com.slotify.app.metadata.artistListOf
 import com.slotify.app.model.LocalTrack
+import com.slotify.app.metadata.artistListOf
 
 /** One album (or “Unknown album”) under an artist. */
 data class AlbumGroup(

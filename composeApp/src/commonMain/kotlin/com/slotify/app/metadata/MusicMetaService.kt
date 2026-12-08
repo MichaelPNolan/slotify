@@ -1,7 +1,5 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.MetadataStore
-import com.slotify.app.data.TrackMetadata
 
 /**
  * Remaster/version suffixes that wreck provider search — "Smoke On The
@@ -319,6 +317,7 @@ class MusicMetaService(
         // network pass must win over the snapshot from the start of enrich.
         val fresh = store.get(trackKey) ?: existing
         val visibleTitle = fresh?.title?.trim()?.takeIf { it.isNotEmpty() }
+        // Rule 26: never replace a stored artist with the query/tag artist.
         val visibleArtist = knownArtistName(fresh?.artist)
         val providerAlbum = allowed(fields.album)
         val storedAlbum = when {
@@ -351,6 +350,7 @@ class MusicMetaService(
                 trackKey = trackKey,
                 isrc = isrc.ifBlank { fresh?.isrc ?: fields.isrc },
                 title = visibleTitle ?: stripOfficialNoise(title),
+                // Stored/manual artist wins; query (may be tags) only fills blank.
                 artist = visibleArtist ?: storedArtist,
                 artists = artistListOf(
                     fresh?.artists,

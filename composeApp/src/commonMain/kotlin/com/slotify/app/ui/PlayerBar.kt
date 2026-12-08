@@ -43,8 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.slotify.app.data.currentLyricLine
-import com.slotify.app.data.parseSyncedLyrics
+import com.slotify.app.metadata.currentLyricLine
+import com.slotify.app.metadata.parseSyncedLyrics
 import com.slotify.app.playback.PlaybackMode
 import com.slotify.app.playback.isArtistMode
 import com.slotify.app.state.AppState

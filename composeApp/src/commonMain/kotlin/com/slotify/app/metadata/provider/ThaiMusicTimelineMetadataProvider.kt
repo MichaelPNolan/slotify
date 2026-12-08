@@ -38,7 +38,7 @@ class ThaiMusicTimelineMetadataProvider(
         val body = limiter.execute { http.getText(searchUrl, headers) }
         val text = (body as? MetadataHttpResult.Ok)?.body ?: return null
         val root = runCatching { org.json.JSONObject(text) }.getOrNull() ?: return null
-        val hits = extractHits(root)
+        val hits = ThaiMusicTimelineJson.extractHits(root)
         val songHits = hits.filter { h ->
             val type = h.optString("type")
             type.isBlank() || type.equals("song", true) || type.equals("track", true)
@@ -63,9 +63,9 @@ class ThaiMusicTimelineMetadataProvider(
             ?: preferred.optString("title_th").takeIf { it.isNotBlank() }
         val titleEn = detail?.optString("title_en")?.takeIf { it.isNotBlank() }
             ?: preferred.optString("title_en").takeIf { it.isNotBlank() }
-        val artistTh = firstArtist(detail ?: preferred)
-        val year = detail?.optJSONObject("release")?.optInt("year_ce", -1)?.takeIf { it > 0 }
-            ?: detail?.optInt("year_ce", -1)?.takeIf { it > 0 }
+        val artistTh = ThaiMusicTimelineJson.firstArtistTh(detail ?: preferred)
+        val year = ThaiMusicTimelineJson.yearCe(detail)
+            ?: ThaiMusicTimelineJson.yearCe(preferred)
         val pageUrl = detail?.optString("url")?.takeIf { it.isNotBlank() }
             ?: preferred.optString("url").takeIf { it.isNotBlank() }
             ?: "https://thaimusictimeline.com/song/$slug"
@@ -86,7 +86,22 @@ class ThaiMusicTimelineMetadataProvider(
         )
     }
 
-    private fun extractHits(root: org.json.JSONObject): List<org.json.JSONObject> {
+    private fun looksThai(s: String): Boolean =
+        s.any { it.code in 0x0E00..0x0E7F }
+
+    companion object {
+        const val BASE = "https://thaimusictimeline.com/api/v1"
+        const val FLAG_IS_THAI = "isThai"
+    }
+}
+
+/**
+ * JSON shape helpers for Thai Music Timeline responses (our own parsers —
+ * not the old vendored landofoz client). Exposed for unit tests.
+ */
+internal object ThaiMusicTimelineJson {
+    /** Search/detail `data` as array, object-with-lists, or a single object. */
+    fun extractHits(root: org.json.JSONObject): List<org.json.JSONObject> {
         val data = root.opt("data") ?: return emptyList()
         return when (data) {
             is org.json.JSONArray -> (0 until data.length()).mapNotNull { data.optJSONObject(it) }
@@ -101,7 +116,7 @@ class ThaiMusicTimelineMetadataProvider(
         }
     }
 
-    private fun firstArtist(o: org.json.JSONObject): String? {
+    fun firstArtistTh(o: org.json.JSONObject): String? {
         val artists = o.optJSONArray("artists")
         if (artists != null) {
             for (i in 0 until artists.length()) {
@@ -112,11 +127,16 @@ class ThaiMusicTimelineMetadataProvider(
         return o.optString("name_th").takeIf { it.isNotBlank() }
     }
 
-    private fun looksThai(s: String): Boolean =
-        s.any { it.code in 0x0E00..0x0E7F }
-
-    companion object {
-        const val BASE = "https://thaimusictimeline.com/api/v1"
-        const val FLAG_IS_THAI = "isThai"
+    /** Calendar year from `release.year_ce` or top-level `year_ce`. */
+    fun yearCe(detail: org.json.JSONObject?): Int? {
+        val fromRelease = detail?.optJSONObject("release")?.optInt("year_ce", -1) ?: -1
+        if (fromRelease > 0) return fromRelease
+        val top = detail?.optInt("year_ce", -1) ?: -1
+        return top.takeIf { it > 0 }
     }
+
+    /** MusicBrainz id from detail `ids.musicbrainz` when present. */
+    fun musicbrainzId(detail: org.json.JSONObject?): String? =
+        detail?.optJSONObject("ids")?.optString("musicbrainz")
+            ?.takeIf { it.isNotBlank() }
 }

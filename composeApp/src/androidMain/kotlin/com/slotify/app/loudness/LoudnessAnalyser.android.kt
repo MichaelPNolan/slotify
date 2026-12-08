@@ -49,7 +49,10 @@ actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
             pcm.delete()
             return null
         }
-        val sampleRate = probeSampleRate(src.absolutePath) ?: 48000
+        // Skip the extra `ffmpeg -i` probe — default 48 kHz keeps LUFS within
+        // a fraction of a dB and halves analysis time so the Up Next window
+        // fills before the playhead gets there.
+        val sampleRate = 48000
         val analyser = EbuR128(sampleRate, 2)
         RandomAccessFile(pcm, "r").use { raf ->
             val buf = ByteArray(64 * 1024)
@@ -76,16 +79,5 @@ actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
 }.onFailure { e ->
     Log.w(TAG, "analyse threw for ${File(path).name}: ${e.message}", e)
 }.getOrNull()
-
-/**
- * Sample rate from ffmpeg `-i` stderr (`NNN Hz`). Default 48000 is fine for
- * LUFS within a fraction of a dB when the parse fails.
- */
-private fun probeSampleRate(path: String): Int? {
-    val session = FFmpegKit.execute("-i \"${path}\" -f null -")
-    val text = session.allLogsAsString ?: return null
-    val m = Regex("""(\d+) Hz""").find(text) ?: return null
-    return m.groupValues[1].toIntOrNull()
-}
 
 private const val TAG = "SlotifyLoud"

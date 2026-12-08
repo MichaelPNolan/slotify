@@ -1,6 +1,5 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.MetadataStore
 import com.slotify.app.metadata.provider.CoverArtArchiveMetadataProvider
 import com.slotify.app.metadata.provider.DeezerMetadataProvider
 import com.slotify.app.metadata.provider.DiscogsMetadataProvider

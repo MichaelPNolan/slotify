@@ -1,8 +1,5 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.TrackMetadata
-import com.slotify.app.data.parsedForArtistList
-import com.slotify.app.data.withArtistField
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -16,6 +13,33 @@ class ArtistListTest {
     fun splitsSemicolonAndComma() {
         assertEquals(listOf("Alice", "Bob"), parseArtistList("Alice; Bob"))
         assertEquals(listOf("Alice", "Bob"), parseArtistList("Alice, Bob"))
+    }
+
+    @Test
+    fun slashAndBackslashSplitArtists() {
+        assertEquals(listOf("Main", "Guest"), parseArtistList("Main / Guest"))
+        assertEquals(listOf("Main", "Guest"), parseArtistList("Main \\ Guest"))
+        assertEquals(listOf("Alice", "Bob", "Cara"), parseArtistList("Alice/Bob; Cara"))
+        // Short–short slash act stays one credit (filename sanitize → AC_DC).
+        assertEquals(listOf("AC/DC"), parseArtistList("AC/DC"))
+        assertEquals("AC/DC", primaryArtistNameForTest("AC/DC"))
+    }
+
+    private fun primaryArtistNameForTest(raw: String): String =
+        parseArtistList(raw).firstOrNull() ?: raw.trim()
+
+    @Test
+    fun generationalSuffixStaysWithPreviousNameNotItsOwnArtist() {
+        // “Jr.” must not become a list entry — fold in, drop the comma.
+        assertEquals(listOf("Harry Connick Jr."), parseArtistList("Harry Connick, Jr."))
+        assertEquals(listOf("Harry Connick Jr."), parseArtistList("Harry Connick Jr."))
+        assertEquals(listOf("John Smith Sr."), parseArtistList("John Smith, Sr."))
+        // Real 3-letter names still split (Bob is not a suffix).
+        assertEquals(listOf("Alice", "Bob"), parseArtistList("Alice, Bob"))
+        // Leading suffix with nothing to attach to is dropped, not “Jr.” alone.
+        assertTrue(parseArtistList("Jr.").isEmpty())
+        // Suffix fold applies to an already-split list too.
+        assertEquals(listOf("Harry Connick Jr."), artistListOf(listOf("Harry Connick", "Jr."), null))
     }
 
     @Test

@@ -237,6 +237,18 @@ fun LibraryScreen(state: AppState) {
         rebuildBrowse()
     }
 
+    // Open album vanished (Unknown → real name after identify/lock): return to
+    // the artist’s album list so the new name is visible instead of an empty pane.
+    LaunchedEffect(allArtistGroups, selectedArtist, selectedAlbum, browseReady) {
+        if (!browseReady || selectedArtist == null || selectedAlbum == null) return@LaunchedEffect
+        if (allArtistGroups.isEmpty()) return@LaunchedEffect
+        val g = allArtistGroups.find { it.name == selectedArtist } ?: return@LaunchedEffect
+        if (g.albums.none { it.name == selectedAlbum }) {
+            selectedAlbum = null
+            query = ""
+        }
+    }
+
     val filtered = remember(browseTracks, query) {
         if (query.isBlank()) browseTracks
         else {
@@ -602,6 +614,7 @@ fun LibraryScreen(state: AppState) {
                                         onSwitchInfoIfOpen = { selected -> if (infoTrack != null) infoTrack = selected },
                                         viewedPath = viewedPath,
                                         onViewSelect = { viewedPath = it.filePath },
+                                        radioAlbumTracks = all,
                                     )
                                 }
                             }
@@ -643,9 +656,23 @@ fun LibraryScreen(state: AppState) {
                                     bio = bio,
                                     status = artistLookupStatus,
                                     lookingUp = artistLookupTarget.equals(artistName, ignoreCase = true),
-                                    onLookup = { state.ensureArtistLookup(artistName, force = true) },
+                                    onLookup = {
+                                        state.ensureArtistLookup(
+                                            artistName,
+                                            force = true,
+                                            cycleBio = true,
+                                        )
+                                    },
+                                    onFindPhoto = {
+                                        state.ensureArtistLookup(
+                                            artistName,
+                                            force = true,
+                                            cycleBio = false,
+                                        )
+                                    },
                                     onPickLibraryPhoto = { showArtistPhotoPicker = true },
                                     onRename = { renameArtistOpen = true },
+                                    onRejectBio = { state.rejectArtistBio(artistName) },
                                 )
                                 // Weighted so the header (≈200dp) never eats the album list.
                                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -768,12 +795,13 @@ fun LibraryScreen(state: AppState) {
         )
     }
 
-    if (renameArtistOpen && selectedArtist != null && mode == LibraryMode.ARTISTS) {
+    if (renameArtistOpen && selectedArtist != null) {
         RenameArtistDialog(
             currentName = selectedArtist!!,
             onRename = { newName ->
                 if (state.renameArtist(selectedArtist!!, newName)) {
                     selectedArtist = newName.trim()
+                    selectedAlbum = null
                 }
                 renameArtistOpen = false
             },
@@ -1495,6 +1523,11 @@ private fun TracksList(
     onSwitchInfoIfOpen: ((LocalTrack) -> Unit)? = null,
     viewedPath: String? = null,
     onViewSelect: ((LocalTrack) -> Unit)? = null,
+    /**
+     * Full album list for radio double-tap (album drill-down). When null,
+     * rows fall back to [AppState.albumTracksFor] (Tracks list).
+     */
+    radioAlbumTracks: List<LocalTrack>? = null,
 ) {
     if (tracks.isEmpty()) {
         Text(
@@ -1539,6 +1572,7 @@ private fun TracksList(
                             com.slotify.app.data.resolveSymlinkTarget(track.filePath) == viewedPath
                         ),
                     playbackActive = nowPlayingPath != null,
+                    radioAlbumTracks = radioAlbumTracks,
                 )
             }
         }
@@ -1571,6 +1605,8 @@ private fun LibraryTrackRow(
     selectMode: Boolean = false,
     selected: Boolean = false,
     onSelectToggle: (() -> Unit)? = null,
+    /** Full album for radio double-tap when this list is an album drill-down. */
+    radioAlbumTracks: List<LocalTrack>? = null,
 ) {
     val markDimmed = track.mark != null
     val titleColor = when {
@@ -1686,12 +1722,18 @@ private fun LibraryTrackRow(
                     if (forceAlbum) {
                         pendingAlbumPath = null
                         pendingAlbumMark = null
-                        val album = state.albumTracksFor(track)
+                        // Prefer the on-screen album list (post grouping/expand) —
+                        // re-querying _library by displayArtist missed multi-credit rows.
+                        val album = radioAlbumTracks ?: state.albumTracksFor(track)
                         val idx = album.indexOfFirst {
                             it.filePath == track.filePath ||
                                 it.fileIdentity() == track.fileIdentity()
                         }
-                        state.playAlbumEndingRadio(album, idx.coerceAtLeast(0))
+                        if (album.isEmpty()) {
+                            state.showMessage("No album tracks found for this row")
+                        } else {
+                            state.playAlbumEndingRadio(album, idx.coerceAtLeast(0))
+                        }
                     } else {
                         // First tap: change which track is viewed — not playback.
                         pendingAlbumPath = track.filePath
@@ -1983,14 +2025,21 @@ private fun ArtistHeader(
     /** True only while *this* artist’s lookup is in flight (not a global flag). */
     lookingUp: Boolean = false,
     onLookup: () -> Unit,
+    /** Force photo refresh without cycling/replacing a stored bio. */
+    onFindPhoto: () -> Unit = onLookup,
     onPickLibraryPhoto: () -> Unit = {},
     onRename: () -> Unit = {},
+    /** Clear a wrong bio (full-bio dialog only — no extra header button). */
+    onRejectBio: () -> Unit = {},
 ) {
-    // Fixed ~200dp band: photo + identity + bio, list gets the rest via weight.
+    var showFullBio by remember(name, bio) { mutableStateOf(false) }
+    // More room for bio text; smaller photo so the text column isn’t squeezed.
+    // Status (source / Last.fm Pro hints) only while looking up — not while reading.
+    val bioPresent = !bio.isNullOrBlank()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(200.dp)
+            .height(240.dp)
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -1998,9 +2047,9 @@ private fun ArtistHeader(
             url = artUrl,
             contentDescription = "Photo of $name",
             placeholder = BrowseArtPlaceholder.Artist,
-            modifier = Modifier.size(160.dp),
+            modifier = Modifier.size(128.dp),
         )
-        Spacer(Modifier.width(16.dp))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -2010,13 +2059,15 @@ private fun ArtistHeader(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                IconButton(onClick = onRename, modifier = Modifier.size(36.dp)) {
+                // Explicit label + icon — icon-only was easy to miss / hit-test thin.
+                TextButton(onClick = onRename) {
                     Icon(
                         Icons.Default.Edit,
                         contentDescription = "Rename artist",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(16.dp),
                     )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Rename", style = MaterialTheme.typography.labelMedium)
                 }
             }
             Text(
@@ -2024,55 +2075,46 @@ private fun ArtistHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Progress / outcome line — same pattern as album search status.
-            // Only surface “Looking up…” when it belongs to this artist.
-            val statusForThis = when {
-                lookingUp -> status
-                status != null && status.startsWith("Looking up") -> null
-                else -> status
-            }
-            statusForThis?.let { s ->
-                val active = s.startsWith("Looking up")
+            // Progress line only while this artist’s lookup is running —
+            // drop “Last.fm key may need Pro” / “Photo via …” when reading a bio.
+            if (lookingUp && status != null) {
                 Text(
-                    text = s,
+                    text = status,
                     style = MaterialTheme.typography.labelSmall,
-                    color = when {
-                        s.contains("failed", ignoreCase = true) ->
-                            MaterialTheme.colorScheme.error
-                        s.startsWith("No artist info") ->
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        active -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.tertiary
-                    },
+                    color = MaterialTheme.colorScheme.primary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val bioPresent = !bio.isNullOrBlank()
-            // Always offer a network lookup so the user can cycle untried bio
-            // sources even after a photo/bio is already on screen (user 2026-12-07).
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onLookup, enabled = !lookingUp) {
-                    Text(
-                        when {
-                            artUrl == null && !bioPresent -> "Look up artist info"
-                            artUrl == null -> "Find photo"
-                            else -> "Find bio"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                when {
+                    lookingUp -> TextButton(onClick = {}, enabled = false) {
+                        Text("Looking up…", style = MaterialTheme.typography.labelMedium)
+                    }
+                    artUrl == null && !bioPresent -> TextButton(onClick = onLookup) {
+                        Text("Look up artist info", style = MaterialTheme.typography.labelMedium)
+                    }
+                    artUrl == null && bioPresent -> {
+                        TextButton(onClick = onFindPhoto) {
+                            Text("Find photo", style = MaterialTheme.typography.labelMedium)
+                        }
+                        TextButton(onClick = onLookup) {
+                            Text("Find other bio", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    artUrl != null && !bioPresent -> TextButton(onClick = onLookup) {
+                        Text("Find bio", style = MaterialTheme.typography.labelMedium)
+                    }
+                    else -> TextButton(onClick = onLookup) {
+                        Text("Find other bio", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 if (artUrl == null && bioPresent) {
                     TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
                         Text("From library…", style = MaterialTheme.typography.labelMedium)
                     }
-                    // Bio present but photo missing — also allow re-query for another bio source.
-                    TextButton(onClick = onLookup, enabled = !lookingUp) {
-                        Text("Find bio", style = MaterialTheme.typography.labelMedium)
-                    }
                 }
                 if (artUrl != null) {
-                    // Swap art even when one is set; Find bio above still cycles sources.
                     TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
                         Text("Change photo…", style = MaterialTheme.typography.labelMedium)
                     }
@@ -2083,12 +2125,53 @@ private fun ArtistHeader(
                     text = bio,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 6,
+                    maxLines = 8,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clickable { showFullBio = true },
                 )
             }
         }
+    }
+    if (showFullBio && bioPresent) {
+        AlertDialog(
+            onDismissRequest = { showFullBio = false },
+            title = { Text(name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    Text(
+                        text = bio,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            },
+            // Extra actions live here so the header stays one row of buttons.
+            confirmButton = {
+                TextButton(onClick = { showFullBio = false }) { Text("Close") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            showFullBio = false
+                            onLookup()
+                        },
+                    ) { Text("Other bio") }
+                    TextButton(
+                        onClick = {
+                            showFullBio = false
+                            onRejectBio()
+                        },
+                    ) { Text("Reject bio") }
+                }
+            },
+        )
     }
 }
 

@@ -1,7 +1,5 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.MetadataStore
-import com.slotify.app.data.TrackMetadata
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
@@ -48,5 +46,43 @@ class AlbumEditWinsTest {
         service(store).putAlbumUnlessEdited("k", "Provider Guess", isThai = false)
         assertEquals("", store.get("k")?.album)
         assertEquals(true, store.get("k")?.albumRejected)
+        assertEquals("X", store.get("k")?.albumRejectedName)
+    }
+
+    @Test
+    fun rejectedNameStaysBannedAfterFlagClearedByManualSearch() {
+        // Search-after-reject: reject flag cleared for a *new* name, but the
+        // rejected title remains in albumRejectedName so enrich/backfill still
+        // refuse to re-accept it (AppState.runAlbumSearchOnce keeps the name).
+        val store = storeWith(
+            TrackMetadata(
+                trackKey = "k",
+                album = "Good Album",
+                albumRejected = false,
+                albumRejectedName = "Bad Guess",
+            ),
+        )
+        // Auto-fill still blocked by a stored album; banned name is on the row.
+        service(store).putAlbumUnlessEdited("k", "Bad Guess", isThai = false)
+        assertEquals("Good Album", store.get("k")?.album)
+        assertEquals("Bad Guess", store.get("k")?.albumRejectedName)
+    }
+
+    @Test
+    fun sidecarRoundTripKeepsRejectFlags() {
+        val meta = TrackMetadata(
+            trackKey = "lib:/x/a.mp3",
+            album = "",
+            albumRejected = true,
+            albumRejectedName = "Wrong LP",
+            albumLocked = false,
+        )
+        val song = trackMetadataToSidecarSong(meta, previous = null)
+        assertEquals(true, song.albumRejected)
+        assertEquals("Wrong LP", song.albumRejectedName)
+        val back = sidecarSongToTrackMetadata("lib:/x/a.mp3", song)
+        assertEquals(true, back.albumRejected)
+        assertEquals("Wrong LP", back.albumRejectedName)
+        assertEquals("", back.album)
     }
 }

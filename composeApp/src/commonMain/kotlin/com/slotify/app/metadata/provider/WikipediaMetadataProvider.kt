@@ -36,24 +36,100 @@ class WikipediaMetadataProvider(
     suspend fun fetchArtistBio(name: String): String? = fetchArtistPage(name)?.bio
 
     /**
-     * Article extract + lead image. Tries the name as a title, then free-text
-     * search. Photo: summary image, else media-list lead (or first photo).
+     * Article extract + lead image. Candidate order:
+     * 1. Exact title summary (redirects often land on the right person)
+     * 2. Free-text search hits scored for music relevance (band/singer vs
+     *    dessert/footballer) — only fetch summaries for the best few
+     * 3. Music-biased queries (`"Cake" band`, `"Jill Scott" singer`) when
+     *    the plain search still looks non-music
+     *
+     * Photo: summary image, else media-list lead (or first photo).
      */
     suspend fun fetchArtistPage(name: String): ArtistWikiPage? {
         val n = name.trim()
         if (n.isEmpty()) return null
 
         val exact = fetchSummary(n)
-        val title = exact?.title ?: searchPageTitle(n) ?: n
-        val summary = exact ?: fetchSummary(title)
+        var bestScore = Double.NEGATIVE_INFINITY
+        var best: ArtistWikiPage? = null
+        exact?.let { page ->
+            val s = musicRelevanceScore(page.title ?: n, page.bio, n)
+            bestScore = s
+            best = page
+        }
 
+        // Plain search: rank hits by title+snippet before spending summaries.
+        val plainHits = searchHits(n)
+        best = pickBetterSummaryCandidate(
+            query = n,
+            hits = plainHits,
+            bestScore = bestScore,
+            bestPage = best,
+        )?.let { (score, page) ->
+            bestScore = score
+            page
+        } ?: best
+
+        // Still weak (e.g. only found the dessert / footballer) → music-biased queries.
+        if (!isMusicPageScoreAcceptable(bestScore)) {
+            for (suffix in MUSIC_SEARCH_SUFFIXES) {
+                val hits = searchHits("$n $suffix")
+                if (hits.isEmpty()) continue
+                val picked = pickBetterSummaryCandidate(
+                    query = n,
+                    hits = hits,
+                    bestScore = bestScore,
+                    bestPage = best,
+                ) ?: continue
+                bestScore = picked.first
+                best = picked.second
+                if (isMusicPageScoreAcceptable(bestScore)) break
+            }
+        }
+
+        val summary = best
         var photo = summary?.photo
+        val title = summary?.title ?: exact?.title ?: n
         if (photo.isNullOrBlank()) {
             photo = fetchLeadPhoto(title) ?: if (title != n) fetchLeadPhoto(n) else null
         }
         val bio = summary?.bio
         if (bio.isNullOrBlank() && photo.isNullOrBlank()) return null
-        return ArtistWikiPage(bio = bio?.takeIf { it.isNotBlank() }, photo = photo?.takeIf { it.isNotBlank() })
+        return ArtistWikiPage(bio = bio?.takeIf { it.isNotBlank() }, photo = photo?.takeIf { it.isNotBlank() }, title = summary?.title ?: title.takeIf { it.isNotBlank() })
+    }
+
+    /**
+     * Fetch summaries only for the top-scoring search hits and keep the page
+     * with the highest music score. Returns null when nothing beats [bestScore].
+     */
+    private suspend fun pickBetterSummaryCandidate(
+        query: String,
+        hits: List<WikipediaSearchHit>,
+        bestScore: Double,
+        bestPage: ArtistWikiPage?,
+    ): Pair<Double, ArtistWikiPage>? {
+        val ranked = hits
+            .filter { !it.title.contains("(disambiguation)", ignoreCase = true) }
+            .map { it to musicRelevanceScore(it.title, it.snippet, query) }
+            .sortedByDescending { it.second }
+            .take(MAX_SEARCH_SUMMARIES_TO_FETCH)
+
+        var localBestScore = bestScore
+        var localBestPage = bestPage
+        var improved: Pair<Double, ArtistWikiPage>? = null
+        for ((hit, pre) in ranked) {
+            // Skip fetching titles that cannot beat current best on snippet alone
+            // unless we have no acceptable page yet.
+            if (bestPage != null && pre + SUMMARY_FETCH_SLACK < bestScore) continue
+            val page = fetchSummary(hit.title) ?: continue
+            val score = musicRelevanceScore(page.title ?: hit.title, page.bio, query)
+            if (score > localBestScore) {
+                localBestScore = score
+                localBestPage = page
+                improved = score to page
+            }
+        }
+        return improved
     }
 
     /** REST summary for one exact title (null when missing / no extract+image). */
@@ -76,26 +152,34 @@ class WikipediaMetadataProvider(
     }
 
     /**
-     * Best English article title for free-text when the exact name 404s
-     * (landofoz `searchPageTitle`). Skips disambiguation pages.
+     * Best English article title for free-text when the exact name 404s.
+     * Scores music relevance; skips disambiguation pages.
      */
-    suspend fun searchPageTitle(query: String): String? {
+    suspend fun searchPageTitle(query: String): String? =
+        searchHits(query)
+            .filter { !it.title.contains("(disambiguation)", ignoreCase = true) }
+            .maxByOrNull { musicRelevanceScore(it.title, it.snippet, query) }
+            ?.title
+
+    /** Action API `list=search` rows (title + snippet HTML). */
+    private suspend fun searchHits(query: String): List<WikipediaSearchHit> {
         val url = "$BASE/w/api.php?action=query&format=json&formatversion=2" +
             "&list=search&srnamespace=0&srlimit=5&srsearch=${encodeQueryValue(query)}"
         val body = limiter.execute {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
-        val text = (body as? MetadataHttpResult.Ok)?.body ?: return null
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
-        json.optJSONObject("error")?.let { return null }
-        val hits = json.optJSONObject("query")?.optJSONArray("search") ?: return null
+        val text = (body as? MetadataHttpResult.Ok)?.body ?: return emptyList()
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
+        json.optJSONObject("error")?.let { return emptyList() }
+        val hits = json.optJSONObject("query")?.optJSONArray("search") ?: return emptyList()
+        val out = mutableListOf<WikipediaSearchHit>()
         for (i in 0 until hits.length()) {
-            val title = hits.optJSONObject(i)?.optString("title").takeIf { !it.isNullOrBlank() }
-                ?: continue
-            if (title.contains("(disambiguation)", ignoreCase = true)) continue
-            return title
+            val o = hits.optJSONObject(i) ?: continue
+            val title = o.optString("title").takeIf { !it.isNullOrBlank() } ?: continue
+            val snippet = o.optString("snippet").orEmpty()
+            out.add(WikipediaSearchHit(title, snippet))
         }
-        return null
+        return out
     }
 
     /**
@@ -165,8 +249,26 @@ class WikipediaMetadataProvider(
         const val BASE = "https://en.wikipedia.org"
         const val USER_AGENT = "Slotify/0.3.9 (local music player; metadata)"
         const val MIN_IMAGE_WIDTH = 100
+
+        /** Music-biased search suffixes when the plain query looks non-music. */
+        val MUSIC_SEARCH_SUFFIXES = listOf("band", "singer", "musician")
+
+        /** How many search-hit summaries to fetch per query. */
+        const val MAX_SEARCH_SUMMARIES_TO_FETCH = 2
+
+        /**
+         * Snippet score may trail a full extract by this much and still be
+         * worth fetching a summary (lead extract is shorter than search HTML).
+         */
+        const val SUMMARY_FETCH_SLACK = 20.0
     }
 }
+
+/** One Action API search row. */
+data class WikipediaSearchHit(
+    val title: String,
+    val snippet: String,
+)
 
 /** Wikipedia summary / media result for artist browse. */
 data class ArtistWikiPage(

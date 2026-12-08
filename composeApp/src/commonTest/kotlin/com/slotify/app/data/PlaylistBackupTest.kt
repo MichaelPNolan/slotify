@@ -19,6 +19,11 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import com.slotify.app.metadata.SidecarSong
+import com.slotify.app.metadata.TrackMetadata
+import com.slotify.app.metadata.putDirectorySidecarSong
+import com.slotify.app.metadata.readDirectorySidecar
+import com.slotify.app.metadata.readArtworkCache
 
 class PlaylistBackupTest {
 

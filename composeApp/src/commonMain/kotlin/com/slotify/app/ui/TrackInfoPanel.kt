@@ -1,5 +1,7 @@
 package com.slotify.app.ui
 
+import com.slotify.app.metadata.TrackMetadata
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -83,13 +85,10 @@ fun TrackInfoPanel(
 ) {
     val key = remember(row) { Matcher.trackKey(row.remote) }
     val metaRevision by state.metadataStore.revision.collectAsState()
-    // Disk lookup: row key (playlist / YT videoId), legacy lib:<path>, then
-    // the Library panel key (file-tag synthetic remote) when a file is matched.
+    // Durable read: canonical path key when matched, else bootstrap remote key.
     val localPath = row.match?.local?.filePath
     val meta = remember(metaRevision, key, localPath) {
-        state.metadataStore.get(key)
-            ?: localPath?.let { state.metadataStore.get("lib:$it") }
-            ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
+        state.getMetaForTrack(row)
     }
     val albumSearchStatus by state.albumSearchStatus.collectAsState()
     /**
@@ -130,9 +129,7 @@ fun TrackInfoPanel(
         diskStatus = DiskStatus.Loading
         fetching = false
         failed = false
-        val existing = state.metadataStore.get(key)
-            ?: localPath?.let { state.metadataStore.get("lib:$it") }
-            ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
+        val existing = state.getMetaForTrack(row)
         if (existing != null) {
             diskStatus = DiskStatus.Idle
             // Metadata known — make sure artwork is persisted for the backdrop
@@ -145,9 +142,7 @@ fun TrackInfoPanel(
         fetching = true
         state.enrichRow(row)
         fetching = false
-        val now = state.metadataStore.get(key)
-            ?: localPath?.let { state.metadataStore.get("lib:$it") }
-            ?: row.match?.local?.let { state.metadataStore.get(state.panelTrackKey(it)) }
+        val now = state.getMetaForTrack(row)
         failed = now == null
     }
 
@@ -159,14 +154,14 @@ fun TrackInfoPanel(
             resolveSymlinkTarget(it)
         }
         val bytes = withContext(Dispatchers.IO) {
-            resolved?.let { com.slotify.app.data.readSidecarSongArt(it) }
+            resolved?.let { com.slotify.app.metadata.readSidecarSongArt(it) }
                 ?: meta?.artworkUrl?.let { url ->
                     runCatching {
                         createHttpClient().get(url).body<ByteArray>()
                     }.getOrNull()
                 }
                 ?: resolved?.let { path ->
-                    com.slotify.app.data.resolveSongArtwork(path) { p ->
+                    com.slotify.app.metadata.resolveSongArtwork(path) { p ->
                         createCoverArtReader().readArt(p)
                     }
                 }
@@ -381,7 +376,7 @@ private fun TrackInfoActionsMenu(
     onDismiss: () -> Unit,
     state: AppState,
     row: ResolvedPlaylistTrack,
-    meta: com.slotify.app.data.TrackMetadata,
+    meta: com.slotify.app.metadata.TrackMetadata,
     artBitmap: ImageBitmap?,
     albumSearchStatus: String?,
     onBatch: () -> Unit,
@@ -640,7 +635,7 @@ private fun AlbumEditDialog(
 private fun MetadataFields(
     title: String,
     artist: String,
-    meta: com.slotify.app.data.TrackMetadata,
+    meta: com.slotify.app.metadata.TrackMetadata,
     showArtworkUrl: Boolean = true,
     modifier: Modifier = Modifier,
 ) {

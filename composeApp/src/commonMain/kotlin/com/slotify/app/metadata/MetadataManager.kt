@@ -1,7 +1,5 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.MetadataStore
-import com.slotify.app.data.TrackMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

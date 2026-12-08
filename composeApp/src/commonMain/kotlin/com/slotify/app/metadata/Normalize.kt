@@ -1,6 +1,6 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.parseReleaseYear
+import com.slotify.app.metadata.parseReleaseYear
 
 /**
  * Field normalization for provider results (S8 M2+).

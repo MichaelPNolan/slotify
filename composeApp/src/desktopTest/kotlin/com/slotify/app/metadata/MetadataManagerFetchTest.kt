@@ -1,7 +1,5 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.data.MetadataStore
-import com.slotify.app.data.TrackMetadata
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals

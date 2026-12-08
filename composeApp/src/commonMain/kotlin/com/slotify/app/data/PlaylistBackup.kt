@@ -3,12 +3,16 @@ package com.slotify.app.data
 import com.slotify.app.loudness.LoudnessStore
 import com.slotify.app.loudness.PlaylistLoudnessProfile
 import com.slotify.app.loudness.TrackLoudness
+import com.slotify.app.metadata.putDirectorySidecarSong
+import com.slotify.app.metadata.writeArtworkCache
 import com.slotify.app.model.AppPlaylist
 import java.io.File
 import java.util.Base64
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.serialization.Serializable
+import com.slotify.app.metadata.SidecarSong
+import com.slotify.app.metadata.TrackMetadata
 
 /**
  * Per-track extras that travel with a playlist backup so another machine
