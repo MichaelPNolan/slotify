@@ -1,5 +1,8 @@
 package com.slotify.app.state
 
+import com.slotify.app.model.LocalTrack
+import kotlin.random.Random
+
 /** Synthetic LoudnessStore playlist id for the Radio (library) loudness mean. */
 const val RADIO_LOUDNESS_ID = "__radio__"
 
@@ -17,6 +20,12 @@ const val RADIO_LOOKAHEAD_IDLE_MS = 2_000L
 
 /** Backoff after a failed analyse/store write — one bad file must not stop the rest. */
 const val RADIO_LOOKAHEAD_RETRY_MS = 3_000L
+
+/**
+ * Pause after each loudness file so FFmpeg does not back-to-back hog CPU/disk
+ * while playback prepare, UI, and lock-screen need the machine (user 2026-12-09).
+ */
+const val LOUDNESS_ANALYSE_GAP_MS = 200L
 
 /** Watchdog tick: restart a dead/stalled Radio prep job. */
 const val RADIO_WATCHDOG_MS = 5_000L
@@ -36,6 +45,43 @@ const val RADIO_STALL_MS = 90_000L
  */
 fun shouldResetRadioPlayed(lastDayKey: Long, todayDayKey: Long): Boolean =
     todayDayKey != lastDayKey
+
+/**
+ * Pick up to [count] tracks for Radio Up Next in **O(count)** — partial
+ * Fisher-Yates on indices, never `filter`+`shuffled()` the whole library
+ * (2600 tracks made mode switches / Radio re-entry feel stuck).
+ *
+ * Skips [excludeKey] (`lib:…`), rows with a non-null mark, and any key in
+ * [excludeKeys] (already queued / removed). Marks are **not** written here —
+ * [AppState] marks played only when a track actually starts.
+ */
+fun pickUpNextTracks(
+    pool: List<LocalTrack>,
+    count: Int,
+    excludeKey: String? = null,
+    excludeKeys: Set<String> = emptySet(),
+    random: Random = Random.Default,
+): List<LocalTrack> {
+    if (count <= 0 || pool.isEmpty()) return emptyList()
+    val n = pool.size
+    val idx = IntArray(n) { it }
+    var size = n
+    val out = ArrayList<LocalTrack>(minOf(count, n))
+    var attempts = 0
+    val maxAttempts = n * 3
+    while (size > 0 && out.size < count && attempts < maxAttempts) {
+        attempts++
+        val i = random.nextInt(size)
+        val t = pool[idx[i]]
+        idx[i] = idx[size - 1]
+        size--
+        if (t.mark != null) continue
+        val key = "lib:${t.filePath}"
+        if (key == excludeKey || key in excludeKeys) continue
+        out.add(t)
+    }
+    return out
+}
 
 /**
  * Paths in the next [window] slots after [currentIndex] that still need
@@ -66,10 +112,14 @@ fun radioWindowAnalysedCount(
     isAnalysed: (String) -> Boolean,
 ): Int = windowPaths.count { isAnalysed(it) }
 
-/** “3/10 ready” — pure status fragment for Up Next / volume row. */
+/**
+ * “3/10 ready” — pure status fragment for Up Next / volume row.
+ * Empty window → “preparing Up Next…” (not “0/0 ready” — queue not built yet).
+ */
 fun radioProgressLabel(analysed: Int, window: Int): String {
+    if (window <= 0) return "preparing Up Next…"
     val a = analysed.coerceIn(0, window)
-    return if (window <= 0) "0/0 ready" else "$a/$window ready"
+    return "$a/$window ready"
 }
 
 /**

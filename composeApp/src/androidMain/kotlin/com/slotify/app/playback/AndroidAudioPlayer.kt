@@ -216,12 +216,21 @@ class AndroidAudioPlayer : AudioPlayer {
         pendingPlay = true
         onPlayerThread {
             runCatching {
+                // At EOS, start() would rewind and replay the same song —
+                // AppState watchdog/Completed must advance instead.
+                val dur = player.duration
+                val pos = player.currentPosition
+                if (dur > 0 && pos >= dur - 250) {
+                    _snapshot.value = _snapshot.value.copy(isPlaying = false)
+                    _events.tryEmit(PlayerEvent.Completed)
+                    return@onPlayerThread
+                }
                 player.start()
                 _snapshot.value = _snapshot.value.copy(isPlaying = true)
                 startPositionPolling()
                 ensureMeter()
             }.onFailure {
-                _snapshot.value = _snapshot.value.copy(isPlaying = true)
+                _snapshot.value = _snapshot.value.copy(isPlaying = false)
             }
         }
     }

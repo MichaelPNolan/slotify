@@ -130,14 +130,14 @@ private class AndroidSystemMediaControls(
     }
 
     // Bluetooth disconnect mid-song → pause instead of switching to the speaker.
+    // Only A2DP/SCO (actual audio outputs). BLE headset types often flap when
+    // the screen turns off — pausing those froze Radio on lock (2026-12-09).
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
             val bluetoothGone = removedDevices.any {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
             }
             if (bluetoothGone && last.isPlaying) {
                 mainHandler.post { onPlayPause() }
@@ -207,12 +207,14 @@ private class AndroidSystemMediaControls(
             if (state.radioMode && state.artist.isNotEmpty()) "Radio mode · ${state.artist}"
             else if (state.radioMode) "Radio mode"
             else state.artist
-        // Repost the notification only on real changes; position-only updates
-        // just refresh PlaybackState (lock-screen seek bar).
+        // Repost on real changes; also if the foreground service died while a
+        // track is still loaded (position-only ticks used to never restart it).
+        val serviceDead = !serviceBound || !FgState.running
         if (old.title != state.title ||
             old.artist != state.artist ||
             old.radioMode != state.radioMode ||
-            old.isPlaying != state.isPlaying
+            old.isPlaying != state.isPlaying ||
+            serviceDead
         ) {
             postNotification(state, artistLine)
         }
@@ -270,9 +272,11 @@ private class AndroidSystemMediaControls(
             .setContentTitle(state.title)
             .setContentText(artistLine)
             .setContentIntent(contentIntent)
-            // Keep pinned while a track is loaded (paused included) so the
-            // foreground service is not swipe-dismissed mid-session.
-            .setOngoing(state.isPlaying)
+            // Keep pinned while a track is loaded (paused **and** between-track
+            // gaps). `setOngoing(isPlaying)` let the FG notification be swiped
+            // away when isPlaying flickered false — OEMs then froze Radio with
+            // the screen off.
+            .setOngoing(state.title.isNotEmpty())
             .addAction(
                 Notification.Action.Builder(
                     android.R.drawable.ic_media_previous,

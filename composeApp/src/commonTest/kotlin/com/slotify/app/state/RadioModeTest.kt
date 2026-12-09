@@ -70,7 +70,8 @@ class RadioModeTest {
     @Test
     fun progressLabelCountsAnalysedOverWindow() {
         assertEquals("3/10 ready", radioProgressLabel(3, 10))
-        assertEquals("0/0 ready", radioProgressLabel(0, 0))
+        // Empty window = queue not built yet — not a “0/0 ready” dead end.
+        assertEquals("preparing Up Next…", radioProgressLabel(0, 0))
         assertEquals("10/10 ready", radioProgressLabel(12, 10))
     }
 

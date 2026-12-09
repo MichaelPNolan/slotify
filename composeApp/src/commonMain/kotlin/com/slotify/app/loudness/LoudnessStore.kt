@@ -60,6 +60,8 @@ class LoudnessStore(
 ) {
     private val json = AppJson
     private var doc: LoudnessDocument? = null
+    /** Guards load/persist — analysis writes while UI reads chips on Main. */
+    private val lock = Any()
 
     private val _revision = MutableStateFlow(0)
     /** Bumped on every track write so Compose rows re-read chips after analysis. */
@@ -69,7 +71,7 @@ class LoudnessStore(
         _revision.value = _revision.value + 1
     }
 
-    fun load(): LoudnessDocument {
+    fun load(): LoudnessDocument = synchronized(lock) {
         doc?.let { return it }
         val parsed = read()?.let { text ->
             runCatching { json.decodeFromString<LoudnessDocument>(text) }.getOrNull()
@@ -79,30 +81,34 @@ class LoudnessStore(
             tracks = parsed.tracks.entries.associate { (k, v) -> loudnessKey(k) to v },
         )
         doc = migrated
-        return migrated
+        migrated
     }
 
     fun track(path: String): TrackLoudness? = load().tracks[loudnessKey(path)]
 
     fun putTrack(path: String, result: LoudnessResult) {
-        val d = load()
-        val entry = TrackLoudness(
-            integratedLufs = result.integratedLufs,
-            loudnessRange = result.loudnessRange,
-            truePeakDbtp = result.truePeakDbtp,
-            chip0_99 = loudnessChip(result.integratedLufs),
-            analysedAt = now(),
-        )
-        doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
-        persist()
+        synchronized(lock) {
+            val d = load()
+            val entry = TrackLoudness(
+                integratedLufs = result.integratedLufs,
+                loudnessRange = result.loudnessRange,
+                truePeakDbtp = result.truePeakDbtp,
+                chip0_99 = loudnessChip(result.integratedLufs),
+                analysedAt = now(),
+            )
+            doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
+            persistLocked()
+        }
         bumpRevision()
     }
 
     /** Import path: restore a stored entry (correction mode + chip included). */
     fun putStored(path: String, entry: TrackLoudness) {
-        val d = load()
-        doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
-        persist()
+        synchronized(lock) {
+            val d = load()
+            doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
+            persistLocked()
+        }
         bumpRevision()
     }
 
@@ -112,38 +118,46 @@ class LoudnessStore(
         customGainDb: Double,
         customLimitThresholdDb: Double = 0.0,
     ) {
-        val d = load()
-        val key = loudnessKey(path)
-        val cur = d.tracks[key] ?: return
-        doc = d.copy(tracks = d.tracks + (key to cur.copy(
-            correction = mode,
-            customGainDb = customGainDb,
-            customLimitThresholdDb = customLimitThresholdDb.coerceIn(-24.0, 0.0),
-        )))
-        persist()
+        synchronized(lock) {
+            val d = load()
+            val key = loudnessKey(path)
+            val cur = d.tracks[key] ?: return
+            doc = d.copy(tracks = d.tracks + (key to cur.copy(
+                correction = mode,
+                customGainDb = customGainDb,
+                customLimitThresholdDb = customLimitThresholdDb.coerceIn(-24.0, 0.0),
+            )))
+            persistLocked()
+        }
         bumpRevision()
     }
 
     fun playlist(id: String): PlaylistLoudnessProfile? = load().playlists[id]
 
     fun putPlaylist(id: String, meanLufs: Double, analysedCount: Int, totalMembers: Int) {
-        val d = load()
-        doc = d.copy(playlists = d.playlists + (id to PlaylistLoudnessProfile(
-            meanLufs = meanLufs,
-            analysedCount = analysedCount,
-            totalMembers = totalMembers,
-            updatedAt = now(),
-        )))
-        persist()
+        synchronized(lock) {
+            val d = load()
+            doc = d.copy(playlists = d.playlists + (id to PlaylistLoudnessProfile(
+                meanLufs = meanLufs,
+                analysedCount = analysedCount,
+                totalMembers = totalMembers,
+                updatedAt = now(),
+            )))
+            persistLocked()
+        }
     }
 
     fun clear() {
-        doc = LoudnessDocument()
-        persist()
+        synchronized(lock) {
+            doc = LoudnessDocument()
+            persistLocked()
+        }
+        bumpRevision()
     }
 
-    private fun persist() {
-        val d = load()
+    /** Call only while holding [lock]. */
+    private fun persistLocked() {
+        val d = doc ?: return
         runCatching { write(json.encodeToString(LoudnessDocument.serializer(), d)) }
     }
 }
