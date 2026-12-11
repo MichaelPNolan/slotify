@@ -3,8 +3,12 @@ package com.slotify.app.state
 import com.slotify.app.model.LocalTrack
 import kotlin.random.Random
 
-/** Synthetic LoudnessStore playlist id for the Radio (library) loudness mean. */
-const val RADIO_LOUDNESS_ID = "__radio__"
+/**
+ * Mean-profile id for **any non-playlist session** with dynamic balance
+ * (Radio, MetaPlay, bare library window). Not Radio-specific — the on-disk
+ * key stays `__radio__` so existing `loudness.json` profiles keep working.
+ */
+const val SESSION_LOUDNESS_ID = "__radio__"
 
 /** How many upcoming queue tracks to pre-analyse while Radio is playing. */
 const val RADIO_LOOKAHEAD = 10

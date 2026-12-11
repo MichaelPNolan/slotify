@@ -84,6 +84,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.AddToPlaylistDialog
+import com.slotify.app.ui.AddTargetTab
+import com.slotify.app.data.MetaplayMemberKind
 import com.slotify.app.ui.BrowseArtImage
 import com.slotify.app.ui.BrowseArtPlaceholder
 import com.slotify.app.ui.CoverBackdrop
@@ -105,6 +107,14 @@ private data class TagTarget(
     val initialAlbum: String,
 )
 
+/** Artist/album row + → MetaPlaylists-only picker (create if none). */
+private data class MetaMemberPending(
+    val kind: com.slotify.app.data.MetaplayMemberKind,
+    val ref: String,
+    val label: String,
+    val albumArtist: String? = null,
+)
+
 @Composable
 fun LibraryScreen(state: AppState) {
     val library by state.library.collectAsState()
@@ -112,6 +122,7 @@ fun LibraryScreen(state: AppState) {
     val nowPlaying by state.nowPlaying.collectAsState()
     val playedKeys by state.playedKeys.collectAsState()
     val playlists by state.playlists.collectAsState()
+    val metaplaylists by state.metaplaylists.collectAsState()
     val settings by state.settings.collectAsState()
     val followEnabled by state.libraryFollow.collectAsState()
     val followTick by state.libraryFollowTick.collectAsState()
@@ -129,6 +140,8 @@ fun LibraryScreen(state: AppState) {
     /** false = search collapsed to an icon (A–Z bar shows on Artists root). */
     var searchOpen by remember { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<LocalTrack?>(null) }
+    /** Pending artist/album → MetaPlaylists-only add (no playlist tab). */
+    var metaMemberTarget by remember { mutableStateOf<MetaMemberPending?>(null) }
     var mode by remember { mutableStateOf(LibraryMode.TRACKS) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
@@ -685,6 +698,14 @@ fun LibraryScreen(state: AppState) {
                                             query = ""
                                             selectedAlbum = name
                                         },
+                                        onAddToMeta = { albumName ->
+                                            metaMemberTarget = MetaMemberPending(
+                                                kind = MetaplayMemberKind.ALBUM,
+                                                ref = albumName,
+                                                label = albumName,
+                                                albumArtist = artistName,
+                                            )
+                                        },
                                     )
                                 }
                             }
@@ -729,6 +750,13 @@ fun LibraryScreen(state: AppState) {
                                             selectedArtist = name
                                             selectedAlbum = null
                                         },
+                                        onAddToMeta = { name ->
+                                            metaMemberTarget = MetaMemberPending(
+                                                kind = MetaplayMemberKind.ARTIST,
+                                                ref = name,
+                                                label = name,
+                                            )
+                                        },
                                     )
                                 }
                                 if (showArtistIndex) {
@@ -758,7 +786,9 @@ fun LibraryScreen(state: AppState) {
         AddToPlaylistDialog(
             track = track,
             playlists = playlists.filterNot { it.trashed },
+            metaplaylists = metaplaylists,
             lastAddedId = settings.lastAddedPlaylistId,
+            allowPlaylists = true,
             onCreate = { name ->
                 state.createPlaylistWithTrack(name, track)
                 addTarget = null
@@ -767,7 +797,54 @@ fun LibraryScreen(state: AppState) {
                 state.addToPlaylist(playlistId, track)
                 addTarget = null
             },
+            onCreateMetaplay = { name ->
+                state.createMetaplay(name)?.let { id ->
+                    state.addTrackToMetaplay(id, track)
+                }
+                addTarget = null
+            },
+            onAddMetaplay = { metaplayId ->
+                state.addTrackToMetaplay(metaplayId, track)
+                addTarget = null
+            },
             onDismiss = { addTarget = null },
+        )
+    }
+
+    metaMemberTarget?.let { pending ->
+        // Dummy track subtitle for member adds — dialog still needs a LocalTrack.
+        val dummy = LocalTrack(filePath = "", title = pending.label, artist = pending.label)
+        AddToPlaylistDialog(
+            track = dummy,
+            playlists = emptyList(),
+            metaplaylists = metaplaylists,
+            allowPlaylists = false,
+            initialTab = AddTargetTab.METAPLAYS,
+            onCreate = {},
+            onAdd = {},
+            onCreateMetaplay = { name ->
+                state.createMetaplay(name)?.let { id ->
+                    state.addMemberToMetaplay(
+                        metaplayId = id,
+                        kind = pending.kind,
+                        ref = pending.ref,
+                        label = pending.label,
+                        albumArtist = pending.albumArtist,
+                    )
+                }
+                metaMemberTarget = null
+            },
+            onAddMetaplay = { metaplayId ->
+                state.addMemberToMetaplay(
+                    metaplayId = metaplayId,
+                    kind = pending.kind,
+                    ref = pending.ref,
+                    label = pending.label,
+                    albumArtist = pending.albumArtist,
+                )
+                metaMemberTarget = null
+            },
+            onDismiss = { metaMemberTarget = null },
         )
     }
 
@@ -1644,7 +1721,7 @@ private fun LibraryTrackRow(
         val liveNowPlaying by state.nowPlaying.collectAsState()
         val resolvedPath = com.slotify.app.data.resolveSymlinkTarget(track.filePath)
         val meanLufs = if (isRadio) {
-            state.playlistMeanLufs(com.slotify.app.state.RADIO_LOUDNESS_ID)
+            state.playlistMeanLufs(com.slotify.app.state.SESSION_LOUDNESS_ID)
         } else {
             null
         }
@@ -1967,6 +2044,7 @@ private fun ArtistList(
     browseArtRev: Int,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onOpen: (String) -> Unit,
+    onAddToMeta: ((String) -> Unit)? = null,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         CoverBackdrop(state)
@@ -2007,6 +2085,19 @@ private fun ArtistList(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (onAddToMeta != null) {
+                        IconButton(
+                            onClick = { onAddToMeta(artist.name) },
+                            modifier = Modifier.padding(start = 4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = "Add artist to MetaPlay",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }
@@ -2249,6 +2340,7 @@ private fun AlbumList(
     browseArtRev: Int,
     state: AppState,
     onOpen: (String) -> Unit,
+    onAddToMeta: ((String) -> Unit)? = null,
 ) {
     if (albums.isEmpty()) {
         Text(
@@ -2296,6 +2388,19 @@ private fun AlbumList(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                    }
+                    if (onAddToMeta != null) {
+                        IconButton(
+                            onClick = { onAddToMeta(album.name) },
+                            modifier = Modifier.padding(start = 4.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = "Add album to MetaPlay",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
                     }
                 }
             }

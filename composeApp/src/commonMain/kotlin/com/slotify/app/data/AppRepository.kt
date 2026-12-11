@@ -257,6 +257,18 @@ class AppRepository {
         AppFiles.writeText(PLAYBACK_FILE, json.encodeToString(store))
     }
 
+    // ── Metaplaylists (MetaPlay) ───────────────────────────────────
+
+    fun loadMetaplaylists(): List<Metaplaylist> = runCatching {
+        AppFiles.readTextOrNull(META_PLAY_FILE)?.let {
+            json.decodeFromString<List<Metaplaylist>>(it)
+        } ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    fun saveMetaplaylists(items: List<Metaplaylist>) {
+        AppFiles.writeText(META_PLAY_FILE, json.encodeToString(items))
+    }
+
     // ── Playlist JSON import ─────────────────────────────────────────
 
     /**
@@ -323,5 +335,6 @@ class AppRepository {
         const val QUARANTINE_FILE = "quarantine.json"
         const val MANUAL_LINKS_FILE = "manual_links.json"
         const val PLAYBACK_FILE = "playback.json"
+        const val META_PLAY_FILE = "metaplaylists.json"
     }
 }

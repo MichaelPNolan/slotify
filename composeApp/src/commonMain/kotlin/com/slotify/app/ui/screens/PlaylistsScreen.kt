@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
@@ -60,6 +61,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.slotify.app.data.Metaplaylist
 import com.slotify.app.platform.readClipboardText
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
@@ -67,8 +69,106 @@ import com.slotify.app.state.SpotifyStatus
 import kotlinx.coroutines.launch
 
 @Composable
+private fun MetaPlayBody(
+    state: AppState,
+    metaplaylists: List<Metaplaylist>,
+    activeMetaplayId: String?,
+    playingNow: Boolean,
+) {
+    if (metaplaylists.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.PlaylistPlay,
+                    contentDescription = null,
+                    modifier = Modifier.size(64.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text("No MetaPlaylists yet", style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = "Tap New to create a MetaPlay, then add tracks, artists, or albums with +.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        return
+    }
+    Box(modifier = Modifier.fillMaxSize()) {
+        CoverBackdrop(state)
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(metaplaylists, key = { it.id }) { mp ->
+                val isActive = activeMetaplayId == mp.id
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isActive) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        },
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.MusicNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(40.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = mp.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = buildString {
+                                    append(mp.memberSummary())
+                                    append(" · ")
+                                    append(state.metaplayModeLabel(mp.mode))
+                                    if (isActive) append(" · playing")
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        IconButton(onClick = { state.playMetaplay(mp.id) }) {
+                            Icon(
+                                if (isActive && playingNow) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                contentDescription = if (isActive && playingNow) "Stop" else "Play",
+                                tint = if (isActive && playingNow) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
     val allPlaylists by state.playlists.collectAsState()
+    val metaplaylists by state.metaplaylists.collectAsState()
+    val activeMetaplayId by state.activeMetaplayId.collectAsState()
     val playlists = allPlaylists.filterNot { it.trashed }
     val trashed = allPlaylists.filter { it.trashed }
     val importStatus by state.importStatus.collectAsState()
@@ -88,6 +188,10 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
     var deleteTrashAudio by rememberSaveable { mutableStateOf(false) }
     // Collapsed by default: the page is just the playlist list until asked.
     var showGetPlaylist by rememberSaveable { mutableStateOf(false) }
+    /** Playlists ↔ MetaPlay body (title tap). */
+    var metaPlayOpen by rememberSaveable { mutableStateOf(false) }
+    var showNewMetaplay by remember { mutableStateOf(false) }
+    var newMetaplayName by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val trashOnlyCount = remember(trashed, allPlaylists) {
         if (trashed.isEmpty()) 0 else state.trashOnlyAudioPaths().size
@@ -102,19 +206,76 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
         ) {
             Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(8.dp))
-            Text("Playlists", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-            // Reveals URL import and public search.
-            FilledTonalButton(onClick = { showGetPlaylist = !showGetPlaylist }) {
-                Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (showGetPlaylist) "Hide" else "Get Playlist")
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    if (showGetPlaylist) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp),
-                )
+            Text(
+                text = if (metaPlayOpen) "MetaPlay" else "Playlists",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        metaPlayOpen = !metaPlayOpen
+                        showGetPlaylist = false
+                    },
+            )
+            if (metaPlayOpen) {
+                FilledTonalButton(onClick = { showNewMetaplay = true }) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("New")
+                }
+            } else {
+                // Reveals URL import and public search.
+                FilledTonalButton(onClick = { showGetPlaylist = !showGetPlaylist }) {
+                    Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (showGetPlaylist) "Hide" else "Get Playlist")
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        if (showGetPlaylist) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
+        }
+
+        if (showNewMetaplay) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = newMetaplayName,
+                    onValueChange = { newMetaplayName = it },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("MetaPlay name") },
+                    singleLine = true,
+                )
+                Spacer(Modifier.width(8.dp))
+                TextButton(
+                    onClick = {
+                        state.createMetaplay(newMetaplayName)
+                        newMetaplayName = ""
+                        showNewMetaplay = false
+                    },
+                    enabled = newMetaplayName.trim().isNotEmpty(),
+                ) { Text("Create") }
+                TextButton(onClick = {
+                    showNewMetaplay = false
+                    newMetaplayName = ""
+                }) { Text("Cancel") }
+            }
+        }
+
+        if (metaPlayOpen) {
+            MetaPlayBody(
+                state = state,
+                metaplaylists = metaplaylists,
+                activeMetaplayId = activeMetaplayId,
+                playingNow = playingNow,
+            )
+            return@Column
         }
 
         if (showGetPlaylist) {

@@ -45,6 +45,7 @@ import com.slotify.app.ui.screens.PlaylistDetailScreen
 import com.slotify.app.ui.screens.PlaylistsScreen
 import com.slotify.app.ui.screens.SettingsScreen
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val SlotifyColors = darkColorScheme(
     primary = Color(0xFF4DD0E1),
@@ -79,8 +80,16 @@ fun App(state: AppState) {
     var splashShowLogged by remember { mutableStateOf(false) }
     var splashHideLogged by remember { mutableStateOf(false) }
 
+    // Replace-on-new: showSnackbar suspends until dismissed — if we await it
+    // in collect, rapid mode changes queue behind the previous toast’s timeout.
+    // dismiss() + launch lets the latest message appear immediately.
     LaunchedEffect(state) {
-        state.messages.collect { snackbarHostState.showSnackbar(it) }
+        state.messages.collect { message ->
+            snackbarHostState.currentSnackbarData?.dismiss()
+            launch {
+                snackbarHostState.showSnackbar(message)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {

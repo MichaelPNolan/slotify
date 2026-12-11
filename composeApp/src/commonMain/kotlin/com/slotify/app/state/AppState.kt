@@ -3,6 +3,10 @@ package com.slotify.app.state
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import com.slotify.app.data.AppFiles
+import com.slotify.app.data.Metaplaylist
+import com.slotify.app.data.MetaplayMember
+import com.slotify.app.data.MetaplayMemberKind
+import com.slotify.app.data.MetaplayMode
 import com.slotify.app.data.PlaylistBackup
 import com.slotify.app.data.PlaylistTrackExtra
 import com.slotify.app.data.TrackTags
@@ -2504,6 +2508,50 @@ class AppState(
     private val _isRadioMode = MutableStateFlow(false)
     val isRadioMode: StateFlow<Boolean> = _isRadioMode.asStateFlow()
 
+    // ── Metaplay / MetaPlay (logic in MetaplaylistManager) ───────────
+    val metaplaylists: StateFlow<List<Metaplaylist>>
+        get() = metaplayManager.lists
+    val activeMetaplayId: StateFlow<String?>
+        get() = metaplayManager.activeId
+
+    private val metaplayManager: MetaplaylistManager by lazy {
+        MetaplaylistManager(
+            resolvePlaylistTracks = { id -> playlistTracksForMetaplay(id) },
+            resolveArtistTracks = { name -> libraryTracksForArtistMember(name) },
+            resolveAlbumTracks = { album, artist -> libraryTracksForAlbumMember(album, artist) },
+            libraryByPath = { _library.value.associateBy { it.filePath } },
+            onSaved = { items ->
+                scope.launch(Dispatchers.IO) { repository.saveMetaplaylists(items) }
+            },
+        )
+    }
+
+    /** Queue/player/store bridge for MetaPlay loudness (loop lives in the manager). */
+    private val metaplayLoudnessHost = object : MetaplayLoudnessHost {
+        override fun supportsBalance(): Boolean = supportsLoudnessBalance()
+
+        override fun upcomingPaths(limit: Int): List<String> =
+            queue.drop(queueIndex + 1).map { it.path }.take(limit)
+
+        override fun livePath(): String? = _nowPlaying.value?.path
+
+        override fun alreadyAnalysed(path: String): Boolean =
+            loudnessStore.track(path) != null
+
+        override suspend fun analyseAndStore(path: String): Boolean {
+            val r = runCatching { analyseFileLoudness(path) }.getOrNull() ?: return false
+            return runCatching {
+                loudnessStore.putTrack(path, r)
+                runCatching { fingerprintsStore.ensure(path) }
+            }.isSuccess
+        }
+
+        override fun refreshMeanAndApplyLive() {
+            runCatching { recomputeSessionLoudnessMean() }
+            _nowPlaying.value?.path?.let { applyLoudnessToPlayer(it) }
+        }
+    }
+
     private var radioLookaheadJob: Job? = null
 
     /** Per-path analyse failure counts for the current Radio session. */
@@ -2864,6 +2912,7 @@ class AppState(
                 }
 
                 val playback = repository.loadPlayback()
+                val metaplays = repository.loadMetaplaylists()
                 // Parse loudness.json once off Main — first row chip / applyLoudness
                 // used to parse hundreds of KB on the UI thread (Library ANR).
                 runCatching { loudnessStore.load() }
@@ -2871,6 +2920,7 @@ class AppState(
                 quarantine = Quarantine(quarantined)
                 _library.value = library
                 _playlists.value = playlists
+                metaplayManager.load(metaplays)
                 playlistsFromMusicDir = fromMusicDir
                 _manualLinks.value = manual
                 playbackStore = playback
@@ -4952,6 +5002,193 @@ class AppState(
         durationMs = track.durationMs,
     )
 
+    // ── Metaplaylists (MetaPlay) — thin façade over MetaplaylistManager ──
+
+    fun createMetaplay(name: String): String? {
+        val id = metaplayManager.create(name, nowEpochMs()) ?: return null
+        emit("Created MetaPlay \"${name.trim()}\"")
+        return id
+    }
+
+    fun addTrackToMetaplay(metaplayId: String, track: LocalTrack) {
+        val item = metaplayManager.find(metaplayId) ?: return
+        if (!metaplayManager.addTrack(metaplayId, track, nowEpochMs())) {
+            emit("\"${item.name}\" already has this track")
+            return
+        }
+        emit("Added to MetaPlay \"${item.name}\"")
+    }
+
+    fun addMemberToMetaplay(
+        metaplayId: String,
+        kind: MetaplayMemberKind,
+        ref: String,
+        label: String,
+        albumArtist: String? = null,
+    ) {
+        val item = metaplayManager.find(metaplayId) ?: return
+        val ok = metaplayManager.addMember(
+            metaplayId = metaplayId,
+            kind = kind,
+            ref = ref,
+            label = label,
+            albumArtist = albumArtist,
+            nowEpochMs = nowEpochMs(),
+        )
+        if (!ok) {
+            emit("\"${item.name}\" already has this member")
+            return
+        }
+        emit("Added \"$label\" to MetaPlay \"${item.name}\"")
+    }
+
+    fun cycleMetaplayMode(metaplayId: String) {
+        val next = metaplayManager.cycleMode(metaplayId) ?: return
+        val active = metaplayManager.activeId.value == metaplayId
+        emit(
+            if (active) "MetaPlay mode · ${metaplayModeLabel(next)}"
+            else "Mode · ${metaplayModeLabel(next)}",
+        )
+        // Drop Up Next built under the previous mode so fold/linear/shuffle
+        // takes effect immediately (not after the old album block drains).
+        if (active && queue.isNotEmpty() && queueIndex in 0..queue.lastIndex) {
+            val keep = queue.take(queueIndex + 1)
+            if (queue.size > keep.size) {
+                queue = keep
+                publishQueue()
+            }
+            topUpMetaplay()
+        }
+    }
+
+    fun metaplayModeLabel(mode: MetaplayMode): String = com.slotify.app.state.metaplayModeLabel(mode)
+
+    private fun playlistTracksForMetaplay(playlistId: String): List<LocalTrack> {
+        val pl = _playlists.value.find { it.id == playlistId } ?: return emptyList()
+        return pl.resolvedTracks.mapNotNull { row ->
+            if (row.mark == RowMark.SKIP || row.mark == RowMark.DELETE || row.match == null) null
+            else row.match.local
+        }.filter { it.mark == null }
+    }
+
+    private fun libraryTracksForArtistMember(artistName: String): List<LocalTrack> {
+        val tapped = artistListOf(null, artistName)
+            .map { it.lowercase() }
+            .filter { it.isNotBlank() && it != "unknown artist" }
+            .toSet()
+        if (tapped.isEmpty()) return emptyList()
+        return _library.value.filter { row ->
+            row.mark == null && artistListOf(null, effectiveArtistName(row))
+                .any { it.lowercase() in tapped }
+        }
+    }
+
+    private fun libraryTracksForAlbumMember(albumName: String, artistName: String?): List<LocalTrack> {
+        val album = albumName.trim()
+        if (album.isEmpty()) return emptyList()
+        val sameAlbum = _library.value.filter {
+            it.mark == null &&
+                (effectiveAlbumName(it) ?: com.slotify.app.library.UNKNOWN_ALBUM).equals(
+                    album,
+                    ignoreCase = true,
+                )
+        }
+        if (sameAlbum.isEmpty()) return emptyList()
+        val credit = artistName?.trim().orEmpty()
+        val filtered = if (credit.isEmpty()) {
+            sameAlbum
+        } else {
+            val tapped = artistListOf(null, credit)
+                .map { it.lowercase() }
+                .filter { it.isNotBlank() && it != "unknown artist" }
+                .toSet()
+            sameAlbum.filter { row ->
+                tapped.isEmpty() ||
+                    artistListOf(null, effectiveArtistName(row))
+                        .any { it.lowercase() in tapped }
+            }.ifEmpty { sameAlbum }
+        }
+        return com.slotify.app.library.albumTracksInOrder(filtered)
+    }
+
+    /** Start a metaplaylist session: exclusive queue, audio-first, O(k) top-up. */
+    fun playMetaplay(metaplayId: String) {
+        val item = metaplayManager.find(metaplayId) ?: return
+        scope.launch { playMetaplayNow(item) }
+    }
+
+    private suspend fun playMetaplayNow(item: Metaplaylist) {
+        persistPlaybackProgress()
+        _isRadioMode.value = false
+        _radioLoudnessStatus.value = null
+        _radioLookaheadPaths.value = emptySet()
+        radioLookaheadJob?.cancel()
+        radioLookaheadJob = null
+        _activePlaylistId.value = null
+        librarySource = emptyList()
+        rebuildLibrarySourceIndex()
+        artistSession = null
+        removedFromQueue = emptySet()
+
+        if (metaplayManager.beginSession(item.id) == null) return
+        val start = metaplayManager.firstTrack(item, _playedKeys.value)
+        if (start == null) {
+            metaplayManager.endSession()
+            emit(
+                if (metaplayManager.resolveMemberLists(item).isEmpty()) {
+                    "MetaPlay \"${item.name}\" has no playable tracks"
+                } else {
+                    "MetaPlay \"${item.name}\" has no unplayed tracks"
+                },
+            )
+            return
+        }
+        queue = listOf(entryForLibraryTrack(start))
+        queueIndex = 0
+        publishQueue()
+        playAt(0)
+    }
+
+    /** O(k) refill after player.load — all walk logic lives in MetaplaylistManager. */
+    private fun topUpMetaplay() {
+        if (!metaplayManager.isActive) return
+        if (_activePlaylistId.value != null) return
+        if (queue.isEmpty()) return
+        val need = UP_NEXT_MIN_TRACKS - (queue.lastIndex - queueIndex)
+        if (need <= 0) return
+        val item = metaplayManager.find(metaplayManager.activeId.value ?: return) ?: return
+        val queuedPaths = queue.mapTo(HashSet()) { it.path }
+        var refill = metaplayManager.refill(
+            item = item,
+            count = need,
+            playedPaths = _playedKeys.value,
+            queuedPaths = queuedPaths,
+        )
+        if (refill.clearPlayedPaths.isNotEmpty()) {
+            _playedKeys.value = _playedKeys.value - refill.clearPlayedPaths
+            refill = metaplayManager.refill(
+                item = item,
+                count = need,
+                playedPaths = _playedKeys.value,
+                queuedPaths = queuedPaths,
+            )
+        }
+        if (refill.tracks.isEmpty()) return
+        queue = queue + refill.tracks.map { entryForLibraryTrack(it) }
+        publishQueue()
+        runCatching { recomputeSessionLoudnessMean() }
+        kickMetaplayLoudness()
+    }
+
+    /** Delegate MetaPlay loudness loop to [MetaplaylistManager] (not Radio’s job). */
+    private fun kickMetaplayLoudness() {
+        metaplayManager.kickLoudness(scope, metaplayLoudnessHost)
+    }
+
+    private fun clearMetaplaySession() {
+        metaplayManager.endSession() // also stops the manager’s loudness job
+    }
+
     fun setPlaylistRowMark(playlistId: String, trackKey: String, mark: RowMark?) {
         _playlists.value = _playlists.value.map { pl ->
             if (pl.id != playlistId) pl else pl.copy(
@@ -5592,6 +5829,7 @@ class AppState(
         }
         artistSession = null
         removedFromQueue = emptySet() // fresh queue session — removals no longer apply
+        clearMetaplaySession()
         // Playlists always get a full materialized queue so Up Next shows every
         // remaining track (at least UP_NEXT_MIN_TRACKS when the playlist is long enough).
         // Artist-mode history-only applies to artist/library sessions, not
@@ -6013,7 +6251,7 @@ class AppState(
             val startIndex = playable.indices.random()
             playLibrary(playable, startIndex)
             scope.launch(Dispatchers.Default) {
-                runCatching { recomputeRadioProfile() }
+                runCatching { recomputeSessionLoudnessMean() }
             }
             emit(
                 if (resetPlayed) "Radio mode · played reset for today"
@@ -6097,7 +6335,7 @@ class AppState(
                         val stored = runCatching {
                             loudnessStore.putTrack(path, r)
                             runCatching { fingerprintsStore.ensure(path) }
-                            recomputeRadioProfile()
+                            recomputeSessionLoudnessMean()
                         }.isSuccess
                         if (stored) {
                             progressed = true
@@ -6222,6 +6460,7 @@ class AppState(
     private suspend fun playLibraryNow(tracks: List<LocalTrack>, fromIndex: Int, enableRadio: Boolean) {
         persistPlaybackProgress()
         _activePlaylistId.value = null
+        clearMetaplaySession()
         val mode = _playbackMode.value
         // Tracks view (and any full library queue) IS Radio mode — lookahead
         // loudness must start even when the user never presses the Radio button.
@@ -6404,6 +6643,7 @@ class AppState(
      * Marks are applied in [playAt] only (not while building the list).
      */
     private fun topUpShufflePlaylist(pool: List<String>) {
+        if (metaplayManager.isActive) return // metaplay owns list-of-lists top-up
         if (_playbackMode.value != PlaybackMode.SHUFFLE) return
         if (queue.isEmpty()) return
         val need = UP_NEXT_MIN_TRACKS - (queue.lastIndex - queueIndex)
@@ -6608,7 +6848,11 @@ class AppState(
                 ?.find { Matcher.trackKey(it.remote) == entry.trackKey }
                 ?.match?.local?.filePath
         }
-        if (path != null) _playedKeys.value = _playedKeys.value + path
+        if (path != null) {
+            val already = path in _playedKeys.value
+            _playedKeys.value = _playedKeys.value + path
+            metaplayManager.markListMemberPlayed(path, wasAlreadyPlayed = already)
+        }
     }
 
     private fun playAt(index: Int, seekToMs: Long = 0L) {
@@ -6632,7 +6876,10 @@ class AppState(
         // (sharded store; never parse the whole library file here).
         kickPlaybackMetadata(entry)
         topUpShufflePlaylist(currentSourceKeys())
+        topUpMetaplay()
         kickRadioLookahead()
+        // MetaPlay: analyse queued ~10 for loudness after the first track loads.
+        if (metaplayManager.isActive) kickMetaplayLoudness()
         // Keep artist-mode Up Next stocked as the playhead moves.
         if (_playbackMode.value.isArtistMode() && _activePlaylistId.value == null) {
             prefillArtistUpcoming()
@@ -6686,7 +6933,11 @@ class AppState(
      * Updates [loudnessBar] for the volume-row status.
      */
     private fun applyLoudnessToPlayer(path: String) {
+        // Library-window sessions (Radio or MetaPlay) share SESSION_LOUDNESS_ID mean;
+        // a playlist owns its own mean. Without a mean, Recommended boost is 0.
         val radioActive = _isRadioMode.value && _activePlaylistId.value == null
+        val metaActive = metaplayManager.isActive && _activePlaylistId.value == null
+        val sessionMean = radioActive || metaActive
         fun chipOrNull(track: TrackLoudness?): Int? =
             if (_settings.value.showLoudnessChips) track?.chip0_99 else null
 
@@ -6695,7 +6946,7 @@ class AppState(
             _loudnessBar.value = LoudnessBar(
                 balanceOff = balanceOff,
                 chip0_99 = chipOrNull(loudnessStore.track(path)),
-                radioMode = radioActive,
+                radioMode = sessionMean,
             )
         }
         if (!supportsLoudnessBalance()) {
@@ -6719,10 +6970,10 @@ class AppState(
             neutral()
             return
         }
-        // Playlist mean when a playlist owns the queue; Radio uses its own
-        // library-window mean (library play has no active playlist id).
+        // Playlist mean when a playlist owns the queue; Radio/MetaPlay use the
+        // library-window mean under SESSION_LOUDNESS_ID (no active playlist id).
         val mean = when {
-            radioActive -> playlistMeanLufs(RADIO_LOUDNESS_ID)
+            sessionMean -> playlistMeanLufs(SESSION_LOUDNESS_ID)
             else -> _activePlaylistId.value?.let { playlistMeanLufs(it) }
         }
         val boost = when (track.correction) {
@@ -6764,7 +7015,7 @@ class AppState(
             limiting = limiting,
             thresholdDb = threshold,
             chip0_99 = chipOrNull(track),
-            radioMode = radioActive,
+            radioMode = sessionMean,
         )
     }
 
@@ -6886,19 +7137,26 @@ class AppState(
     }
 
     /**
-     * Radio mean over analysed library-queue tracks (skip-if-analysed already
-     * stored). Drives Recommended boost while [RADIO_LOUDNESS_ID] owns the mean.
+     * Mean over the active library-window session (Radio or MetaPlay) or
+     * fallback full library. Drives Recommended boost under [SESSION_LOUDNESS_ID].
      */
-    private fun recomputeRadioProfile() {
-        if (!_isRadioMode.value) return
-        val source = librarySource.ifEmpty { _library.value.filter { it.mark == null } }
-        val paths = source.map { it.filePath }.distinct()
+    private fun recomputeSessionLoudnessMean() {
+        val meta = metaplayManager.isActive
+        if (!_isRadioMode.value && !meta) return
+        val paths: List<String> = if (meta) {
+            // MetaPlay: mean of the live queue (current + upcoming members).
+            queue.map { it.path }.distinct()
+        } else {
+            librarySource.ifEmpty { _library.value.filter { it.mark == null } }
+                .map { it.filePath }
+                .distinct()
+        }
         if (paths.isEmpty()) return
         val lufs = paths.mapNotNull { loudnessStore.track(it)?.integratedLufs }
         val mean = radioMeanLufs(lufs) ?: return
         runCatching {
             loudnessStore.putPlaylist(
-                id = RADIO_LOUDNESS_ID,
+                id = SESSION_LOUDNESS_ID,
                 meanLufs = mean,
                 analysedCount = lufs.size,
                 totalMembers = paths.size,

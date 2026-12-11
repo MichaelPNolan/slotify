@@ -35,7 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.slotify.app.data.MetaplayMode
 import com.slotify.app.metadata.currentLyricLine
 import com.slotify.app.metadata.parseSyncedLyrics
 import com.slotify.app.playback.PlaybackMode
@@ -57,11 +60,20 @@ fun PlayerBar(state: AppState) {
     val nowPlaying by state.nowPlaying.collectAsState()
     val snapshot by state.player.snapshot.collectAsState()
     val playbackMode by state.playbackMode.collectAsState()
+    val activeMetaplayId by state.activeMetaplayId.collectAsState()
+    val metaplaylists by state.metaplaylists.collectAsState()
     val queueView by state.queueView.collectAsState()
     val previousDisabled by state.previousDisabled.collectAsState()
     val metaRevision by state.metadataStore.revision.collectAsState()
     val waveformData by state.waveformData.collectAsState()
     val now = nowPlaying ?: return
+
+    // While a MetaPlay session owns the queue: fold/linear/shuffle only
+    // (no artist Shuffle-2 / Shuffle-*).
+    val activeMetaplay = remember(activeMetaplayId, metaplaylists) {
+        metaplaylists.find { it.id == activeMetaplayId }
+    }
+    val metaplayMode = activeMetaplay?.mode
 
     var seekValue by remember { mutableStateOf<Float?>(null) }
     var showQueue by remember { mutableStateOf(false) }
@@ -142,14 +154,51 @@ fun PlayerBar(state: AppState) {
             )
             Spacer(Modifier.width(4.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                IconButton(onClick = { state.cyclePlaybackMode() }, modifier = Modifier.size(40.dp)) {
-                    if (playbackMode == PlaybackMode.LINEAR) {
-                        // Two non-crossing lines: clearly "straight / not shuffled".
-                        Box(modifier = Modifier.semantics { contentDescription = "Mode: linear" }) {
+                IconButton(
+                    onClick = {
+                        val metaId = activeMetaplayId
+                        if (metaplayMode != null && metaId != null) {
+                            state.cycleMetaplayMode(metaId)
+                        } else {
+                            state.cyclePlaybackMode()
+                        }
+                    },
+                    modifier = Modifier.size(40.dp),
+                ) {
+                    when {
+                        metaplayMode == MetaplayMode.FOLD_LINEAR -> Box(
+                            modifier = Modifier.semantics { contentDescription = "Mode: fold linear" },
+                        ) {
+                            FoldCraneIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+
+                        metaplayMode == MetaplayMode.FOLD_SHUFFLE -> Box(
+                            modifier = Modifier.semantics { contentDescription = "Mode: fold shuffle" },
+                        ) {
+                            // Same crane, different colour — fold shuffle vs fold linear.
+                            FoldCraneIcon(tint = MaterialTheme.colorScheme.tertiary)
+                        }
+
+                        metaplayMode == MetaplayMode.LINEAR -> Box(
+                            modifier = Modifier.semantics { contentDescription = "Mode: linear" },
+                        ) {
                             LinearModeIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                    } else {
-                        Box {
+
+                        metaplayMode == MetaplayMode.SHUFFLE -> Icon(
+                            Icons.Default.Shuffle,
+                            contentDescription = "Mode: shuffle",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+
+                        playbackMode == PlaybackMode.LINEAR -> {
+                            // Two non-crossing lines: clearly "straight / not shuffled".
+                            Box(modifier = Modifier.semantics { contentDescription = "Mode: linear" }) {
+                                LinearModeIcon(tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+
+                        else -> Box {
                             Icon(
                                 Icons.Default.Shuffle,
                                 contentDescription = when (playbackMode) {
@@ -231,6 +280,61 @@ private fun LinearModeIcon(tint: Color) {
             strokeWidth = stroke,
             cap = StrokeCap.Round,
         )
+    }
+}
+
+/**
+ * Origami paper-crane glyph for MetaPlay fold modes.
+ * Fold linear uses neutral tint; fold shuffle uses a different colour (caller).
+ */
+@Composable
+private fun FoldCraneIcon(tint: Color) {
+    Canvas(modifier = Modifier.size(24.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = 1.6.dp.toPx()
+
+        // Body diamond (folded paper center)
+        val body = Path().apply {
+            moveTo(w * 0.48f, h * 0.38f)
+            lineTo(w * 0.72f, h * 0.55f)
+            lineTo(w * 0.48f, h * 0.78f)
+            lineTo(w * 0.28f, h * 0.55f)
+            close()
+        }
+        drawPath(body, color = tint, style = Stroke(width = stroke))
+
+        // Left wing fold
+        val wing = Path().apply {
+            moveTo(w * 0.48f, h * 0.42f)
+            lineTo(w * 0.12f, h * 0.28f)
+            lineTo(w * 0.30f, h * 0.58f)
+        }
+        drawPath(wing, color = tint, style = Stroke(width = stroke))
+
+        // Right wing fold
+        val wingR = Path().apply {
+            moveTo(w * 0.52f, h * 0.42f)
+            lineTo(w * 0.90f, h * 0.26f)
+            lineTo(w * 0.68f, h * 0.58f)
+        }
+        drawPath(wingR, color = tint, style = Stroke(width = stroke))
+
+        // Head / beak
+        val head = Path().apply {
+            moveTo(w * 0.48f, h * 0.38f)
+            lineTo(w * 0.38f, h * 0.16f)
+            lineTo(w * 0.54f, h * 0.32f)
+        }
+        drawPath(head, color = tint, style = Stroke(width = stroke))
+
+        // Tail
+        val tail = Path().apply {
+            moveTo(w * 0.52f, h * 0.72f)
+            lineTo(w * 0.78f, h * 0.90f)
+            lineTo(w * 0.58f, h * 0.76f)
+        }
+        drawPath(tail, color = tint, style = Stroke(width = stroke))
     }
 }
 

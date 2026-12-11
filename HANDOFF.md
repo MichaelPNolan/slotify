@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory `MEMORY.md` under MiMoCode’s data dir; this file is the **in-repo** distilled copy so a fresh clone is enough.
 
-**Branch / release line:** **`0.4.0`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.4.0`). Older lines: `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.4.1`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.4.0` until `0.4.1` is pushed). Older lines: `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.4.0` — keep it in step with the branch when cutting a new line.
+**`VERSION` file:** `0.4.1` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
 
 ---
 
-## Catch-up on this station (branch `0.4.0`)
+## Catch-up on this station (branch `0.4.1`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.4.0...origin/0.4.0  (new line; dirty worktree is normal until first commit)
+git status -sb          # expect: ## 0.4.1 (new line; dirty worktree is normal until first commit)
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -30,7 +30,8 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.4.0`** — this line: cut from the `0.3.9` tip (`f6ea087`) after landofoz delete, metadata package + canonical path key, artist/wiki/tag-seed rules, reject-album persistence, and Find-other-bio retry. **Open:** Android Tracks/Radio playback — first-track start delay, mode-button jank, same-track restart at end (Linux desktop responsive).
+- **`0.4.1`** — this line: cut from the `0.4.0` tip (`e4f9d84`) after Radio Up Next O(k) `pickUpNextTracks`, playback watchdog/ANR Next async, loudness IO+200ms gap, lock-screen keep-alive. **Open:** phone retest of Radio Up Next + lock-screen (Linux desktop responsive).
+- **`0.4.0`** — cut from the `0.3.9` tip (`f6ea087`) after landofoz delete, metadata package + canonical path key, artist/wiki/tag-seed rules, reject-album persistence, and Find-other-bio retry. **Open (superseded on 0.4.1 for Radio fill):** Android Tracks/Radio playback — first-track start delay, mode-button jank, same-track restart at end (Linux desktop responsive).
 - **`0.3.9`** — cut from the `0.3.8` tip (`efad21f`) after S8 metadata architecture (foundation `MetadataManager` + normalize + Settings sources list, provider port off landofoz, dual-store shard/sidecar persistence, backdrop art priority, artist photo picker; `com.landofoz` still on disk pending matrix).
 - **`0.3.8`** — cut from the `0.3.7` tip (`b95a8d5`) after S7a/S7b YouTube coordinator extraction, 1:1 track→artist JSON, keep-existing rematch, Manual Hold labels, Thai Find-album routing, and track-list tap/info-panel fixes.
 - **`0.3.7`** — cut from the `0.3.6` tip (`a916fc2`) after S6 UI section split (Settings sections + Library chrome as view-only private composables); S1–S5 landed on `0.3.3`–`0.3.6`.
