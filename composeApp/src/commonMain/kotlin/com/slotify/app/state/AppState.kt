@@ -2,8 +2,6 @@ package com.slotify.app.state
 
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
-import com.slotify.app.data.AppFiles
-import com.slotify.app.data.AlbumMetaStore
 import com.slotify.app.data.Metaplaylist
 import com.slotify.app.data.MetaplayMember
 import com.slotify.app.data.MetaplayMemberKind
@@ -36,8 +34,6 @@ import com.slotify.app.metadata.formatEmptyFields
 import com.slotify.app.metadata.isMissingArtistName
 import com.slotify.app.metadata.missingEmptyFields
 import com.slotify.app.metadata.MusicMetaService
-import com.slotify.app.metadata.AlbumCreditsFetcher
-import com.slotify.app.metadata.MetadataHttpClient
 import com.slotify.app.metadata.artworkProviderOf
 import com.slotify.app.metadata.isCompilationAlbumName
 import com.slotify.app.metadata.looksThai
@@ -102,9 +98,7 @@ import com.slotify.app.playback.initialMode
 import com.slotify.app.playback.isArtistMode
 import com.slotify.app.playback.primaryArtistName
 import com.slotify.app.playback.splitArtistList
-import com.slotify.app.spotify.parseSpotifyPlaylistId
 import com.slotify.app.spotify.PublicPlaylistHit
-import com.slotify.app.spotify.SpotifyPublicSearch
 import com.slotify.app.youtube.YoutubeSearchResult
 import com.slotify.app.youtube.YoutubeSource
 import com.slotify.app.youtube.createYoutubeSource
@@ -232,21 +226,11 @@ class AppState(
     private val scanner: LibraryScanner = createLibraryScanner(),
     private val coverArtReader: CoverArtReader = createCoverArtReader(),
     val player: AudioPlayer = createAudioPlayer(),
-    val spotify: SpotifyPort? = null,
     val youtube: YoutubeSource = createYoutubeSource(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
 
     // ── Flows ────────────────────────────────────────────────────────
-
-    /** Convenience views over the (optional) Spotify port — never null for the UI. */
-    val spotifyStatus: StateFlow<SpotifyStatus> =
-        spotify?.status ?: MutableStateFlow(SpotifyStatus.DISCONNECTED)
-    val spotifyDisplayName: StateFlow<String?> =
-        spotify?.displayName ?: MutableStateFlow(null)
-    /** Last Spotify connection/import failure — shown persistently in Settings. */
-    val spotifyError: StateFlow<String?> =
-        spotify?.lastError ?: MutableStateFlow(null)
 
     private val _settings = MutableStateFlow(repository.loadSettings().let {
         if (it.libraryRoots.isEmpty()) it.copy(libraryRoots = emptyList()) else it
@@ -456,87 +440,26 @@ class AppState(
         },
     )
 
-    // ── Album notes / credits (own store: album_meta.json) ─────────
-    private val albumMetaStore = AlbumMetaStore(
-        read = { AppFiles.readTextOrNull(AppRepository.ALBUM_META_FILE) },
-        write = { s -> AppFiles.writeText(AppRepository.ALBUM_META_FILE, s) },
-        now = { nowEpochMs() },
-    )
-    private val albumCreditsFetcher = AlbumCreditsFetcher(
-        http = MetadataHttpClient(
-            userAgent = "Slotify/0.4.2 (local music player; album credits)",
-            timeoutMs = 8_000,
-            maxRetries = 1,
-        ),
+    // ── Album notes / credits (T63.2 → AlbumMetaCoordinator) ─────────
+
+    private val albumMeta = AlbumMetaCoordinator(
+        scope = scope,
+        emit = { emit(it) },
         discogsToken = { _settings.value.discogsToken },
     )
-    private val _albumMetaRevision = MutableStateFlow(0)
-    val albumMetaRevision: StateFlow<Int> = _albumMetaRevision.asStateFlow()
-    private val _albumMetaStatus = MutableStateFlow<String?>(null)
-    val albumMetaStatus: StateFlow<String?> = _albumMetaStatus.asStateFlow()
-    private var albumMetaJob: Job? = null
+
+    /** Bumped after a successful album-meta fetch (AlbumMetaDialog). */
+    val albumMetaRevision: StateFlow<Int> = albumMeta.revision
+    val albumMetaStatus: StateFlow<String?> = albumMeta.status
 
     /** Cached album notes/credits (lowercase artist|album key). */
     fun albumMetaFor(artist: String, album: String): com.slotify.app.data.AlbumMeta? =
-        albumMetaStore.get(artist, album)
+        albumMeta.get(artist, album)
 
-    /**
-     * Fetch album date/notes/credits from MusicBrainz + Discogs into
-     * [album_meta.json]. Second press cancels. Never overwrites track shards.
-     */
-    fun fetchAlbumMeta(artist: String, album: String) {
-        val running = albumMetaJob
-        if (running?.isActive == true) {
-            running.cancel()
-            _albumMetaStatus.value = null
-            emit("Album fetch cancelled")
-            return
-        }
-        albumMetaJob = scope.launch {
-            _albumMetaStatus.value = "Fetching album notes & credits…"
-            try {
-                val existing = albumMetaStore.get(artist, album)
-                // Reuse source ids when already known (skip search).
-                val result = albumCreditsFetcher.fetch(artist, album)
-                if (result == null) {
-                    _albumMetaStatus.value = null
-                    emit("No album credits found for “$album”")
-                    return@launch
-                }
-                val merged = result.copy(
-                    musicbrainzReleaseId = result.musicbrainzReleaseId.ifBlank {
-                        existing?.musicbrainzReleaseId.orEmpty()
-                    },
-                    discogsReleaseId = result.discogsReleaseId.ifBlank {
-                        existing?.discogsReleaseId.orEmpty()
-                    },
-                )
-                albumMetaStore.put(merged)
-                _albumMetaRevision.value++
-                _albumMetaStatus.value = null
-                val n = merged.credits.size
-                emit(
-                    buildString {
-                        append("Album meta · ")
-                        if (merged.released.isNotBlank()) append(merged.released).append(" · ")
-                        append("$n credit(s)")
-                        if (merged.notes.isNotBlank()) append(" · notes")
-                    },
-                )
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _albumMetaStatus.value = null
-                emit("Album fetch failed: ${e.message ?: "network error"}")
-            }
-        }
-    }
+    fun fetchAlbumMeta(artist: String, album: String) = albumMeta.fetch(artist, album)
 
     /** Artist photos + album covers for Library Artist/Album browse views. */
     val browseArtStore = appBrowseArtStore()
-    private val _browseArtRevision = MutableStateFlow(0)
-    /** Bumped when a browse-art fetch lands so list rows can recompose. */
-    val browseArtRevision: StateFlow<Int> = _browseArtRevision.asStateFlow()
 
     private val _metadataBatchStatus = MutableStateFlow<String?>(null)
     /** In-flight playlist metadata backfill (info panel progress). */
@@ -1492,474 +1415,59 @@ class AppState(
         scope.launch { reloadCoverArt(current) }
     }
 
-    // ── Library Artist view: browse art (artist photo / album cover) ──
+    // ── Browse art (T63.3 → BrowseArtCoordinator) ────────────────────
+    // Store stays here for rename (`browseArtStore.moveArtist`); lookup logic
+    // and status/revision live on the coordinator.
 
-    /** Cached URL for [artist], or null. Ignores notFound when a real URL is stored. */
-    fun artistPhotoUrl(artist: String): String? {
-        val entry = browseArtStore.artist(artist) ?: return null
-        return entry.url?.takeIf { isUsableArtistPhotoUrl(it) }
-    }
+    private val browseArt = BrowseArtCoordinator(
+        scope = scope,
+        store = browseArtStore,
+        musicMeta = musicMeta,
+        metadataStore = metadataStore,
+        coverArtReader = coverArtReader,
+        emit = { emit(it) },
+        host = BrowseArtCoordinator.Host(
+            showMessage = { showMessage(it) },
+            libraryTracks = { _library.value },
+            effectiveAlbumName = { t -> effectiveAlbumName(t) },
+        ),
+    )
 
-    /** Cached artist bio / summary, or null. */
-    fun artistBio(artist: String): String? =
-        browseArtStore.artist(artist)?.bio?.takeIf { it.isNotBlank() }
+    /** Bumped when a browse-art fetch lands so list rows can recompose. */
+    val browseArtRevision: StateFlow<Int> = browseArt.revision
+    val artistLookupStatus: StateFlow<String?> = browseArt.artistLookupStatus
+    val artistLookupTarget: StateFlow<String?> = browseArt.artistLookupTarget
 
-    /** Live status line for artist photo/bio lookup (null = idle). */
-    private val _artistLookupStatus = MutableStateFlow<String?>(null)
-    val artistLookupStatus: StateFlow<String?> = _artistLookupStatus.asStateFlow()
-    /** Artist name with an in-flight lookup — UI greys only *this* artist’s button. */
-    private val _artistLookupTarget = MutableStateFlow<String?>(null)
-    val artistLookupTarget: StateFlow<String?> = _artistLookupTarget.asStateFlow()
-    private var artistLookupInFlight = false
-    private var artistLookupJob: kotlinx.coroutines.Job? = null
-    /** Bumped when a new explicit lookup replaces an in-flight one. */
-    private var artistLookupGen = 0
+    fun artistPhotoUrl(artist: String): String? = browseArt.artistPhotoUrl(artist)
 
-    /** Cached album cover URL, or null. Accepts http(s) and local `file://`. */
+    fun artistBio(artist: String): String? = browseArt.artistBio(artist)
+
     fun albumArtUrl(artist: String, album: String): String? =
-        browseArtStore.album(artist, album)?.takeIf { !it.notFound }?.url
-            ?.takeIf { isUsableAlbumArtUrl(it) }
+        browseArt.albumArtUrl(artist, album)
 
-    /**
-     * Image sources attached to [track] for the album-view **Set Album**
-     * picker: directory-sidecar remote URL, TrackMetadata artwork URL(s),
-     * the on-disk `.cover.jpg`, and imported embedded/sidecar bytes
-     * (`file://` via [importLocalBrowseArt]). Deduped, stable order.
-     */
-    suspend fun collectAlbumArtCandidates(track: LocalTrack): List<String> {
-        val out = LinkedHashSet<String>()
-        val path = runCatching {
-            com.slotify.app.data.resolveSymlinkTarget(track.filePath)
-        }.getOrDefault(track.filePath).ifBlank { track.filePath }
+    suspend fun collectAlbumArtCandidates(track: LocalTrack): List<String> =
+        browseArt.collectAlbumArtCandidates(track)
 
-        // Explicit per-song sidecar remote URL (external collections).
-        runCatching {
-            val f = java.io.File(path)
-            val dir = f.parentFile ?: return@runCatching null
-            readDirectorySidecar(dir)?.songs?.get(f.name)?.artworkUrl
-        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
+    fun setAlbumArt(artist: String, album: String, url: String) =
+        browseArt.setAlbumArt(artist, album, url)
 
-        // Provider URLs already stored for this file (canonical path key).
-        metadataStore.get(canonicalTrackKey(track.filePath))?.artworkUrl
-            ?.takeIf { it.isNotBlank() }
-            ?.let { out.add(it) }
-
-        // On-disk cover cache next to the audio file.
-        runCatching {
-            val cover = com.slotify.app.metadata.artworkCacheFileFor(path)
-            if (cover.isFile && cover.length() > 0L) "file://${cover.absolutePath}" else null
-        }.getOrNull()?.let { out.add(it) }
-
-        // Sidecar / embedded / cover bytes → browse-cache file:// (may equal cover).
-        val bytes = withContext(Dispatchers.IO) {
-            runCatching {
-                resolveSongArtwork(path) { p -> coverArtReader.readArt(p) }
-            }.getOrNull()
-        }
-        if (bytes != null && bytes.isNotEmpty()) {
-            importLocalBrowseArt("set-album:$path", bytes)?.let { out.add(it) }
-        }
-
-        return out.filter { isUsableAlbumArtUrl(it) }
-    }
-
-    /**
-     * Pin a user-chosen image as the browse album cover. `ensureAlbumArt`
-     * will not overwrite a stored URL on later visits.
-     */
-    fun setAlbumArt(artist: String, album: String, url: String) {
-        if (artist.isBlank() || album.isBlank() || url.isBlank()) return
-        if (!isUsableAlbumArtUrl(url)) {
-            showMessage("That image can’t be used as album art")
-            return
-        }
-        browseArtStore.putAlbum(
-            artist = artist,
-            album = album,
-            entry = BrowseArtEntry(url = url, provider = "manual", notFound = false),
-            trackKeys = libraryTrackKeysForAlbum(artist, album),
-        )
-        _browseArtRevision.value++
-        showMessage("Album art updated")
-    }
-
-    /** Song keys under this artist (library index) for artists.json. */
-    private fun libraryTrackKeysForArtist(artist: String): List<String> {
-        val name = artist.trim()
-        if (name.isEmpty()) return emptyList()
-        return _library.value
-            .filter { it.displayArtist.equals(name, ignoreCase = true) }
-            .map { "lib:${it.filePath}" }
-            .distinct()
-    }
-
-    /** Song keys for this artist+album (library index) for albums.json. */
-    private fun libraryTrackKeysForAlbum(artist: String, album: String): List<String> {
-        val a = artist.trim()
-        val al = album.trim()
-        if (a.isEmpty() || al.isEmpty()) return emptyList()
-        return _library.value.filter { t ->
-            t.displayArtist.equals(a, ignoreCase = true) &&
-                (effectiveAlbumName(t) ?: t.album ?: "").equals(al, ignoreCase = true)
-        }.map { "lib:${it.filePath}" }.distinct()
-    }
-
-    /**
-     * Fetch artist photo + bio once (Last.fm → Wikipedia → Deezer — **no MusicBrainz**).
-     * Negative results are cached; status line reports start / source / outcome.
-     *
-     * [cycleBio] — when a bio already exists, skip the source that produced it
-     * (and any already tried this cycle) so **Find other bio** gets a different
-     * provider. Full cycle spent → still avoid the current source on restart.
-     * Photo-only passes pass [cycleBio]=false and leave the stored bio alone.
-     *
-     * **Never replaces a good photo with a blank/placeholder URL** (Last.fm
-     * default avatars, empty `#text`). [force] retries network but still keeps
-     * a previously stored usable image if the new fetch has none.
-     */
     fun ensureArtistLookup(
         artist: String,
         force: Boolean = false,
         cycleBio: Boolean = false,
-    ) {
-        val name = artist.trim()
-        if (name.isEmpty() || name.equals("Unknown artist", ignoreCase = true)) return
-        val cached = browseArtStore.artist(name)
-        val prevPhoto = cached?.url?.takeIf { isUsableArtistPhotoUrl(it) }
-        val needPhoto = force || prevPhoto == null && cached?.notFound != true
-        val needBio = cycleBio || cached == null ||
-            (cached.bio.isNullOrBlank() && !cached.bioNotFound)
-        if (!needPhoto && !needBio) {
-            // Keep the last outcome line — do not wipe a success/failure report.
-            return
-        }
-        val explicit = cycleBio || force
-        // Soft auto-fetch: skip if already running. Explicit Find other bio /
-        // Find photo: cancel the in-flight job and start fresh (was a silent no-op).
-        if (artistLookupInFlight && !explicit) return
-        if (explicit) {
-            artistLookupJob?.cancel()
-        }
-        artistLookupInFlight = true
-        val gen = ++artistLookupGen
-        _artistLookupTarget.value = name
+    ) = browseArt.ensureArtistLookup(artist, force, cycleBio)
 
-        val allBio = musicMeta.bioSourceOrder().toSet()
-        val currentBioSource = cached?.bioSource?.takeIf { it in allBio }
-        val triedBefore = cached?.bioTriedSources?.toSet().orEmpty().intersect(allBio)
-        // First cycle pass: prefer a *different* provider than the one that
-        // wrote the current bio (and any already tried this cycle).
-        val skipBioFirstPass = when {
-            // Photo-only: never touch the stored bio.
-            !needBio -> allBio
-            cycleBio -> {
-                val skip = triedBefore + setOfNotNull(currentBioSource)
-                if (skip.size >= allBio.size) setOfNotNull(currentBioSource) else skip
-            }
-            else -> emptySet()
-        }
-        val cycleLabel = if (cycleBio && needBio) " · other bio source" else ""
-        _artistLookupStatus.value =
-            "Looking up “$name” · Last.fm · Wikipedia · Wikidata · Deezer$cycleLabel…"
+    fun ensureArtistPhoto(artist: String) = browseArt.ensureArtistPhoto(artist)
 
-        artistLookupJob = scope.launch {
-            try {
-                var lookup = musicMeta.fetchArtistLookup(
-                    name,
-                    forceRefresh = force,
-                    skipBioSources = skipBioFirstPass,
-                    onProgress = { step ->
-                        if (gen == artistLookupGen) {
-                            _artistLookupStatus.value = "Looking up “$name” · $step…"
-                        }
-                    },
-                )
-                // Cycle with no alternate bio (e.g. only Wikipedia had text, we
-                // skipped it, Last.fm empty) → re-run the **full** bio chain so
-                // Wikipedia can return a music-scored page (Cake band, not dessert).
-                if (cycleBio && needBio && lookup.bio.isNullOrBlank()) {
-                    if (gen == artistLookupGen) {
-                        _artistLookupStatus.value =
-                            "Looking up “$name” · bio: retry all sources…"
-                    }
-                    val retry = musicMeta.fetchArtistLookup(
-                        name,
-                        forceRefresh = true,
-                        skipBioSources = emptySet(),
-                        skipPhotoSources = emptySet(), // photo already handled on pass 1 if any
-                        onProgress = { step ->
-                            if (gen == artistLookupGen) {
-                                _artistLookupStatus.value = "Looking up “$name” · $step…"
-                            }
-                        },
-                    )
-                    // Merge: prefer retry bio; keep pass-1 photo if retry has none.
-                    lookup = retry.copy(
-                        bio = retry.bio ?: lookup.bio,
-                        bioSource = retry.bioSource ?: lookup.bioSource,
-                        photoUrl = retry.photoUrl ?: lookup.photoUrl,
-                        photoSource = retry.photoSource ?: lookup.photoSource,
-                        bioSourcesTried = (lookup.bioSourcesTried + retry.bioSourcesTried).toSet(),
-                        photoSourcesTried = (lookup.photoSourcesTried + retry.photoSourcesTried).toSet(),
-                    )
-                }
-                if (gen != artistLookupGen) return@launch // superseded by a newer click
-                val prev = cached ?: BrowseArtEntry()
-                val newPhoto = lookup.photoUrl?.takeIf { isUsableArtistPhotoUrl(it) }
-                // Keep prev photo unless the new one is a real usable image.
-                val mergedUrl = newPhoto ?: prevPhoto
-                val hasPhoto = mergedUrl != null
-                val mergedTriedBio = (prev.bioTriedSources + lookup.bioSourcesTried)
-                    .distinct()
-                    .let { list ->
-                        // Full pass done (hit or every source spent) → reset cycle.
-                        if (list.toSet().containsAll(musicMeta.bioSourceOrder())) {
-                            emptyList()
-                        } else {
-                            list
-                        }
-                    }
-                // On a bio cycle, a non-null hit **replaces** the old text.
-                // Miss keeps the previous bio only after the retry pass too.
-                // After Reject (bioNotFound), never resurrect the old wrong bio
-                // unless this pass actually fetched a new one.
-                val rejected = prev.bioNotFound && prev.bio.isNullOrBlank()
-                val nextBioText = when {
-                    cycleBio && lookup.bio != null -> lookup.bio
-                    rejected && lookup.bio != null -> lookup.bio
-                    rejected -> null
-                    else -> lookup.bio ?: prev.bio
-                }
-                val nextBioSource = when {
-                    cycleBio && lookup.bio != null -> lookup.bioSource
-                    rejected && lookup.bio != null -> lookup.bioSource
-                    rejected -> null
-                    else -> lookup.bioSource ?: prev.bioSource
-                }
-                val stored = browseArtStore.putArtist(
-                    name,
-                    prev.copy(
-                        url = mergedUrl,
-                        provider = when {
-                            newPhoto != null ->
-                                lookup.photoSource
-                                    ?: artworkProviderOf(newPhoto)
-                                    ?: hostProvider(newPhoto)
-                            else -> prev.provider.takeIf { hasPhoto } ?: prev.provider
-                        },
-                        notFound = !hasPhoto,
-                        bio = nextBioText,
-                        bioSource = nextBioSource,
-                        bioNotFound = when {
-                            lookup.bio != null || nextBioText != null -> false
-                            rejected -> true // keep reject sticky until a real hit
-                            else -> prev.bio.isNullOrBlank()
-                        },
-                        bioTriedSources = mergedTriedBio,
-                    ).copy(fetchedAtEpochMs = 0L),
-                    trackKeys = libraryTrackKeysForArtist(name),
-                )
-                _browseArtRevision.value++
-                val photoVia = stored.provider ?: "provider"
-                val bioVia = stored.bioSource ?: "Wikipedia"
-                val nextBio = musicMeta.bioSourceOrder()
-                    .firstOrNull { it !in stored.bioTriedSources.toSet() }
-                val outcome = when {
-                    cycleBio && lookup.bio != null && prev.bio != lookup.bio ->
-                        "Bio via $bioVia (replaced previous)"
-                    cycleBio && lookup.bio != null ->
-                        "Bio via $bioVia (same source — try Reject bio then Find other)"
-                    hasPhoto && !stored.bio.isNullOrBlank() ->
-                        "Photo via $photoVia · bio via $bioVia"
-                    hasPhoto && stored.bioTriedSources.isNotEmpty() && nextBio != null ->
-                        "Photo via $photoVia · no other bio — Find other bio tries $nextBio"
-                    hasPhoto ->
-                        "Photo via $photoVia · no bio (Last.fm key may need Pro · Wikipedia miss)"
-                    !stored.bio.isNullOrBlank() ->
-                        "Bio via $bioVia · no photo"
-                    stored.bioTriedSources.isNotEmpty() && nextBio != null ->
-                        "No bio yet — Find other bio tries $nextBio next · photo sources left: " +
-                            musicMeta.photoSourceOrder()
-                                .filterNot { it in lookup.photoSourcesTried }
-                                .joinToString(" · ")
-                                .ifEmpty { "none" }
-                    else ->
-                        "No artist info — Last.fm key may need Pro · Wikipedia/Wikidata/Deezer had nothing"
-                }
-                if (gen == artistLookupGen) {
-                    _artistLookupStatus.value = outcome
-                    emit(outcome)
-                }
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                if (gen == artistLookupGen) {
-                    _artistLookupStatus.value = null
-                }
-                throw e
-            } catch (e: Exception) {
-                if (gen == artistLookupGen) {
-                    _artistLookupStatus.value = "Artist lookup failed — try again"
-                    emit("Artist lookup failed — try again")
-                }
-            } finally {
-                if (gen == artistLookupGen) {
-                    artistLookupInFlight = false
-                    _artistLookupTarget.value = null
-                }
-            }
-        }
-    }
+    fun rejectArtistBio(artist: String) = browseArt.rejectArtistBio(artist)
 
-    /** List-row auto-fetch: soft cache only (no force). */
-    fun ensureArtistPhoto(artist: String) = ensureArtistLookup(artist, force = false)
+    fun setArtistPhoto(artist: String, url: String) = browseArt.setArtistPhoto(artist, url)
 
-    /**
-     * Dismiss a **wrong** bio (false match — wrong person/object) without
-     * touching the photo. Sets [BrowseArtEntry.bioNotFound] so the next
-     * auto-fetch does **not** immediately reload the same bad page; only an
-     * explicit **Find other bio** (`cycleBio`) searches again.
-     * Lives in the full-bio dialog (tap bio → Reject bio).
-     */
-    fun rejectArtistBio(artist: String) {
-        val name = artist.trim()
-        if (name.isEmpty()) return
-        val cached = browseArtStore.artist(name) ?: return
-        if (cached.bio.isNullOrBlank()) return
-        browseArtStore.putArtist(
-            name,
-            cached.copy(
-                bio = null,
-                bioSource = null,
-                // Block soft auto-repull of the same wrong page.
-                bioNotFound = true,
-                bioTriedSources = emptyList(),
-                fetchedAtEpochMs = 0L,
-            ),
-            trackKeys = cached.trackKeys.ifEmpty { libraryTrackKeysForArtist(name) },
-        )
-        _browseArtRevision.value++
-        _artistLookupStatus.value =
-            "Bio rejected — auto-fetch will skip it · Find other bio for another match"
-        showMessage("Bio rejected — use Find other bio")
-    }
+    suspend fun collectArtistArtCandidates(artist: String): List<String> =
+        browseArt.collectArtistArtCandidates(artist)
 
-    /**
-     * Pin a user-chosen image as the Library artist photo (bio area).
-     * Survives later lookups — provider force-refresh keeps a usable stored photo.
-     */
-    fun setArtistPhoto(artist: String, url: String) {
-        if (artist.isBlank() || url.isBlank()) return
-        if (!isUsableArtistPhotoUrl(url)) {
-            showMessage("That image can’t be used as an artist photo")
-            return
-        }
-        val name = artist.trim()
-        val prev = browseArtStore.artist(name) ?: BrowseArtEntry()
-        browseArtStore.putArtist(
-            name,
-            prev.copy(url = url, provider = "manual", notFound = false),
-            trackKeys = libraryTrackKeysForArtist(name),
-        )
-        _browseArtRevision.value++
-        _artistLookupStatus.value = "Photo set from library art"
-        showMessage("Artist photo updated")
-    }
-
-    /**
-     * Images under this artist that can fill the bio photo: album browse
-     * covers, track metadata art, and sidecar/embedded/cover bytes (via
-     * [collectAlbumArtCandidates] on a sample of tracks).
-     */
-    suspend fun collectArtistArtCandidates(artist: String): List<String> {
-        val name = artist.trim()
-        if (name.isEmpty()) return emptyList()
-        val out = LinkedHashSet<String>()
-        val tracks = _library.value.filter {
-            it.displayArtist.equals(name, ignoreCase = true)
-        }
-        for (t in tracks) {
-            val album = effectiveAlbumName(t) ?: t.album
-            if (!album.isNullOrBlank() && !album.equals("Unknown album", ignoreCase = true)) {
-                albumArtUrl(name, album)?.let { out.add(it) }
-            }
-            metadataStore.get(canonicalTrackKey(t.filePath))?.artworkUrl
-                ?.takeIf { it.isNotBlank() }
-                ?.let { out.add(it) }
-        }
-        // Local bytes (embedded / sidecar / .cover.jpg) for a bounded sample.
-        for (t in tracks.take(12)) {
-            collectAlbumArtCandidates(t).forEach { out.add(it) }
-        }
-        return out.filter { isUsableAlbumArtUrl(it) || isUsableArtistPhotoUrl(it) }
-    }
-
-    /**
-     * Album cover for a browse row:
-     * 1. art already on any track’s TrackMetadata (no I/O)
-     * 2. embedded / sidecar / `.cover.jpg` next to a track file (local bytes)
-     * 3. provider query once (CAA / iTunes / Deezer)
-     */
-    fun ensureAlbumArt(artist: String, album: String, sampleTracks: List<LocalTrack>) {
-        val title = album.trim()
-        if (title.isEmpty() || title.equals("Unknown album", ignoreCase = true)) return
-        val fromTracks = sampleTracks.firstNotNullOfOrNull { t ->
-            metadataStore.get(canonicalTrackKey(t.filePath))?.artworkUrl
-        }
-        if (fromTracks != null) {
-            val existing = browseArtStore.album(artist, title)
-            if (existing?.url == fromTracks) return
-            browseArtStore.putAlbum(
-                artist,
-                title,
-                BrowseArtEntry(url = fromTracks, provider = "track"),
-                trackKeys = libraryTrackKeysForAlbum(artist, title),
-            )
-            _browseArtRevision.value++
-            return
-        }
-        val cached = browseArtStore.album(artist, title)
-        if (cached != null && (cached.url != null || cached.notFound)) return
-        scope.launch {
-            // Local embedded / sidecar / cover.jpg before any network.
-            val localBytes = withContext(Dispatchers.IO) {
-                sampleTracks.firstNotNullOfOrNull { t ->
-                    val path = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
-                    runCatching {
-                        com.slotify.app.metadata.resolveSongArtwork(path) { p ->
-                            coverArtReader.readArt(p)
-                        }
-                    }.getOrNull()
-                }
-            }
-            if (localBytes != null) {
-                val localUrl = importLocalBrowseArt(
-                    "album:${BrowseArtStore.normalizeArtist(artist)}:${title.lowercase()}",
-                    localBytes,
-                )
-                if (localUrl != null) {
-                    browseArtStore.putAlbum(
-                        artist,
-                        title,
-                        BrowseArtEntry(url = localUrl, provider = "local"),
-                        trackKeys = libraryTrackKeysForAlbum(artist, title),
-                    )
-                    _browseArtRevision.value++
-                    return@launch
-                }
-            }
-            val url = musicMeta.fetchAlbumArt(title, artist)
-            browseArtStore.putAlbum(
-                artist,
-                title,
-                BrowseArtEntry(
-                    url = url,
-                    provider = artworkProviderOf(url) ?: url?.let { hostProvider(it) },
-                    notFound = url == null,
-                ),
-                trackKeys = libraryTrackKeysForAlbum(artist, title),
-            )
-            _browseArtRevision.value++
-        }
-    }
+    fun ensureAlbumArt(artist: String, album: String, sampleTracks: List<LocalTrack>) =
+        browseArt.ensureAlbumArt(artist, album, sampleTracks)
 
     /**
      * After [player.load]: resolve this track’s sidecar metadata (one shard
@@ -2236,18 +1744,6 @@ class AppState(
                 artist = artist,
                 album = album,
             )
-        }
-    }
-
-    private fun hostProvider(url: String): String? {
-        val host = url.substringAfter("://", "").substringBefore('/').lowercase()
-        return when {
-            "last.fm" in host || "lastfm" in host -> "lastfm"
-            "wikipedia.org" in host -> "wikipedia"
-            "wikimedia.org" in host -> "wikimedia"
-            "wikidata.org" in host -> "wikidata"
-            "deezer" in host -> "deezer"
-            else -> null
         }
     }
 
@@ -2574,19 +2070,7 @@ class AppState(
      */
     val zipImportStatus: StateFlow<String?> = _zipImportStatus.asStateFlow()
 
-    private val _playlistSearchResults = MutableStateFlow<List<PublicPlaylistHit>>(emptyList())
-    /** Public Spotify playlist hits for the current search query. */
-    val playlistSearchResults: StateFlow<List<PublicPlaylistHit>> =
-        _playlistSearchResults.asStateFlow()
-
-    private val _playlistSearchStatus = MutableStateFlow<String?>(null)
-    val playlistSearchStatus: StateFlow<String?> = _playlistSearchStatus.asStateFlow()
-
-    private val _playlistSearchRunning = MutableStateFlow(false)
-    val playlistSearchRunning: StateFlow<Boolean> = _playlistSearchRunning.asStateFlow()
-
-    /** In-flight public search — cancelled when the user presses Search again. */
-    private var playlistSearchJob: Job? = null
+    // playlistSearch* re-exported from spotifyFetch (T63.1)
 
     private val _nowPlaying = MutableStateFlow<NowPlaying?>(null)
     val nowPlaying: StateFlow<NowPlaying?> = _nowPlaying.asStateFlow()
@@ -3291,6 +2775,44 @@ class AppState(
     /** Absolute private path for yt-dlp `cookiefile` (null = unauthenticated). */
     fun youtubeCookiesPathForYtDlp(): String? = youtubeFetch.cookiesPathForYtDlp()
 
+    // ── Spotify fetch slice (T63.1) ──────────────────────────────────
+    // Slice ownership: SpotifyFetchCoordinator. AppState keeps the public
+    // API, importStatus, and the same StateFlow instances.
+
+    private val spotifyFetch = SpotifyFetchCoordinator(
+        scope = scope,
+        emit = { emit(it) },
+        host = SpotifyFetchCoordinator.Host(
+            setImportStatus = { line -> _importStatus.value = line },
+            adoptUrlPlaylist = { playlist, progress ->
+                _playlists.value = mergePlaylists(_playlists.value, listOf(playlist))
+                // Pull portable pins for this id (if exported to Music/Slotify)
+                // before rematch — search import alone is fuzzy-only.
+                mergePortablePinsForPlaylist(playlist.id)
+                repository.savePlaylists(_playlists.value)
+                progress(
+                    "Imported \"${playlist.name}\" " +
+                        "(${playlist.remote.tracks.size} tracks); matching…",
+                )
+                matchPlaylist(playlist.id)
+                val after = _playlists.value.firstOrNull { it.id == playlist.id } ?: playlist
+                val matched = after.resolvedTracks.count { it.match != null }
+                progress(
+                    "Imported \"${after.name}\" " +
+                        "($matched/${after.resolvedTracks.size} matched)",
+                )
+                emit("Imported \"${after.name}\"")
+                openPlaylist(playlist.id)
+            },
+        ),
+    )
+
+    /** Public Spotify playlist hits for the current search query. */
+    val playlistSearchResults: StateFlow<List<PublicPlaylistHit>> =
+        spotifyFetch.playlistSearchResults
+    val playlistSearchStatus: StateFlow<String?> = spotifyFetch.playlistSearchStatus
+    val playlistSearchRunning: StateFlow<Boolean> = spotifyFetch.playlistSearchRunning
+
     // ── Library ──────────────────────────────────────────────────────
 
     /**
@@ -3538,228 +3060,14 @@ class AppState(
         }
     }
 
-    // ── Spotify ──────────────────────────────────────────────────────
+    // ── Spotify (façades over SpotifyFetchCoordinator) ───────────────
+    // Public search + embed URL import only — Web API connect was removed.
 
-    fun connectOAuth(clientId: String, awaitCode: suspend (String) -> String) {
-        val sp = spotify ?: run {
-            emit("Spotify is not available in this build")
-            return
-        }
-        if (clientId.isBlank()) {
-            emit("Enter your Spotify client ID first (see Settings help)")
-            return
-        }
-        updateSettings { it.copy(spotifyClientId = clientId) }
-        scope.launch {
-            sp.connectWithOAuth(clientId, awaitCode)
-                .onSuccess { emit("Connected to Spotify") }
-                .onFailure { emit("Spotify login failed: ${it.message}") }
-        }
-    }
+    fun searchPublicPlaylists(query: String) = spotifyFetch.searchPublicPlaylists(query)
 
-    fun connectCookie(spDc: String) {
-        val sp = spotify ?: run {
-            emit("Spotify is not available in this build")
-            return
-        }
-        if (spDc.isBlank()) {
-            emit("Paste the sp_dc cookie value first")
-            return
-        }
-        scope.launch {
-            sp.connectWithCookie(spDc)
-                .onSuccess { emit("Connected to Spotify via session cookie") }
-                .onFailure { emit("Cookie login failed: ${it.message}") }
-        }
-    }
+    fun clearPlaylistSearch() = spotifyFetch.clearPlaylistSearch()
 
-    /**
-     * Probe the local Floorp/Firefox `sp_dc` cookie and surface whether it
-     * can be used for private-playlist embed imports. Full OAuth-style
-     * connect is secondary: Spotify's web token exchange is CDN-blocked from
-     * this network, so URL paste does not require a "connected" state.
-     */
-    fun connectWithBrowserSession() {
-        scope.launch {
-            val cookie = readBrowserSpDcCookie()
-            if (cookie.isNullOrBlank()) {
-                emit("No Spotify session cookie found in Floorp/Firefox — public playlist URLs still work")
-                return@launch
-            }
-            // Verify the cookie is still valid for embed (private playlists).
-            val probe = runCatching {
-                com.slotify.app.spotify.SpotifyEmbedSource().importPlaylist(
-                    playlistId = "37i9dQZF1DXcBWIGoYBM5M",
-                    spDcCookie = cookie,
-                )
-            }
-            probe.onSuccess { p ->
-                emit("Browser session cookie ready (${cookie.take(4)}…${cookie.takeLast(2)}) — ${p.name} embed OK")
-            }.onFailure { e ->
-                emit("Browser session cookie found but embed probe failed: ${e.message}")
-            }
-        }
-    }
-
-    fun disconnectSpotify() {
-        scope.launch {
-            spotify?.disconnect()
-            emit("Disconnected from Spotify")
-        }
-    }
-
-    /**
-     * Import all Spotify playlists, then match them against the local library.
-     * [replaceExisting] = true replaces the whole list (Refresh); false merges
-     * imported playlists into any already present (used after a URL import so
-     * a full Refresh doesn't wipe pasted playlists).
-     */
-    fun importFromSpotify(replaceExisting: Boolean = false) {
-        val sp = spotify ?: run {
-            emit("Spotify is not available in this build")
-            return
-        }
-        scope.launch {
-            _importStatus.value = "Starting import…"
-            val result = runCatching {
-                sp.importAllPlaylists { line -> _importStatus.value = line }
-            }
-            result.onSuccess { imported ->
-                if (imported.isEmpty()) {
-                    _importStatus.value = "No playlists found"
-                    return@launch
-                }
-                // Merge by default so playlists pulled in via a pasted URL
-                // (which may not appear in /v1/me/playlists) survive a Refresh.
-                _playlists.value = if (replaceExisting) {
-                    imported
-                } else {
-                    mergePlaylists(_playlists.value, imported)
-                }
-                repository.savePlaylists(_playlists.value)
-                _importStatus.value = "Imported ${imported.size} playlist(s); matching…"
-                rematchAll()
-                _importStatus.value = "Imported ${imported.size} playlist(s)"
-                emit("Imported ${imported.size} playlist(s)")
-            }.onFailure { e ->
-                _importStatus.value = "Import failed: ${e.message}"
-            }
-        }
-    }
-
-    /**
-     * Search public Spotify playlists by free-text (artist, genre, …).
-     * Results are metadata only; pick one to import via the embed path.
-     *
-     * Pressing Search while a run is in progress **cancels** the old job and
-     * starts over with the current field text (button never greys out).
-     */
-    fun searchPublicPlaylists(query: String) {
-        val q = query.trim()
-        if (q.isEmpty()) {
-            playlistSearchJob?.cancel()
-            playlistSearchJob = null
-            _playlistSearchResults.value = emptyList()
-            _playlistSearchStatus.value = null
-            _playlistSearchRunning.value = false
-            return
-        }
-        // Supersede any in-flight search with the new query.
-        playlistSearchJob?.cancel()
-        val job = scope.launch {
-            _playlistSearchRunning.value = true
-            _playlistSearchStatus.value = "Searching public playlists for “$q”…"
-            try {
-                val outcome = SpotifyPublicSearch().searchPlaylists(q, limit = 20)
-                if (!isActive) return@launch
-                val notes = outcome.engineNotes.joinToString(" · ")
-                _playlistSearchResults.value = outcome.hits
-                _playlistSearchStatus.value = when {
-                    outcome.hits.isNotEmpty() ->
-                        "${outcome.hits.size} public playlist(s) — tap Import"
-                    outcome.allFailed ->
-                        "Search failed — $notes"
-                    outcome.enginesFailed > 0 && outcome.hits.isEmpty() ->
-                        "No results — $notes"
-                    else ->
-                        "No public playlists for “$q” — $notes"
-                }
-            } catch (e: CancellationException) {
-                // Replaced by a newer Search press — leave UI to the new job.
-                throw e
-            } catch (e: Throwable) {
-                if (!isActive) return@launch
-                val msg = e.message ?: e::class.simpleName ?: "unknown error"
-                _playlistSearchResults.value = emptyList()
-                _playlistSearchStatus.value = when {
-                    msg.contains("timeout", ignoreCase = true) ||
-                        msg.contains("timed out", ignoreCase = true) ->
-                        "Search timed out — press Search to retry “$q”"
-                    else -> "Search failed: $msg"
-                }
-            } finally {
-                if (isActive) {
-                    _playlistSearchRunning.value = false
-                }
-            }
-        }
-        playlistSearchJob = job
-    }
-
-    fun clearPlaylistSearch() {
-        playlistSearchJob?.cancel()
-        playlistSearchJob = null
-        _playlistSearchResults.value = emptyList()
-        _playlistSearchStatus.value = null
-        _playlistSearchRunning.value = false
-    }
-
-    /**
-     * Import one playlist from a pasted open.spotify.com URL (or
-     * `spotify:playlist:…` URI). Metadata only — never audio.
-     *
-     * Uses the public embed page (works for public playlists with no login).
-     * When a Floorp/Firefox `sp_dc` cookie is present it is attached so
-     * private playlists resolve too. Does not require OAuth / Web API connect.
-     */
-    fun importFromSpotifyUrl(url: String) {
-        val playlistId = parseSpotifyPlaylistId(url)
-        if (playlistId == null) {
-            emit("Not a Spotify playlist — paste open.spotify.com/playlist/… or spotify:playlist:…")
-            return
-        }
-        scope.launch {
-            _importStatus.value = "Fetching playlist $playlistId…"
-            val cookie = readBrowserSpDcCookie()
-            val result = runCatching {
-                com.slotify.app.spotify.SpotifyEmbedSource().importPlaylist(
-                    playlistId = playlistId,
-                    spDcCookie = cookie,
-                ) { line -> _importStatus.value = line }
-            }
-            result.onSuccess { playlist ->
-                _playlists.value = mergePlaylists(_playlists.value, listOf(playlist))
-                // Pull portable pins for this id (if exported to Music/Slotify)
-                // before rematch — search import alone is fuzzy-only.
-                mergePortablePinsForPlaylist(playlist.id)
-                repository.savePlaylists(_playlists.value)
-                _importStatus.value =
-                    "Imported \"${playlist.name}\" (${playlist.remote.tracks.size} tracks); matching…"
-                matchPlaylist(playlist.id)
-                val after = _playlists.value.firstOrNull { it.id == playlist.id } ?: playlist
-                val matched = after.resolvedTracks.count { it.match != null }
-                _importStatus.value =
-                    "Imported \"${after.name}\" ($matched/${after.resolvedTracks.size} matched)"
-                emit("Imported \"${after.name}\"")
-                // Drop search hits so the list doesn’t stay stale after import.
-                clearPlaylistSearch()
-                openPlaylist(playlist.id)
-            }.onFailure { e ->
-                _importStatus.value = "Import failed: ${e.message}"
-                emit("Playlist import failed: ${e.message}")
-            }
-        }
-    }
+    fun importFromSpotifyUrl(url: String) = spotifyFetch.importFromUrl(url)
 
     /**
      * Merge pins for [playlistId] from `Music/Slotify/manual_links.json`

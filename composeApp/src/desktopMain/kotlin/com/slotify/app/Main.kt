@@ -7,10 +7,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.window.application
-import com.slotify.app.data.AppFiles
-import com.slotify.app.spotify.JsonFileTokenStorage
 import com.slotify.app.state.AppState
-import com.slotify.app.state.createSpotifyPort
 import com.slotify.app.ui.App
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -423,8 +420,7 @@ private fun readNetWmPid(dpy: Pointer?, wid: Int, pidAtom: Int): Int? {
 
 private fun createAppState(): AppState {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val spotify = createSpotifyPort(JsonFileTokenStorage(AppFiles.dataDirPath()), scope)
-    val state = AppState(spotify = spotify, scope = scope)
+    val state = AppState(scope = scope)
 
     if (System.getenv("SLOTIFY_DEMO") == "1") {
         val demoDir = File(System.getProperty("user.home"), "slotify-demo-music")

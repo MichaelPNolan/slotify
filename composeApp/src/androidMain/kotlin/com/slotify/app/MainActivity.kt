@@ -25,9 +25,7 @@ import com.slotify.app.platform.youtubeCookiesPicker
 import android.provider.DocumentsContract
 import android.os.Environment
 import java.io.File
-import com.slotify.app.spotify.JsonFileTokenStorage
 import com.slotify.app.state.AppState
-import com.slotify.app.state.createSpotifyPort
 import com.slotify.app.ui.App
 import com.slotify.app.youtube.initYoutubeRuntime
 import kotlinx.coroutines.CompletableDeferred
@@ -155,8 +153,7 @@ class MainActivity : ComponentActivity() {
     private fun rememberAppState(): AppState {
         return appState ?: run {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            val spotify = createSpotifyPort(JsonFileTokenStorage(filesDir.absolutePath), scope)
-            AppState(spotify = spotify, scope = scope).also { appState = it }
+            AppState(scope = scope).also { appState = it }
         }
     }
 

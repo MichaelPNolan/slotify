@@ -24,12 +24,11 @@ expect fun createHttpClient(): HttpClient
 /**
  * JSON + timeout configuration shared by every platform actual of
  * [createHttpClient]. Mirrors Parachord's `installSharedPlugins` minus the
- * plugins Slotify has no dependency for (logging) or no need for (retry,
- * auth — auth headers are applied per-request by `SpotifyClient`).
+ * plugins Slotify has no dependency for (logging) or no need for (retry, auth —
+ * auth is wired per-client where needed).
  *
- * `expectSuccess = false` so callers (e.g. the Spotify token endpoints and
- * the rate-limit gate) can inspect non-2xx statuses instead of having Ktor
- * throw before they classify the response.
+ * `expectSuccess = false` so callers can inspect non-2xx statuses instead of
+ * having Ktor throw before they classify the response.
  */
 fun HttpClientConfig<*>.installSharedConfig() {
     install(ContentNegotiation) {

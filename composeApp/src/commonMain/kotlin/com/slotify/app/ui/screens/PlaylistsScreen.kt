@@ -65,7 +65,6 @@ import com.slotify.app.data.Metaplaylist
 import com.slotify.app.platform.readClipboardText
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
-import com.slotify.app.state.SpotifyStatus
 import kotlinx.coroutines.launch
 
 @Composable
@@ -174,8 +173,6 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
     val playlists = allPlaylists.filterNot { it.trashed }
     val trashed = allPlaylists.filter { it.trashed }
     val importStatus by state.importStatus.collectAsState()
-    val spotifyStatus by state.spotifyStatus.collectAsState()
-    val spotifyName by state.spotifyDisplayName.collectAsState()
     val activePlaylistId by state.activePlaylistId.collectAsState()
     val shuffle by state.shuffleEnabled.collectAsState()
     val playerSnap by state.player.snapshot.collectAsState()
@@ -303,8 +300,6 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
                         val hint = clipboardHint
                         when {
                             hint != null -> Text(hint, color = MaterialTheme.colorScheme.error)
-                            spotifyStatus == SpotifyStatus.CONNECTED ->
-                                Text("Paste (button or Ctrl+V) · Import adds just this playlist")
                             else ->
                                 Text("Public playlists work without login")
                         }
@@ -452,24 +447,13 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
             }
 
             val status = importStatus
-            when {
-                status != null -> {
-                    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                        if (status.startsWith("Importing") || status.startsWith("Starting")) {
-                            Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        }
+            if (status != null) {
+                Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    Text(status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                    if (status.startsWith("Importing") || status.startsWith("Starting")) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
-                }
-
-                spotifyStatus == SpotifyStatus.CONNECTED -> {
-                    Text(
-                        text = "Connected as ${spotifyName ?: "you"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                    )
                 }
             }
         } else if (playlists.isEmpty()) {
