@@ -92,6 +92,25 @@ class LibraryGroupsTest {
     }
 
     @Test
+    fun artistCaseVariantsMergeIntoOneGroup() {
+        val groups = groupLibraryByArtist(
+            listOf(
+                track("/p/1.mp3", "One", "A Perfect Circle", "Amotive", 1),
+                track("/p/2.mp3", "Two", "A perfect circle", "Amotive", 2),
+                track("/p/3.mp3", "Three", "A PERFECT CIRCLE", "Thirteenth Step", 1),
+                track("/q/1.mp3", "Other", "Queen", "Jazz", 1),
+            ),
+        )
+        assertEquals(listOf("A Perfect Circle", "Queen"), groups.map { it.name })
+        val apc = groups.first { it.name.equals("a perfect circle", ignoreCase = true) }
+        assertEquals(3, apc.trackCount)
+        // Display prefers the spelling with more capitals on a frequency tie.
+        assertEquals("A Perfect Circle", pickArtistDisplayName(
+            listOf("A perfect circle", "A Perfect Circle", "A perfect circle"),
+        ))
+    }
+
+    @Test
     fun friendsTokenStrippedFromArtistFanOut() {
         val groups = groupLibraryByArtist(
             listOf(track("/f/1.mp3", "Song", "John and Friends", null)),

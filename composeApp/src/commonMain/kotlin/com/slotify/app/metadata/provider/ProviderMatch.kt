@@ -39,4 +39,17 @@ object ProviderMatch {
 
     fun trackMatches(title: String, artist: String, candTitle: String, candArtist: String): Boolean =
         titleMatches(title, candTitle) && artistMatches(artist, candArtist)
+
+    /** Album acceptance: title match + artist match (either may be empty). */
+    fun albumMatches(
+        album: String,
+        artist: String,
+        candAlbum: String,
+        candArtist: String,
+    ): Boolean {
+        val titleOk = titleMatches(album, candAlbum)
+        if (artist.isBlank()) return titleOk
+        if (!titleOk) return false
+        return artistMatches(artist, candArtist)
+    }
 }

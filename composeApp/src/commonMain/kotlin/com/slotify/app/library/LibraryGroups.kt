@@ -53,23 +53,60 @@ fun expandArtistCredits(tracks: List<LocalTrack>): List<LocalTrack> =
  * Group [tracks] by display artist, then by album, for the Library Artist view.
  * Dedupes by [fileIdentity] so a symlink + real path (or a double-scanned
  * path) never produces two rows. Multi-artist credits fan out (track shows
- * under each artist). Artists/albums sort A→Z with Unknown last;
- * tracks keep track-number order when present, else title. Pure — no I/O.
+ * under each artist). **Artist keys are case-insensitive** so tags like
+ * “A Perfect Circle” and “A perfect circle” merge into one row; the display
+ * name prefers the most common spelling (then the one with more capitals).
+ * Artists/albums sort A→Z with Unknown last; tracks keep track-number order
+ * when present, else title. Pure — no I/O.
  */
 fun groupLibraryByArtist(tracks: List<LocalTrack>): List<ArtistGroup> {
-    val byArtist = expandArtistCredits(tracks.distinctBy { it.fileIdentity() })
-        .groupBy { it.displayArtist }
+    val expanded = expandArtistCredits(tracks.distinctBy { it.fileIdentity() })
+    // Group by lowercase — capitalization variants are one artist.
+    val byArtist = expanded.groupBy { it.displayArtist.trim().lowercase() }
     return byArtist
-        .map { (artist, artistTracks) ->
+        .map { (_, artistTracks) ->
+            val displayName = pickArtistDisplayName(artistTracks.map { it.displayArtist })
             val albums = artistTracks
                 .groupBy { it.album?.takeIf { a -> a.isNotBlank() } ?: UNKNOWN_ALBUM }
                 .map { (albumName, albumTracks) ->
                     AlbumGroup(name = albumName, tracks = albumTracks.sortedWith(trackOrder()))
                 }
                 .sortedWith(albumOrder())
-            ArtistGroup(name = artist, tracks = artistTracks, albums = albums)
+            ArtistGroup(name = displayName, tracks = artistTracks, albums = albums)
         }
         .sortedWith(artistOrder())
+}
+
+/**
+ * Display spelling for a case-variant artist group: prefer title-like
+ * casing (“A Perfect Circle”), then most frequent spelling, then length.
+ * Case variants are already one group (lowercase key).
+ */
+fun pickArtistDisplayName(spellings: List<String>): String {
+    val cleaned = spellings.map { it.trim() }.filter { it.isNotEmpty() }
+    if (cleaned.isEmpty()) return UNKNOWN_ARTIST
+    val counts = cleaned.groupingBy { it }.eachCount()
+    return counts.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { titleCaseScore(it.key) }
+                .thenByDescending { it.value }
+                .thenByDescending { it.key.length },
+        )
+        .first()
+        .key
+}
+
+/** Higher = more title-like: mixed case with several capitals beats ALL CAPS and all-lower. */
+private fun titleCaseScore(name: String): Int {
+    val letters = name.filter { it.isLetter() }
+    if (letters.isEmpty()) return 0
+    val upper = letters.count { it.isUpperCase() }
+    val lower = letters.count { it.isLowerCase() }
+    return when {
+        upper > 0 && lower > 0 -> 10 + upper
+        upper > 0 && lower == 0 -> 1 // ALL CAPS
+        else -> 0
+    }
 }
 
 /** Single album’s tracks in play order (shared with album detail). */

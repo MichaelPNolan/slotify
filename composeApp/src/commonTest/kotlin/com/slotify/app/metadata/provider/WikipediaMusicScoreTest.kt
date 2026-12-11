@@ -49,4 +49,24 @@ class WikipediaMusicScoreTest {
         )
         assertTrue(isMusicPageScoreAcceptable(score), "score=$score")
     }
+
+    @Test
+    fun shortExactNameBeatsLongerNameContainingQuery() {
+        // Query “Bush”: the band article (primary name Bush) must outrank Kate Bush.
+        val kate = musicRelevanceScore(
+            title = "Kate Bush",
+            text = "Kate Bush is an English singer, songwriter and musician…",
+            query = "Bush",
+        )
+        val band = musicRelevanceScore(
+            title = "Bush (British band)",
+            text = "Bush are a British rock band formed in London…",
+            query = "Bush",
+        )
+        assertTrue(band > kate, "band=$band kate=$kate")
+        assertTrue(wikiTitleMatchesQueryPrimary("Bush (British band)", "Bush"))
+        assertTrue(wikiTitleMatchesQueryPrimary("Bush", "Bush"))
+        assertFalse(wikiTitleMatchesQueryPrimary("Kate Bush", "Bush"))
+        assertFalse(wikiTitleMatchesQueryPrimary("Catherine Bush", "Bush"))
+    }
 }

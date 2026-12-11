@@ -48,16 +48,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.data.MetaplayMemberKind
+import com.slotify.app.data.MetaplayMemberTracks
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.state.AppState
 import com.slotify.app.ui.CoverBackdrop
+import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
 import com.slotify.app.ui.playingRowCrystal
+import kotlin.time.Duration.Companion.seconds
+import androidx.compose.material.icons.filled.Info
 
 /**
- * Hierarchical metaplaylist detail — “Metaplaylist: <name>” header,
+ * Hierarchical metaplaylist detail — red name header (no prefix),
  * rotating triangles per member, playing-track reveal, search, + YouTube,
  * and the TrackInfoPanel (“i”) for metadata.
+ *
+ * Row taps (same as playlist detail): **one tap** selects + opens metadata
+ * for that track; **double tap within 1s** plays (or pause/resume if current).
  */
 @Composable
 fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
@@ -77,6 +84,12 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
     var expanded by remember(metaplayId) { mutableStateOf(setOf<String>()) }
     var searchTouch by remember(metaplayId) { mutableStateOf(0) }
     var infoTrack by remember(metaplayId) { mutableStateOf<LocalTrack?>(null) }
+    var albumMetaMember by remember(metaplayId) { mutableStateOf<MetaplayMemberTracks?>(null) }
+    /** One-tap select + open info; double-tap within 1s plays / pause-resumes. */
+    var pendingPlayPath by remember(metaplayId) { mutableStateOf<String?>(null) }
+    var pendingPlayMark by remember(metaplayId) {
+        mutableStateOf<kotlin.time.TimeSource.Monotonic.ValueTimeMark?>(null)
+    }
     val listState = rememberLazyListState()
 
     // Rebuild when members/library/playlists/filter change (resolve is sync).
@@ -136,9 +149,11 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
             }
             Column(modifier = Modifier.weight(1f)) {
+                // Red title = metaplaylist (no “Metaplaylist:” prefix — space).
                 Text(
-                    text = "Metaplaylist: ${mp?.name ?: "…"}",
+                    text = mp?.name ?: "…",
                     style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.error,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -298,6 +313,19 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
             return@Column
         }
 
+        albumMetaMember?.let { m ->
+            if (m.kind == MetaplayMemberKind.ALBUM) {
+                AlbumMetaDialog(
+                    state = state,
+                    artist = m.albumArtist ?: "",
+                    album = m.ref,
+                    onDismiss = { albumMetaMember = null },
+                )
+            } else {
+                albumMetaMember = null
+            }
+        }
+
         val q = filter.trim().lowercase()
         fun trackMatches(t: LocalTrack): Boolean {
             if (q.isEmpty()) return true
@@ -387,6 +415,19 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (member.kind == MetaplayMemberKind.ALBUM) {
+                            IconButton(
+                                onClick = { albumMetaMember = member },
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Icon(
+                                    Icons.Default.Info,
+                                    contentDescription = "Album notes and credits",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
                     }
 
                     if (open) {
@@ -395,23 +436,62 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
                                 val isCurrent = isActiveSession &&
                                     playPath != null &&
                                     playPath == track.filePath
+                                val isSelected = pendingPlayPath == track.filePath
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .then(
-                                            if (isCurrent) Modifier.playingRowCrystal()
-                                            else Modifier,
+                                            when {
+                                                isCurrent -> Modifier.playingRowCrystal()
+                                                isSelected -> Modifier.background(
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                                )
+                                                else -> Modifier
+                                            },
                                         )
                                         .padding(horizontal = 32.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    MarkChip(
+                                        mark = track.mark,
+                                        onClick = { state.cycleLibraryRowMark(track.filePath) },
+                                    )
+                                    Spacer(Modifier.width(6.dp))
                                     Text(
                                         text = "${i + 1}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.width(28.dp),
                                     )
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    // Whole title+artist block is tappable (fillMaxWidth) so
+                                    // taps work reliably on Android.
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable {
+                                                val mark = kotlin.time.TimeSource.Monotonic.markNow()
+                                                val force = pendingPlayPath == track.filePath &&
+                                                    pendingPlayMark != null &&
+                                                    (mark - pendingPlayMark!!) < 1.seconds
+                                                // Always select + open metadata on first contact.
+                                                pendingPlayPath = track.filePath
+                                                pendingPlayMark = mark
+                                                infoTrack = track
+                                                if (force) {
+                                                    pendingPlayPath = null
+                                                    pendingPlayMark = null
+                                                    if (isCurrent) {
+                                                        state.togglePlay()
+                                                    } else {
+                                                        state.playMetaplayTrack(metaplayId, track)
+                                                    }
+                                                }
+                                                // Idle (nothing playing): also start on first tap
+                                                // after opening info — matches “start immediately”.
+                                                // Deferred: only play on double-tap so info is visible.
+                                            }
+                                            .padding(vertical = 2.dp),
+                                    ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -420,7 +500,11 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                                fontWeight = if (isCurrent || isSelected) {
+                                                    FontWeight.Bold
+                                                } else {
+                                                    FontWeight.Normal
+                                                },
                                                 modifier = Modifier.weight(1f, fill = false),
                                             )
                                             // Same 0–99 chip as playlists / Library rows.

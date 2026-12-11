@@ -3,6 +3,7 @@ package com.slotify.app.state
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import com.slotify.app.data.AppFiles
+import com.slotify.app.data.AlbumMetaStore
 import com.slotify.app.data.Metaplaylist
 import com.slotify.app.data.MetaplayMember
 import com.slotify.app.data.MetaplayMemberKind
@@ -35,6 +36,8 @@ import com.slotify.app.metadata.formatEmptyFields
 import com.slotify.app.metadata.isMissingArtistName
 import com.slotify.app.metadata.missingEmptyFields
 import com.slotify.app.metadata.MusicMetaService
+import com.slotify.app.metadata.AlbumCreditsFetcher
+import com.slotify.app.metadata.MetadataHttpClient
 import com.slotify.app.metadata.artworkProviderOf
 import com.slotify.app.metadata.isCompilationAlbumName
 import com.slotify.app.metadata.looksThai
@@ -452,6 +455,82 @@ class AppState(
             com.slotify.app.metadata.mergeMetadataSourceStates(_settings.value.metadataSources)
         },
     )
+
+    // ── Album notes / credits (own store: album_meta.json) ─────────
+    private val albumMetaStore = AlbumMetaStore(
+        read = { AppFiles.readTextOrNull(AppRepository.ALBUM_META_FILE) },
+        write = { s -> AppFiles.writeText(AppRepository.ALBUM_META_FILE, s) },
+        now = { nowEpochMs() },
+    )
+    private val albumCreditsFetcher = AlbumCreditsFetcher(
+        http = MetadataHttpClient(
+            userAgent = "Slotify/0.4.2 (local music player; album credits)",
+            timeoutMs = 8_000,
+            maxRetries = 1,
+        ),
+        discogsToken = { _settings.value.discogsToken },
+    )
+    private val _albumMetaRevision = MutableStateFlow(0)
+    val albumMetaRevision: StateFlow<Int> = _albumMetaRevision.asStateFlow()
+    private val _albumMetaStatus = MutableStateFlow<String?>(null)
+    val albumMetaStatus: StateFlow<String?> = _albumMetaStatus.asStateFlow()
+    private var albumMetaJob: Job? = null
+
+    /** Cached album notes/credits (lowercase artist|album key). */
+    fun albumMetaFor(artist: String, album: String): com.slotify.app.data.AlbumMeta? =
+        albumMetaStore.get(artist, album)
+
+    /**
+     * Fetch album date/notes/credits from MusicBrainz + Discogs into
+     * [album_meta.json]. Second press cancels. Never overwrites track shards.
+     */
+    fun fetchAlbumMeta(artist: String, album: String) {
+        val running = albumMetaJob
+        if (running?.isActive == true) {
+            running.cancel()
+            _albumMetaStatus.value = null
+            emit("Album fetch cancelled")
+            return
+        }
+        albumMetaJob = scope.launch {
+            _albumMetaStatus.value = "Fetching album notes & credits…"
+            try {
+                val existing = albumMetaStore.get(artist, album)
+                // Reuse source ids when already known (skip search).
+                val result = albumCreditsFetcher.fetch(artist, album)
+                if (result == null) {
+                    _albumMetaStatus.value = null
+                    emit("No album credits found for “$album”")
+                    return@launch
+                }
+                val merged = result.copy(
+                    musicbrainzReleaseId = result.musicbrainzReleaseId.ifBlank {
+                        existing?.musicbrainzReleaseId.orEmpty()
+                    },
+                    discogsReleaseId = result.discogsReleaseId.ifBlank {
+                        existing?.discogsReleaseId.orEmpty()
+                    },
+                )
+                albumMetaStore.put(merged)
+                _albumMetaRevision.value++
+                _albumMetaStatus.value = null
+                val n = merged.credits.size
+                emit(
+                    buildString {
+                        append("Album meta · ")
+                        if (merged.released.isNotBlank()) append(merged.released).append(" · ")
+                        append("$n credit(s)")
+                        if (merged.notes.isNotBlank()) append(" · notes")
+                    },
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _albumMetaStatus.value = null
+                emit("Album fetch failed: ${e.message ?: "network error"}")
+            }
+        }
+    }
 
     /** Artist photos + album covers for Library Artist/Album browse views. */
     val browseArtStore = appBrowseArtStore()
@@ -1432,6 +1511,9 @@ class AppState(
     private val _artistLookupTarget = MutableStateFlow<String?>(null)
     val artistLookupTarget: StateFlow<String?> = _artistLookupTarget.asStateFlow()
     private var artistLookupInFlight = false
+    private var artistLookupJob: kotlinx.coroutines.Job? = null
+    /** Bumped when a new explicit lookup replaces an in-flight one. */
+    private var artistLookupGen = 0
 
     /** Cached album cover URL, or null. Accepts http(s) and local `file://`. */
     fun albumArtUrl(artist: String, album: String): String? =
@@ -1551,8 +1633,15 @@ class AppState(
             // Keep the last outcome line — do not wipe a success/failure report.
             return
         }
-        if (artistLookupInFlight) return
+        val explicit = cycleBio || force
+        // Soft auto-fetch: skip if already running. Explicit Find other bio /
+        // Find photo: cancel the in-flight job and start fresh (was a silent no-op).
+        if (artistLookupInFlight && !explicit) return
+        if (explicit) {
+            artistLookupJob?.cancel()
+        }
         artistLookupInFlight = true
+        val gen = ++artistLookupGen
         _artistLookupTarget.value = name
 
         val allBio = musicMeta.bioSourceOrder().toSet()
@@ -1573,28 +1662,35 @@ class AppState(
         _artistLookupStatus.value =
             "Looking up “$name” · Last.fm · Wikipedia · Wikidata · Deezer$cycleLabel…"
 
-        scope.launch {
+        artistLookupJob = scope.launch {
             try {
                 var lookup = musicMeta.fetchArtistLookup(
                     name,
                     forceRefresh = force,
                     skipBioSources = skipBioFirstPass,
                     onProgress = { step ->
-                        _artistLookupStatus.value = "Looking up “$name” · $step…"
+                        if (gen == artistLookupGen) {
+                            _artistLookupStatus.value = "Looking up “$name” · $step…"
+                        }
                     },
                 )
                 // Cycle with no alternate bio (e.g. only Wikipedia had text, we
                 // skipped it, Last.fm empty) → re-run the **full** bio chain so
                 // Wikipedia can return a music-scored page (Cake band, not dessert).
                 if (cycleBio && needBio && lookup.bio.isNullOrBlank()) {
-                    _artistLookupStatus.value = "Looking up “$name” · bio: retry all sources…"
+                    if (gen == artistLookupGen) {
+                        _artistLookupStatus.value =
+                            "Looking up “$name” · bio: retry all sources…"
+                    }
                     val retry = musicMeta.fetchArtistLookup(
                         name,
                         forceRefresh = true,
                         skipBioSources = emptySet(),
                         skipPhotoSources = emptySet(), // photo already handled on pass 1 if any
                         onProgress = { step ->
-                            _artistLookupStatus.value = "Looking up “$name” · $step…"
+                            if (gen == artistLookupGen) {
+                                _artistLookupStatus.value = "Looking up “$name” · $step…"
+                            }
                         },
                     )
                     // Merge: prefer retry bio; keep pass-1 photo if retry has none.
@@ -1607,6 +1703,7 @@ class AppState(
                         photoSourcesTried = (lookup.photoSourcesTried + retry.photoSourcesTried).toSet(),
                     )
                 }
+                if (gen != artistLookupGen) return@launch // superseded by a newer click
                 val prev = cached ?: BrowseArtEntry()
                 val newPhoto = lookup.photoUrl?.takeIf { isUsableArtistPhotoUrl(it) }
                 // Keep prev photo unless the new one is a real usable image.
@@ -1624,12 +1721,19 @@ class AppState(
                     }
                 // On a bio cycle, a non-null hit **replaces** the old text.
                 // Miss keeps the previous bio only after the retry pass too.
+                // After Reject (bioNotFound), never resurrect the old wrong bio
+                // unless this pass actually fetched a new one.
+                val rejected = prev.bioNotFound && prev.bio.isNullOrBlank()
                 val nextBioText = when {
                     cycleBio && lookup.bio != null -> lookup.bio
+                    rejected && lookup.bio != null -> lookup.bio
+                    rejected -> null
                     else -> lookup.bio ?: prev.bio
                 }
                 val nextBioSource = when {
                     cycleBio && lookup.bio != null -> lookup.bioSource
+                    rejected && lookup.bio != null -> lookup.bioSource
+                    rejected -> null
                     else -> lookup.bioSource ?: prev.bioSource
                 }
                 val stored = browseArtStore.putArtist(
@@ -1646,10 +1750,10 @@ class AppState(
                         notFound = !hasPhoto,
                         bio = nextBioText,
                         bioSource = nextBioSource,
-                        bioNotFound = if (lookup.bio != null || nextBioText != null) {
-                            false
-                        } else {
-                            prev.bio.isNullOrBlank()
+                        bioNotFound = when {
+                            lookup.bio != null || nextBioText != null -> false
+                            rejected -> true // keep reject sticky until a real hit
+                            else -> prev.bio.isNullOrBlank()
                         },
                         bioTriedSources = mergedTriedBio,
                     ).copy(fetchedAtEpochMs = 0L),
@@ -1663,6 +1767,8 @@ class AppState(
                 val outcome = when {
                     cycleBio && lookup.bio != null && prev.bio != lookup.bio ->
                         "Bio via $bioVia (replaced previous)"
+                    cycleBio && lookup.bio != null ->
+                        "Bio via $bioVia (same source — try Reject bio then Find other)"
                     hasPhoto && !stored.bio.isNullOrBlank() ->
                         "Photo via $photoVia · bio via $bioVia"
                     hasPhoto && stored.bioTriedSources.isNotEmpty() && nextBio != null ->
@@ -1680,17 +1786,25 @@ class AppState(
                     else ->
                         "No artist info — Last.fm key may need Pro · Wikipedia/Wikidata/Deezer had nothing"
                 }
-                _artistLookupStatus.value = outcome
-                emit(outcome)
+                if (gen == artistLookupGen) {
+                    _artistLookupStatus.value = outcome
+                    emit(outcome)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                _artistLookupStatus.value = null
+                if (gen == artistLookupGen) {
+                    _artistLookupStatus.value = null
+                }
                 throw e
             } catch (e: Exception) {
-                _artistLookupStatus.value = "Artist lookup failed — try again"
-                emit("Artist lookup failed — try again")
+                if (gen == artistLookupGen) {
+                    _artistLookupStatus.value = "Artist lookup failed — try again"
+                    emit("Artist lookup failed — try again")
+                }
             } finally {
-                artistLookupInFlight = false
-                _artistLookupTarget.value = null
+                if (gen == artistLookupGen) {
+                    artistLookupInFlight = false
+                    _artistLookupTarget.value = null
+                }
             }
         }
     }
@@ -1699,9 +1813,11 @@ class AppState(
     fun ensureArtistPhoto(artist: String) = ensureArtistLookup(artist, force = false)
 
     /**
-     * Dismiss the stored bio (wrong person / object) without touching the photo.
-     * Next **Find other bio** starts a fresh source cycle. Lives in the full-bio
-     * dialog so the header needs no extra button (screen space).
+     * Dismiss a **wrong** bio (false match — wrong person/object) without
+     * touching the photo. Sets [BrowseArtEntry.bioNotFound] so the next
+     * auto-fetch does **not** immediately reload the same bad page; only an
+     * explicit **Find other bio** (`cycleBio`) searches again.
+     * Lives in the full-bio dialog (tap bio → Reject bio).
      */
     fun rejectArtistBio(artist: String) {
         val name = artist.trim()
@@ -1713,15 +1829,17 @@ class AppState(
             cached.copy(
                 bio = null,
                 bioSource = null,
-                bioNotFound = false,
+                // Block soft auto-repull of the same wrong page.
+                bioNotFound = true,
                 bioTriedSources = emptyList(),
                 fetchedAtEpochMs = 0L,
             ),
             trackKeys = cached.trackKeys.ifEmpty { libraryTrackKeysForArtist(name) },
         )
         _browseArtRevision.value++
-        _artistLookupStatus.value = "Bio dismissed — Find other bio for another source"
-        showMessage("Bio dismissed")
+        _artistLookupStatus.value =
+            "Bio rejected — auto-fetch will skip it · Find other bio for another match"
+        showMessage("Bio rejected — use Find other bio")
     }
 
     /**
@@ -3208,35 +3326,38 @@ class AppState(
         }
         val partial = rootsOverride != null && rootsOverride.isNotEmpty()
         _scanStatus.value = "Scanning ${roots.size} folder(s)…"
-        _scanStatus.value = "Reading file tags…"
         // Throttle per-file progress: each StateFlow emit recomposes Settings +
-        // Library on Main. Unthrottled (2×/file) → ANR while tapping tabs (2026-12-07).
+        // Library on Main. Unthrottled (2×/file) → ANR while tapping tabs (2026-07).
         var lastProgressAt = 0L
-        val result = runCatching {
-            scanner.scan(roots) { line ->
-                val now = nowEpochMs()
-                if (now - lastProgressAt >= 150L || line.startsWith("Reading file tags (1/")) {
-                    lastProgressAt = now
-                    _scanStatus.value = line
-                }
+        fun progress(line: String, force: Boolean = false) {
+            val now = nowEpochMs()
+            if (force || now - lastProgressAt >= 150L) {
+                lastProgressAt = now
+                _scanStatus.value = line
             }
         }
-        result.onSuccess { tracks ->
-            _scanStatus.value = "Indexing ${tracks.size} file(s)…"
-            // Corrupt (quarantined) files stay out of the index; a replaced or
-            // fixed copy (size/mtime changed) rehabilitates and re-enters.
+        val result = runCatching {
+            scanner.scan(roots) { line ->
+                progress(line, force = line.startsWith("Reading file tags (1/"))
+            }
+        }
+        result.onFailure { e ->
+            setTransientScanStatus("Scan failed: ${e.message}", ttlMs = 8_000L)
+            return
+        }
+        val tracks = result.getOrNull().orEmpty()
+        try {
+            progress("Indexing 0/${tracks.size}…", force = true)
             val quarantineSizeBefore = quarantine.all.size
             val scannable = tracks.filterNot { quarantine.shouldSkip(it.filePath) }
             if (quarantine.all.size != quarantineSizeBefore) {
                 scope.launch { withContext(Dispatchers.IO) { repository.saveQuarantine(quarantine.all) } }
             }
-            // Preserve marks by file identity (symlink-safe).
             val priorByIdentity = _library.value.associateBy { it.fileIdentity() }
             val marked = scannable.map { t ->
                 priorByIdentity[t.fileIdentity()]?.mark?.let { m -> t.copy(mark = m) } ?: t
             }
             val library = if (partial) {
-                // Keep every existing track that lives outside the scanned folders.
                 val scannedRoots = roots.mapNotNull { raw ->
                     runCatching { java.io.File(raw).canonicalPath }.getOrNull()
                 }
@@ -3251,16 +3372,12 @@ class AppState(
             } else {
                 marked.distinctBy { it.fileIdentity() }
             }
-            // Drop AppleDouble `._*` junk that a prior scan (Android skipHidden=false)
-            // may have indexed — next scan removes them from the library.
             val cleaned = library.filterNot { com.slotify.app.library.isAppleDoublePath(it.filePath) }
             _library.value = cleaned
-            // Large JSON encode — never on Main/Default while UI is interactive.
+            progress("Saving library (${cleaned.size})…", force = true)
             withContext(Dispatchers.IO) { repository.saveLibrary(cleaned) }
-            // Portable identity: merge slotify-metadata.json (user locks/rejects)
-            // from another install before empty-fields / enrich can rewrite them.
-            // Batch: one revision bump at end — per-put revision storms recompute
-            // Artists grouping on Main (Android ANR during scan, 2026-12-07).
+
+            progress("Importing metadata 0/${cleaned.size}…", force = true)
             runCatching {
                 withContext(Dispatchers.IO) {
                     metadataStore.beginBatch()
@@ -3271,12 +3388,14 @@ class AppState(
                             .filterNotNull()
                             .distinctBy { it.absolutePath }
                             .forEach { dir -> metadataStore.importDirectorySidecar(dir) }
-                        // Ensure each file has a durable path-key row from its sidecar.
-                        for (t in cleaned) {
+                        cleaned.forEachIndexed { i, t ->
+                            if (i % 25 == 0 || i == cleaned.lastIndex) {
+                                progress("Importing metadata ${i + 1}/${cleaned.size}…")
+                            }
                             val key = canonicalTrackKey(t.filePath)
                             val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
                             val song = readDirectorySidecar(java.io.File(resolved).parentFile)
-                                ?.songs?.get(java.io.File(resolved).name) ?: continue
+                                ?.songs?.get(java.io.File(resolved).name) ?: return@forEachIndexed
                             if (metadataStore.get(key) == null) {
                                 metadataStore.importSidecarSong(key, song)
                             }
@@ -3285,23 +3404,31 @@ class AppState(
                         metadataStore.endBatch()
                     }
                 }
+            }.onFailure { e ->
+                progress("Metadata import skipped: ${e.message ?: "error"}", force = true)
             }
-            // Fingerprint every file (content identity + tags) before rematch.
-            // ensure() keeps an existing fingerprint — never overwrites sidecars.
+
+            progress("Fingerprinting 0/${cleaned.size}…", force = true)
             runCatching {
                 withContext(Dispatchers.IO) {
                     fingerprintsStore.beginBatch()
                     try {
-                        cleaned.forEach { t ->
+                        cleaned.forEachIndexed { i, t ->
+                            if (i % 25 == 0 || i == cleaned.lastIndex) {
+                                progress("Fingerprinting ${i + 1}/${cleaned.size}…")
+                            }
                             fingerprintsStore.ensure(t.filePath, TrackTags.from(t))
                         }
                     } finally {
                         fingerprintsStore.endBatch()
                     }
                 }
+            }.onFailure { e ->
+                progress("Fingerprint pass skipped: ${e.message ?: "error"}", force = true)
             }
+
             if (_playlists.value.isNotEmpty()) {
-                _scanStatus.value = "Matching ${_playlists.value.size} playlist(s)…"
+                progress("Matching ${_playlists.value.size} playlist(s)…", force = true)
                 rematchAll()
                 setTransientScanStatus(
                     if (partial) {
@@ -3309,6 +3436,7 @@ class AppState(
                     } else {
                         "Indexed ${cleaned.size} file(s) · matches refreshed"
                     },
+                    ttlMs = 8_000L,
                 )
             } else {
                 setTransientScanStatus(
@@ -3317,10 +3445,18 @@ class AppState(
                     } else {
                         "Indexed ${cleaned.size} file(s)"
                     },
+                    ttlMs = 8_000L,
                 )
             }
-        }.onFailure { e ->
-            setTransientScanStatus("Scan failed: ${e.message}", ttlMs = 8_000L)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            _scanStatus.value = null
+            throw e
+        } catch (e: Exception) {
+            // Never leave a frozen “Indexing N…” line after a post-scan failure.
+            setTransientScanStatus(
+                "Scan finished with errors: ${e.message ?: e::class.simpleName}",
+                ttlMs = 10_000L,
+            )
         }
     }
 
@@ -5228,12 +5364,17 @@ class AppState(
     }
 
     /** Start a metaplaylist session: exclusive queue, audio-first, O(k) top-up. */
-    fun playMetaplay(metaplayId: String) {
+    fun playMetaplay(metaplayId: String, startWith: LocalTrack? = null) {
         val item = metaplayManager.find(metaplayId) ?: return
-        scope.launch { playMetaplayNow(item) }
+        scope.launch { playMetaplayNow(item, startWith) }
     }
 
-    private suspend fun playMetaplayNow(item: Metaplaylist) {
+    /** Double-tap / explicit pick: begin MetaPlay at this track (same as playlist play). */
+    fun playMetaplayTrack(metaplayId: String, track: LocalTrack) {
+        playMetaplay(metaplayId, startWith = track)
+    }
+
+    private suspend fun playMetaplayNow(item: Metaplaylist, startWith: LocalTrack? = null) {
         persistPlaybackProgress()
         _isRadioMode.value = false
         _radioLoudnessStatus.value = null
@@ -5247,7 +5388,7 @@ class AppState(
         removedFromQueue = emptySet()
 
         if (metaplayManager.beginSession(item.id) == null) return
-        val start = metaplayManager.firstTrack(item, _playedKeys.value)
+        val start = startWith ?: metaplayManager.firstTrack(item, _playedKeys.value)
         if (start == null) {
             metaplayManager.endSession()
             emit(

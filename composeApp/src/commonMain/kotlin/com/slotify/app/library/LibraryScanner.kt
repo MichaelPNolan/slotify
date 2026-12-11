@@ -78,6 +78,8 @@ fun collectAudioFiles(
     roots: List<String>,
     audioExtensions: Set<String> = AUDIO_EXTENSIONS,
     skipHidden: Boolean = true,
+    /** Android: skip per-file canonicalFile (FUSE/sdcard is slow); still dedupes. */
+    canonicalize: Boolean = true,
 ): List<File> {
     val byPath = LinkedHashMap<String, File>()
     for (root in distinctLibraryRoots(roots)) {
@@ -98,10 +100,24 @@ fun collectAudioFiles(
                         f.extension.lowercase() in audioExtensions
                 }
                 .forEach { f ->
-                    val canonical = runCatching { f.canonicalFile }.getOrDefault(f)
-                    byPath.putIfAbsent(canonical.absolutePath, canonical)
+                    val key = if (canonicalize) {
+                        runCatching { f.canonicalFile }.getOrDefault(f).absolutePath
+                    } else {
+                        normalizeAndroidishPath(f.absolutePath)
+                    }
+                    byPath.putIfAbsent(key, if (canonicalize) runCatching { f.canonicalFile }.getOrDefault(f) else f)
                 }
         }
     }
     return byPath.values.toList()
+}
+
+/** Cheap path alias collapse for Android indexes (`/sdcard` ↔ `/storage/emulated/0`). */
+fun normalizeAndroidishPath(path: String): String {
+    val p = path.replace('\\', '/')
+    return if (p.startsWith("/sdcard/")) {
+        "/storage/emulated/0/" + p.removePrefix("/sdcard/")
+    } else {
+        p
+    }
 }

@@ -74,7 +74,10 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
         }
     }
 
-    // Exact article title ≈ query (or query is the article’s primary name).
+    // Exact primary name (title before a parenthetical) must beat a longer
+    // title that merely contains the query (e.g. query “X” vs “Someone X”).
+    val primary = t.substringBefore(" (").trim()
+    if (q.isNotEmpty() && primary == q) score += 40.0
     if (q.isNotEmpty() && t == q) score += 15.0
     if (q.isNotEmpty() && t.startsWith(q) && t.length <= q.length + 20) score += 8.0
 
@@ -87,6 +90,17 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
     }
 
     return score
+}
+
+/** Primary article name (before parenthetical), lowercase. */
+fun wikiPrimaryTitle(title: String): String =
+    title.trim().lowercase().substringBefore(" (").trim()
+
+/** True when [title]’s primary name is exactly [query] (case-insensitive). */
+fun wikiTitleMatchesQueryPrimary(title: String, query: String): Boolean {
+    val q = query.trim().lowercase()
+    if (q.isEmpty()) return false
+    return wikiPrimaryTitle(title) == q
 }
 
 /** True when [score] is good enough to use without hunting further. */

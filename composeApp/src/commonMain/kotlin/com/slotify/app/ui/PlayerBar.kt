@@ -62,18 +62,24 @@ fun PlayerBar(state: AppState) {
     val playbackMode by state.playbackMode.collectAsState()
     val activeMetaplayId by state.activeMetaplayId.collectAsState()
     val metaplaylists by state.metaplaylists.collectAsState()
+    val ui by state.ui.collectAsState()
     val queueView by state.queueView.collectAsState()
     val previousDisabled by state.previousDisabled.collectAsState()
     val metaRevision by state.metadataStore.revision.collectAsState()
     val waveformData by state.waveformData.collectAsState()
     val now = nowPlaying ?: return
 
-    // While a MetaPlay session owns the queue: fold/linear/shuffle only
-    // (no artist Shuffle-2 / Shuffle-*).
-    val activeMetaplay = remember(activeMetaplayId, metaplaylists) {
-        metaplaylists.find { it.id == activeMetaplayId }
+    // Fold/linear/shuffle when a MetaPlay session owns the queue **or** the
+    // MetaPlay screen is open (so fold is selectable before the first Play).
+    val focusedMetaplayId = activeMetaplayId
+        ?: ui.detailMetaplayId
+        ?: if (ui.metaPlayOpen) metaplaylists.firstOrNull()?.id else null
+    val showMetaplayMode = focusedMetaplayId != null &&
+        (activeMetaplayId != null || ui.detailMetaplayId != null || ui.metaPlayOpen)
+    val activeMetaplay = remember(focusedMetaplayId, metaplaylists) {
+        metaplaylists.find { it.id == focusedMetaplayId }
     }
-    val metaplayMode = activeMetaplay?.mode
+    val metaplayMode = if (showMetaplayMode) activeMetaplay?.mode else null
 
     var seekValue by remember { mutableStateOf<Float?>(null) }
     var showQueue by remember { mutableStateOf(false) }
@@ -156,8 +162,8 @@ fun PlayerBar(state: AppState) {
             Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 IconButton(
                     onClick = {
-                        val metaId = activeMetaplayId
-                        if (metaplayMode != null && metaId != null) {
+                        val metaId = focusedMetaplayId
+                        if (showMetaplayMode && metaId != null) {
                             state.cycleMetaplayMode(metaId)
                         } else {
                             state.cyclePlaybackMode()

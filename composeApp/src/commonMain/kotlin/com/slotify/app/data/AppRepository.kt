@@ -342,5 +342,7 @@ class AppRepository {
         const val MANUAL_LINKS_FILE = "manual_links.json"
         const val PLAYBACK_FILE = "playback.json"
         const val META_PLAY_FILE = "metaplaylists.json"
+        /** Album notes/credits — own store, not track metadata shards. */
+        const val ALBUM_META_FILE = "album_meta.json"
     }
 }

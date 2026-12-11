@@ -142,6 +142,8 @@ fun LibraryScreen(state: AppState) {
     var addTarget by remember { mutableStateOf<LocalTrack?>(null) }
     /** Pending artist/album → MetaPlaylists-only add (no playlist tab). */
     var metaMemberTarget by remember { mutableStateOf<MetaMemberPending?>(null) }
+    /** Confirm before deleting audio files for rows marked “d”. */
+    var showDeleteMarkedFiles by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(LibraryMode.TRACKS) }
     var selectedArtist by remember { mutableStateOf<String?>(null) }
     var selectedAlbum by remember { mutableStateOf<String?>(null) }
@@ -394,6 +396,29 @@ fun LibraryScreen(state: AppState) {
 
         LibraryScanStatus(scanStatus)
 
+        // File delete for “d” marks — same action as Settings, but reachable
+        // while viewing Tracks / Artists / Album (was easy to miss).
+        val markedDeleteCount = remember(library) { library.count { it.mark == RowMark.DELETE } }
+        if (markedDeleteCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "$markedDeleteCount marked for delete (d)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { showDeleteMarkedFiles = true }) {
+                    Text("Delete marked files", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
         if (searchOpen) {
             LibrarySearchField(
                 query = query,
@@ -572,6 +597,7 @@ fun LibraryScreen(state: AppState) {
                                 }
                             }
                             var showSetAlbum by remember { mutableStateOf(false) }
+                            var showAlbumMeta by remember { mutableStateOf(false) }
                             LaunchedEffect(artist, albumName, browseArtRev, metaRev) {
                                 state.ensureAlbumArt(artist, albumName, all)
                                 state.ensureLibraryTracksMeta(all)
@@ -594,7 +620,16 @@ fun LibraryScreen(state: AppState) {
                                     },
                                     setAlbumEnabled = highlightedTrack != null,
                                     onSetAlbum = { showSetAlbum = true },
+                                    onAlbumMeta = { showAlbumMeta = true },
                                 )
+                                if (showAlbumMeta) {
+                                    AlbumMetaDialog(
+                                        state = state,
+                                        artist = artist,
+                                        album = albumName,
+                                        onDismiss = { showAlbumMeta = false },
+                                    )
+                                }
                                 if (showSetAlbum) {
                                     val pickTrack = highlightedTrack
                                     if (pickTrack == null) {
@@ -856,6 +891,32 @@ fun LibraryScreen(state: AppState) {
                 tagTarget = null
             },
             onDismiss = { tagTarget = null },
+        )
+    }
+
+    if (showDeleteMarkedFiles) {
+        val n = library.count { it.mark == RowMark.DELETE }
+        AlertDialog(
+            onDismissRequest = { showDeleteMarkedFiles = false },
+            title = { Text("Delete $n marked file(s)?") },
+            text = {
+                Text(
+                    "Removes the marked songs’ files from disk and drops them " +
+                        "from the library index. This cannot be undone.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.deleteMarkedLibraryFiles()
+                    showDeleteMarkedFiles = false
+                }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteMarkedFiles = false }) { Text("Cancel") }
+            },
         )
     }
 
@@ -2166,9 +2227,10 @@ private fun ArtistHeader(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            // Progress line only while this artist’s lookup is running —
-            // drop “Last.fm key may need Pro” / “Photo via …” when reading a bio.
-            if (lookingUp && status != null) {
+            // Progress + outcome line — keep visible after Find other bio so the
+            // click has an obvious response (was only shown while lookingUp,
+            // so a same-source result looked like a dead button).
+            if (status != null) {
                 Text(
                     text = status,
                     style = MaterialTheme.typography.labelSmall,
@@ -2418,6 +2480,7 @@ private fun AlbumHeader(
     onBackToArtist: () -> Unit,
     setAlbumEnabled: Boolean = false,
     onSetAlbum: () -> Unit = {},
+    onAlbumMeta: () -> Unit = {},
 ) {
     // 200dp band: left = album identity; right half = artist photo + bio.
     Row(
@@ -2445,12 +2508,26 @@ private fun AlbumHeader(
         )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Text(
-                album,
-                style = MaterialTheme.typography.titleLarge,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    album,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                IconButton(
+                    onClick = onAlbumMeta,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        Icons.Default.Info,
+                        contentDescription = "Album notes and credits",
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
             // Tapping the artist name returns to the artist overview.
             Text(
                 text = artist,

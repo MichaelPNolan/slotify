@@ -70,8 +70,11 @@ class WikipediaMetadataProvider(
             page
         } ?: best
 
-        // Still weak (e.g. only found the dessert / footballer) → music-biased queries.
-        if (!isMusicPageScoreAcceptable(bestScore)) {
+        // Weak music score **or** no exact primary-name hit yet → keep hunting
+        // with music-biased queries (`"<name>" band`, `"<name>" singer`, …)
+        // so a same-name longer title does not block the real article.
+        val haveExactPrimary = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
+        if (!isMusicPageScoreAcceptable(bestScore) || !haveExactPrimary) {
             for (suffix in MUSIC_SEARCH_SUFFIXES) {
                 val hits = searchHits("$n $suffix")
                 if (hits.isEmpty()) continue
@@ -83,7 +86,9 @@ class WikipediaMetadataProvider(
                 ) ?: continue
                 bestScore = picked.first
                 best = picked.second
-                if (isMusicPageScoreAcceptable(bestScore)) break
+                val exactNow = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
+                if (exactNow && bestScore >= 0) break
+                if (isMusicPageScoreAcceptable(bestScore) && exactNow) break
             }
         }
 
