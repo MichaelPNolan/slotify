@@ -18,6 +18,8 @@ data class SystemMediaState(
  */
 interface SystemMediaControls {
     fun update(state: SystemMediaState)
+    /** Desktop MPRIS on/off from Settings (default no-op). Android ignores. */
+    fun setMprisActive(active: Boolean) {}
     fun release()
 }
 

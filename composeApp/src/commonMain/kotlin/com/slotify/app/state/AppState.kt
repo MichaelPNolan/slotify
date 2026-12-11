@@ -149,6 +149,9 @@ enum class Tab { PLAYLISTS, LIBRARY, SETTINGS }
 data class UiState(
     val tab: Tab = Tab.PLAYLISTS,
     val detailPlaylistId: String? = null,
+    val detailMetaplayId: String? = null,
+    /** Playlists body: false = normal list, true = MetaPlay list (survives tab switches). */
+    val metaPlayOpen: Boolean = false,
 )
 
 /** What the player bar shows. */
@@ -2209,10 +2212,7 @@ class AppState(
 
     /**
      * “Find empty fields” for **one** track (info panel) — not a library batch.
-     * Fills Artist first (filename / tags / sidecar), then re-enriches any
-     * remaining gaps (year, genre, album, title, lyrics, art). Thai tracks use
-     * Thai Music Timeline only (or skip network if unkeyed).
-     * A second press cancels if still running.
+     * Fills Artist first, then enriches remaining gaps. Second press cancels.
      */
     fun findEmptyFieldsForTrack(track: LocalTrack) {
         val running = metadataBatchJob
@@ -2223,144 +2223,186 @@ class AppState(
             return
         }
         metadataBatchJob = scope.launch {
-            val title = track.displayTitle
-            _metadataBatchStatus.value = "Find empty · $title"
-
-            val key = canonicalTrackKey(track.filePath)
-            var meta = metadataStore.get(key)
-            var beforeFields = missingEmptyFields(track.artist, track.title, meta)
-
-            // ── Artist first ──
-            var artistFilled = false
-            if (EmptyField.ARTIST in beforeFields) {
-                val fromMeta = meta?.artist?.takeIf { !isMissingArtistName(it) }
-                val fromFile = track.artist?.takeIf { !isMissingArtistName(it) }
-                val fromName = parseFilename(track.nameForFilenameParse).artist
-                    ?.takeIf { !isMissingArtistName(it) }
-                val artist = fromMeta ?: fromFile ?: fromName
-                if (artist != null) {
-                    if (isMissingArtistName(track.artist) &&
-                        !track.filePath.startsWith("content://")
-                    ) {
-                        withContext(Dispatchers.IO) {
-                            writeAudioMetadata(
-                                path = track.filePath,
-                                title = null,
-                                artist = artist,
-                                album = null,
-                                isrc = null,
-                            )
-                        }
-                        _library.value = _library.value.map { t ->
-                            if (t.filePath == track.filePath) t.copy(artist = artist) else t
-                        }
-                        withContext(Dispatchers.IO) {
-                            repository.saveLibrary(_library.value)
-                        }
-                    }
-                    val stored = meta ?: TrackMetadata(trackKey = key)
-                    if (isMissingArtistName(stored.artist)) {
-                        metaWriter.writeDurable(
-                            audioPath = track.filePath,
-                            storageKey = key,
-                            meta = stored.withArtistField(artist),
-                        )
-                    }
-                    artistFilled = true
-                    meta = metadataStore.get(key)
-                    beforeFields = missingEmptyFields(track.artist, track.title, meta)
-                }
-            }
-
-            // ── Remaining fields via enrich (Thai-aware) ──
-            // Include ARTIST: title-only search can still resolve a credited
-            // artist from identity suggestions / credits.
-            var enriched = false
-            var thaiSkipped = false
-            if (beforeFields.isNotEmpty()) {
-                val tmtKey = _settings.value.thaimusApiKey
-                val isThai = meta?.isThai == true ||
-                    looksThai(
-                        title = track.title ?: track.displayTitle,
-                        artist = track.artist,
-                        album = track.album,
-                        pathHint = track.nameForFilenameParse,
-                    )
-                if (isThai && shouldSkipThaiEnrichmentWithoutKey(true, tmtKey)) {
-                    thaiSkipped = true
-                } else {
-                    _metadataBatchStatus.value =
-                        "Find empty · ${if (isThai) "Thai·" else ""}$title"
-                    val artistQuery = (meta?.artist?.takeIf { !isMissingArtistName(it) })
-                        ?: track.artist?.takeIf { !isMissingArtistName(it) }
-                        ?: parseFilename(track.nameForFilenameParse).artist
-                        ?: ""
-                    musicMeta.enrichTrack(
-                        trackKey = key,
-                        title = meta?.title?.takeIf { it.isNotBlank() } ?: track.displayTitle,
-                        artist = artistQuery,
-                        album = meta?.album?.takeIf { it.isNotBlank() } ?: track.album,
-                        isrc = meta?.isrc ?: track.isrc ?: "",
-                        onSource = { name ->
-                            _metadataBatchStatus.value =
-                                "Find empty · ${if (isThai) "Thai·" else ""}$title · $name"
-                        },
-                    )
-                    enriched = true
-                    // Provider may have resolved the artist — persist tags if we now have one.
-                    val afterEnrich = metadataStore.get(key)
-                    val foundArtist = afterEnrich?.artist?.takeIf { !isMissingArtistName(it) }
-                    if (foundArtist != null && isMissingArtistName(track.artist) &&
-                        !track.filePath.startsWith("content://")
-                    ) {
-                        withContext(Dispatchers.IO) {
-                            writeAudioMetadata(
-                                path = track.filePath,
-                                title = null,
-                                artist = foundArtist,
-                                album = null,
-                                isrc = null,
-                            )
-                        }
-                        _library.value = _library.value.map { t ->
-                            if (t.filePath == track.filePath) t.copy(artist = foundArtist) else t
-                        }
-                        withContext(Dispatchers.IO) {
-                            repository.saveLibrary(_library.value)
-                        }
-                        artistFilled = true
-                    }
-                }
-            }
-
-            _metadataBatchStatus.value = null
-            val after = metadataStore.get(key)
-            val left = missingEmptyFields(track.artist, track.title, after)
-            val summary = buildString {
-                if (artistFilled) append("artist filled")
-                if (enriched) {
-                    if (isNotEmpty()) append(" · ")
-                    append("enriched")
-                }
-                if (thaiSkipped) {
-                    if (isNotEmpty()) append(" · ")
-                    append(
-                        "Thai track — provider search needs a Thai Music Timeline key " +
-                            "(or filename “Artist - Title”)",
-                    )
-                }
-                if (left.isEmpty()) {
-                    if (isNotEmpty()) append(" · ")
-                    append("no empty fields left")
-                } else {
-                    if (isNotEmpty()) append(" · ")
-                    append("still empty: ").append(formatEmptyFields(left))
-                }
-            }
+            val summary = fillEmptyFieldsForTrack(track, statusPrefix = "Find empty")
             if (summary.isBlank()) {
                 emit("Find empty: nothing to do — all fields present")
             } else {
                 emit("Find empty: $summary")
+            }
+        }
+    }
+
+    /**
+     * Fill-empty-only batch for a fixed track list (e.g. one MetaPlay member:
+     * album / artist / playlist). Uses [fillEmptyFieldsForTrack] so non-blank
+     * fields (title, album, lyrics already set…) are never overwritten.
+     * Second press cancels.
+     */
+    fun toggleMemberMetadataFillEmpty(tracks: List<LocalTrack>, memberLabel: String) {
+        val running = metadataBatchJob
+        if (running?.isActive == true) {
+            running.cancel()
+            _metadataBatchStatus.value = null
+            emit("Metadata fill-empty cancelled")
+            return
+        }
+        metadataBatchJob = scope.launch {
+            val targets = tracks.filter { t ->
+                if (t.mark != null) return@filter false
+                val meta = metadataStore.get(canonicalTrackKey(t.filePath))
+                missingEmptyFields(t.artist, t.title, meta).isNotEmpty()
+            }
+            if (targets.isEmpty()) {
+                emit("“$memberLabel”: no empty fields to fill")
+                return@launch
+            }
+            targets.forEachIndexed { i, track ->
+                _metadataBatchStatus.value =
+                    "Fill empty ${i + 1}/${targets.size} · $memberLabel"
+                fillEmptyFieldsForTrack(track, statusPrefix = "Fill empty")
+            }
+            _metadataBatchStatus.value = null
+            emit("“$memberLabel”: filled empty fields on ${targets.size} track(s)")
+        }
+    }
+
+    /**
+     * Fill only blank fields for one track (artist → enrich remaining).
+     * Never overwrites non-blank stored metadata ([TrackMetadataWriter.fillBlankFields]
+     * inside enrich). Returns a short summary for the caller to emit.
+     */
+    private suspend fun fillEmptyFieldsForTrack(
+        track: LocalTrack,
+        statusPrefix: String,
+    ): String {
+        val title = track.displayTitle
+        _metadataBatchStatus.value = "$statusPrefix · $title"
+
+        val key = canonicalTrackKey(track.filePath)
+        var meta = metadataStore.get(key)
+        var beforeFields = missingEmptyFields(track.artist, track.title, meta)
+
+        // ── Artist first ──
+        var artistFilled = false
+        if (EmptyField.ARTIST in beforeFields) {
+            val fromMeta = meta?.artist?.takeIf { !isMissingArtistName(it) }
+            val fromFile = track.artist?.takeIf { !isMissingArtistName(it) }
+            val fromName = parseFilename(track.nameForFilenameParse).artist
+                ?.takeIf { !isMissingArtistName(it) }
+            val artist = fromMeta ?: fromFile ?: fromName
+            if (artist != null) {
+                if (isMissingArtistName(track.artist) &&
+                    !track.filePath.startsWith("content://")
+                ) {
+                    withContext(Dispatchers.IO) {
+                        writeAudioMetadata(
+                            path = track.filePath,
+                            title = null,
+                            artist = artist,
+                            album = null,
+                            isrc = null,
+                        )
+                    }
+                    _library.value = _library.value.map { t ->
+                        if (t.filePath == track.filePath) t.copy(artist = artist) else t
+                    }
+                    withContext(Dispatchers.IO) {
+                        repository.saveLibrary(_library.value)
+                    }
+                }
+                val stored = meta ?: TrackMetadata(trackKey = key)
+                if (isMissingArtistName(stored.artist)) {
+                    metaWriter.writeDurable(
+                        audioPath = track.filePath,
+                        storageKey = key,
+                        meta = stored.withArtistField(artist),
+                    )
+                }
+                artistFilled = true
+                meta = metadataStore.get(key)
+                beforeFields = missingEmptyFields(track.artist, track.title, meta)
+            }
+        }
+
+        // ── Remaining fields via enrich (fill-blank only inside writer) ──
+        var enriched = false
+        var thaiSkipped = false
+        if (beforeFields.isNotEmpty()) {
+            val tmtKey = _settings.value.thaimusApiKey
+            val isThai = meta?.isThai == true ||
+                looksThai(
+                    title = track.title ?: track.displayTitle,
+                    artist = track.artist,
+                    album = track.album,
+                    pathHint = track.nameForFilenameParse,
+                )
+            if (isThai && shouldSkipThaiEnrichmentWithoutKey(true, tmtKey)) {
+                thaiSkipped = true
+            } else {
+                _metadataBatchStatus.value =
+                    "$statusPrefix · ${if (isThai) "Thai·" else ""}$title"
+                val artistQuery = (meta?.artist?.takeIf { !isMissingArtistName(it) })
+                    ?: track.artist?.takeIf { !isMissingArtistName(it) }
+                    ?: parseFilename(track.nameForFilenameParse).artist
+                    ?: ""
+                musicMeta.enrichTrack(
+                    trackKey = key,
+                    title = meta?.title?.takeIf { it.isNotBlank() } ?: track.displayTitle,
+                    artist = artistQuery,
+                    album = meta?.album?.takeIf { it.isNotBlank() } ?: track.album,
+                    isrc = meta?.isrc ?: track.isrc ?: "",
+                    onSource = { name ->
+                        _metadataBatchStatus.value =
+                            "$statusPrefix · ${if (isThai) "Thai·" else ""}$title · $name"
+                    },
+                )
+                enriched = true
+                val afterEnrich = metadataStore.get(key)
+                val foundArtist = afterEnrich?.artist?.takeIf { !isMissingArtistName(it) }
+                if (foundArtist != null && isMissingArtistName(track.artist) &&
+                    !track.filePath.startsWith("content://")
+                ) {
+                    withContext(Dispatchers.IO) {
+                        writeAudioMetadata(
+                            path = track.filePath,
+                            title = null,
+                            artist = foundArtist,
+                            album = null,
+                            isrc = null,
+                        )
+                    }
+                    _library.value = _library.value.map { t ->
+                        if (t.filePath == track.filePath) t.copy(artist = foundArtist) else t
+                    }
+                    withContext(Dispatchers.IO) {
+                        repository.saveLibrary(_library.value)
+                    }
+                    artistFilled = true
+                }
+            }
+        }
+
+        val after = metadataStore.get(key)
+        val left = missingEmptyFields(track.artist, track.title, after)
+        return buildString {
+            if (artistFilled) append("artist filled")
+            if (enriched) {
+                if (isNotEmpty()) append(" · ")
+                append("enriched")
+            }
+            if (thaiSkipped) {
+                if (isNotEmpty()) append(" · ")
+                append(
+                    "Thai track — provider search needs a Thai Music Timeline key " +
+                        "(or filename “Artist - Title”)",
+                )
+            }
+            if (left.isEmpty()) {
+                if (isNotEmpty()) append(" · ")
+                append("no empty fields left")
+            } else {
+                if (isNotEmpty()) append(" · ")
+                append("still empty: ").append(formatEmptyFields(left))
             }
         }
     }
@@ -2588,6 +2630,9 @@ class AppState(
     /** Bumped when title-tap should re-center the **playlist** detail list. */
     private val _playlistFollowTick = MutableStateFlow(0)
     val playlistFollowTick: StateFlow<Int> = _playlistFollowTick.asStateFlow()
+    /** Bumped when the player title asks to re-reveal the MetaPlay track. */
+    private val _metaplayFollowTick = MutableStateFlow(0)
+    val metaplayFollowTick: StateFlow<Int> = _metaplayFollowTick.asStateFlow()
 
     /** True when the now-playing song is a matched row of [playlistId]. */
     fun nowPlayingIsInPlaylist(playlistId: String): Boolean {
@@ -2612,6 +2657,15 @@ class AppState(
      * Artist/Album location (view only — playback never changes here).
      */
     fun engageCurrentFollow() {
+        // MetaPlay session: reveal the playing track in its metaplaylist detail.
+        val metaId = metaplayManager.activeId.value
+        if (metaId != null && _activePlaylistId.value == null) {
+            _metaplayFollowTick.value++
+            if (_ui.value.tab != Tab.PLAYLISTS || _ui.value.detailMetaplayId != metaId) {
+                openMetaplayDetail(metaId)
+            }
+            return
+        }
         val plId = _activePlaylistId.value
         if (preferPlaylistFollow(
                 hasNowPlaying = _nowPlaying.value != null,
@@ -2848,6 +2902,12 @@ class AppState(
                 )
             }.distinctUntilChanged().collect { systemMediaControls.update(it) }
         }
+        // Desktop MPRIS on/off from Settings (logic lives in SystemMediaControls/MprisService).
+        scope.launch {
+            settings.map { it.mprisEnabled }.distinctUntilChanged().collect { on ->
+                systemMediaControls.setMprisActive(on)
+            }
+        }
         // Periodic resume snapshot while playing (position + index).
         scope.launch {
             while (true) {
@@ -2956,20 +3016,41 @@ class AppState(
         val ui = _ui.value
         _ui.value = when {
             // Re-tapping Playlists while already in Playlists = go up to the list.
+            // metaPlayOpen stays as-is (user: persist until app close or explicit toggle).
             tab == Tab.PLAYLISTS && ui.tab == Tab.PLAYLISTS ->
-                ui.copy(detailPlaylistId = null)
-            // Keep the open playlist across Settings/Library so returning to
-            // Playlists lands on the same detail list and scroll position.
+                ui.copy(detailPlaylistId = null, detailMetaplayId = null)
+            // Keep the open playlist / MetaPlay body across Settings/Library.
             else -> ui.copy(tab = tab)
         }
     }
 
     fun openPlaylist(id: String) {
-        _ui.value = _ui.value.copy(tab = Tab.PLAYLISTS, detailPlaylistId = id)
+        _ui.value = _ui.value.copy(
+            tab = Tab.PLAYLISTS,
+            detailPlaylistId = id,
+            detailMetaplayId = null,
+        )
     }
 
     fun closePlaylistDetail() {
         _ui.value = _ui.value.copy(detailPlaylistId = null)
+    }
+
+    fun setMetaPlayOpen(open: Boolean) {
+        _ui.value = _ui.value.copy(metaPlayOpen = open)
+    }
+
+    fun openMetaplayDetail(id: String) {
+        _ui.value = _ui.value.copy(
+            tab = Tab.PLAYLISTS,
+            detailMetaplayId = id,
+            detailPlaylistId = null,
+            metaPlayOpen = true,
+        )
+    }
+
+    fun closeMetaplayDetail() {
+        _ui.value = _ui.value.copy(detailMetaplayId = null)
     }
 
     // ── Settings ─────────────────────────────────────────────────────
@@ -5062,6 +5143,41 @@ class AppState(
     }
 
     fun metaplayModeLabel(mode: MetaplayMode): String = com.slotify.app.state.metaplayModeLabel(mode)
+
+    /** Thin façade — hierarchy resolve lives in [MetaplaylistManager]. */
+    fun metaplayMembersForView(metaplayId: String): List<com.slotify.app.data.MetaplayMemberTracks> =
+        metaplayManager.membersForView(metaplayId)
+
+    /** YT hit → local file (if any) → manager track member; else explain. */
+    fun addYoutubeResultToMetaplay(metaplayId: String, result: com.slotify.app.youtube.YoutubeSearchResult) {
+        val q = result.title.trim().lowercase()
+        val local = _library.value.firstOrNull { t ->
+            t.mark == null && t.displayTitle.lowercase().let {
+                it == q || it.contains(q) || q.contains(it)
+            }
+        }
+        if (local != null) {
+            addTrackToMetaplay(metaplayId, local)
+        } else {
+            emit("No local file for “${result.title.take(40)}” — download in Library first")
+        }
+    }
+
+    /** YT playlist URL → new playlist → PLAYLIST member (playlist ops stay here). */
+    fun importYoutubePlaylistAsMetaplayMember(metaplayId: String, url: String) {
+        val name = "YT ${url.substringAfterLast('=').take(12).ifBlank { "playlist" }}"
+        val playlistId = "local-${nowEpochMs()}"
+        _playlists.value = _playlists.value + AppPlaylist(
+            remote = RemotePlaylist(id = playlistId, name = name, trackCount = 0, tracks = emptyList()),
+            importedAtEpochMs = nowEpochMs(),
+            source = PlaylistSource.JSON,
+        )
+        scope.launch {
+            withContext(Dispatchers.IO) { repository.savePlaylists(_playlists.value) }
+        }
+        importYoutubePlaylistInto(playlistId, url)
+        addMemberToMetaplay(metaplayId, MetaplayMemberKind.PLAYLIST, playlistId, name)
+    }
 
     private fun playlistTracksForMetaplay(playlistId: String): List<LocalTrack> {
         val pl = _playlists.value.find { it.id == playlistId } ?: return emptyList()

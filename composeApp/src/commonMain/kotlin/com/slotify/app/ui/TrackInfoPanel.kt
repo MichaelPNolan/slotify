@@ -80,6 +80,8 @@ fun TrackInfoPanel(
     onBatch: () -> Unit,
     onFindEmpty: () -> Unit = {},
     onClose: () -> Unit,
+    /** Dropdown label for the batch command (playlist vs MetaPlay member). */
+    batchMenuLabel: String = "Playlist metadata…",
     /** Height is owned by the caller (list layout) — do not fill the whole list area. */
     modifier: Modifier = Modifier,
 ) {
@@ -296,6 +298,7 @@ fun TrackInfoPanel(
                             albumSearchStatus = albumSearchStatus,
                             onBatch = onBatch,
                             onFindEmpty = onFindEmpty,
+                            batchMenuLabel = batchMenuLabel,
                             onEditTitle = {
                                 actionsMenuOpen = false
                                 showTitleEdit = true
@@ -381,6 +384,7 @@ private fun TrackInfoActionsMenu(
     albumSearchStatus: String?,
     onBatch: () -> Unit,
     onFindEmpty: () -> Unit,
+    batchMenuLabel: String,
     onEditTitle: () -> Unit,
     onEditArtist: () -> Unit,
     onEditAlbum: () -> Unit,
@@ -518,7 +522,7 @@ private fun TrackInfoActionsMenu(
             },
         )
         DropdownMenuItem(
-            text = { Text("Playlist metadata…", fontSize = 13.sp) },
+            text = { Text(batchMenuLabel, fontSize = 13.sp) },
             onClick = {
                 onDismiss()
                 onBatch()

@@ -56,3 +56,12 @@ data class Metaplaylist(
         return parts.joinToString(" · ")
     }
 }
+
+/** One expanded member row for the Metaplaylist detail hierarchy. */
+data class MetaplayMemberTracks(
+    val kind: MetaplayMemberKind,
+    val label: String,
+    val ref: String,
+    val albumArtist: String?,
+    val tracks: List<com.slotify.app.model.LocalTrack>,
+)

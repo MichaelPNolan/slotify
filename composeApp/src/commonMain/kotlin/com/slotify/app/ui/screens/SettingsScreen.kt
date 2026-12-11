@@ -90,6 +90,8 @@ fun SettingsScreen(state: AppState) {
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                OsIntegrationSection(state)
+                HorizontalDivider()
                 ImportPlaylistUrlSection(state)
                 HorizontalDivider()
                 LibrarySection(
@@ -182,6 +184,36 @@ fun SettingsScreen(state: AppState) {
 }
 
 // ── Settings sections (view-only extraction — no logic moves) ──────────
+
+/** Top of Settings: desktop OS hooks (MPRIS → Noctalia / playerctl). */
+@Composable
+private fun OsIntegrationSection(state: AppState) {
+    val settings by state.settings.collectAsState()
+    SectionTitle("OS")
+    Text(
+        text = "Link Slotify to the desktop media widget (Noctalia, playerctl, " +
+            "hardware media keys). Play/pause and skip in the widget control " +
+            "this app’s queue.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Text(
+            text = "MPRIS media controls",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = settings.mprisEnabled,
+            onCheckedChange = { on ->
+                state.updateSettings { s -> s.copy(mprisEnabled = on) }
+            },
+        )
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

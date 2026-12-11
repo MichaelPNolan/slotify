@@ -107,7 +107,9 @@ private fun MetaPlayBody(
             items(metaplaylists, key = { it.id }) { mp ->
                 val isActive = activeMetaplayId == mp.id
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { state.openMetaplayDetail(mp.id) },
                     colors = CardDefaults.cardColors(
                         containerColor = if (isActive) {
                             MaterialTheme.colorScheme.primaryContainer
@@ -188,8 +190,9 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
     var deleteTrashAudio by rememberSaveable { mutableStateOf(false) }
     // Collapsed by default: the page is just the playlist list until asked.
     var showGetPlaylist by rememberSaveable { mutableStateOf(false) }
-    /** Playlists ↔ MetaPlay body (title tap). */
-    var metaPlayOpen by rememberSaveable { mutableStateOf(false) }
+    // MetaPlay body lives in UiState — survives Library/Settings tab switches.
+    val ui by state.ui.collectAsState()
+    val metaPlayOpen = ui.metaPlayOpen
     var showNewMetaplay by remember { mutableStateOf(false) }
     var newMetaplayName by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
@@ -212,7 +215,7 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
                 modifier = Modifier
                     .weight(1f)
                     .clickable {
-                        metaPlayOpen = !metaPlayOpen
+                        state.setMetaPlayOpen(!metaPlayOpen)
                         showGetPlaylist = false
                     },
             )

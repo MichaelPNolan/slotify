@@ -3,6 +3,7 @@ package com.slotify.app.state
 import com.slotify.app.data.Metaplaylist
 import com.slotify.app.data.MetaplayMember
 import com.slotify.app.data.MetaplayMemberKind
+import com.slotify.app.data.MetaplayMemberTracks
 import com.slotify.app.data.MetaplayMode
 import com.slotify.app.model.LocalTrack
 import kotlinx.coroutines.CoroutineScope
@@ -289,21 +290,47 @@ class MetaplaylistManager(
     }
 
     /** Named members in order, then list-of-tracks member last. */
-    fun resolveMemberLists(item: Metaplaylist): List<List<LocalTrack>> {
-        val lists = ArrayList<List<LocalTrack>>(item.members.size + 1)
+    fun resolveMemberLists(item: Metaplaylist): List<List<LocalTrack>> =
+        membersForView(item).map { it.tracks }
+
+    /** Full hierarchy for the detail screen (labels + tracks; TRACKS last). */
+    fun membersForView(item: Metaplaylist): List<MetaplayMemberTracks> {
+        val out = ArrayList<MetaplayMemberTracks>(item.members.size + 1)
         for (m in item.members) {
-            val resolved = when (m.kind) {
+            if (m.kind == MetaplayMemberKind.TRACKS) continue
+            val tracks = when (m.kind) {
                 MetaplayMemberKind.PLAYLIST -> resolvePlaylistTracks(m.ref)
                 MetaplayMemberKind.ARTIST -> resolveArtistTracks(m.ref)
                 MetaplayMemberKind.ALBUM -> resolveAlbumTracks(m.ref, m.albumArtist)
                 MetaplayMemberKind.TRACKS -> emptyList()
             }
-            if (resolved.isNotEmpty()) lists += resolved
+            out += MetaplayMemberTracks(
+                kind = m.kind,
+                label = m.label.ifBlank { m.ref },
+                ref = m.ref,
+                albumArtist = m.albumArtist,
+                tracks = tracks,
+            )
         }
-        val byPath = libraryByPath()
-        val tracksMember = item.trackPaths.mapNotNull { byPath[it] }.filter { it.mark == null }
-        if (tracksMember.isNotEmpty()) lists += tracksMember
-        return lists
+        if (item.trackPaths.isNotEmpty()) {
+            val byPath = libraryByPath()
+            val tracks = item.trackPaths.mapNotNull { byPath[it] }.filter { it.mark == null }
+            if (tracks.isNotEmpty() || item.trackPaths.isNotEmpty()) {
+                out += MetaplayMemberTracks(
+                    kind = MetaplayMemberKind.TRACKS,
+                    label = "Tracks",
+                    ref = "",
+                    albumArtist = null,
+                    tracks = tracks,
+                )
+            }
+        }
+        return out
+    }
+
+    fun membersForView(metaplayId: String): List<MetaplayMemberTracks> {
+        val item = find(metaplayId) ?: return emptyList()
+        return membersForView(item)
     }
 
     /** Begin exclusive session; resets fold cursor + subset-reset bookkeeping. */

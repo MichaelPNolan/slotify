@@ -41,6 +41,7 @@ import com.slotify.app.BuildInfo
 import com.slotify.app.state.AppState
 import com.slotify.app.state.Tab
 import com.slotify.app.ui.screens.LibraryScreen
+import com.slotify.app.ui.screens.MetaplayDetailScreen
 import com.slotify.app.ui.screens.PlaylistDetailScreen
 import com.slotify.app.ui.screens.PlaylistsScreen
 import com.slotify.app.ui.screens.SettingsScreen
@@ -156,6 +157,13 @@ fun App(state: AppState) {
                         ui.tab == Tab.LIBRARY -> LibraryScreen(state = state)
                         // SaveableStateProvider keeps each playlist's scroll
                         // position alive while the user visits Settings/Library.
+                        ui.detailMetaplayId != null -> {
+                            val metaId = ui.detailMetaplayId!!
+                            saveableStateHolder.SaveableStateProvider(key = "mp-$metaId") {
+                                MetaplayDetailScreen(state = state, metaplayId = metaId)
+                            }
+                        }
+
                         ui.detailPlaylistId != null -> {
                             val detailId = ui.detailPlaylistId!!
                             saveableStateHolder.SaveableStateProvider(key = detailId) {

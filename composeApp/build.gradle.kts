@@ -113,6 +113,8 @@ kotlin {
                 implementation(libs.vlcj)
                 implementation(libs.jna)
                 implementation(libs.jna.platform)
+                // MPRIS session bus (Noctalia / playerctl) — desktop only.
+                implementation(libs.dbus.java)
                 // Read Floorp/Firefox cookies.sqlite for the sp_dc browser-session path.
                 implementation(libs.sqlite.jdbc)
                 // org.json — standard JSON parser used by our metadata providers

@@ -75,6 +75,12 @@ data class AppSettings(
      * of each day; later restarts the same day keep the current set.
      */
     val radioPlayedResetDayKey: Long = 0L,
+    /**
+     * Desktop: expose Slotify on the session bus as MPRIS
+     * (`org.mpris.MediaPlayer2.Slotify`) so Noctalia / playerctl / media keys
+     * can show title and control play/pause/next. Android ignores this.
+     */
+    val mprisEnabled: Boolean = false,
 )
 
 /** Resume point for one playlist (survives app restart). */
