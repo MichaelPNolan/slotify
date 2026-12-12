@@ -50,7 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.slotify.app.data.MetaplayMemberKind
 import com.slotify.app.data.MetaplayMemberTracks
 import com.slotify.app.model.LocalTrack
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
@@ -67,7 +67,7 @@ import androidx.compose.material.icons.filled.Info
  * for that track; **double tap within 1s** plays (or pause/resume if current).
  */
 @Composable
-fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
+fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
     val metaplaylists by state.metaplaylists.collectAsState()
     val mp = metaplaylists.firstOrNull { it.id == metaplayId }
     val activeMetaplayId by state.activeMetaplayId.collectAsState()

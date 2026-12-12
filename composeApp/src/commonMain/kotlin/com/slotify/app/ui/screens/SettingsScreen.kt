@@ -56,7 +56,7 @@ import com.slotify.app.metadata.MetadataSource
 import com.slotify.app.metadata.mergeMetadataSourceStates
 import com.slotify.app.metadata.refreshMetadataSourceStatuses
 import com.slotify.app.model.RowMark
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.FolderPickerDialog
 import com.slotify.app.ui.FixSongNamesDialog
@@ -64,7 +64,7 @@ import com.slotify.app.ui.LegalDisclaimerDialog
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(state: AppState) {
+fun SettingsScreen(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     val library by state.library.collectAsState()
     val fixNames by state.fixNames.collectAsState()
@@ -187,7 +187,7 @@ fun SettingsScreen(state: AppState) {
 
 /** Top of Settings: desktop OS hooks (MPRIS → Noctalia / playerctl). */
 @Composable
-private fun OsIntegrationSection(state: AppState) {
+private fun OsIntegrationSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     SectionTitle("OS")
     Text(
@@ -217,7 +217,7 @@ private fun OsIntegrationSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ImportPlaylistUrlSection(state: AppState) {
+private fun ImportPlaylistUrlSection(state: AppCoordinator) {
     val importStatus by state.importStatus.collectAsState()
     var playlistUrl by remember { mutableStateOf("") }
     SectionTitle("Import playlist URL")
@@ -243,7 +243,7 @@ private fun ImportPlaylistUrlSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LibrarySection(state: AppState,
+private fun LibrarySection(state: AppCoordinator,
     librarySize: Int,
     markedForDelete: Int,
     onRequestDeleteMarked: () -> Unit) {
@@ -342,7 +342,7 @@ private fun LibrarySection(state: AppState,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DownloadFolderSection(state: AppState,
+private fun DownloadFolderSection(state: AppCoordinator,
     onChooseFolder: () -> Unit) {
     val settings by state.settings.collectAsState()
     // ── App download folder (YouTube / other Slotify fetches) ──
@@ -384,7 +384,7 @@ private fun DownloadFolderSection(state: AppState,
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun YouTubeBatchSection(state: AppState) {
+private fun YouTubeBatchSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     // ── YouTube batch minimum match ──
     SectionTitle("YouTube batch")
@@ -420,7 +420,7 @@ private fun YouTubeBatchSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LoudnessBalanceSection(state: AppState) {
+private fun LoudnessBalanceSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     SectionTitle("Loudness balance")
     Text(
@@ -513,7 +513,7 @@ private fun LoudnessBalanceSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun YouTubeCookiesSection(state: AppState) {
+private fun YouTubeCookiesSection(state: AppCoordinator) {
     // ── YouTube cookies.txt (yt-dlp auth — not Spotify) ──
     SectionTitle("YouTube cookies")
     val ytCookies by state.youtubeCookiesStatus.collectAsState()
@@ -566,7 +566,7 @@ private fun YouTubeCookiesSection(state: AppState) {
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun MetadataSourcesSection(state: AppState) {
+private fun MetadataSourcesSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     val keys = MetadataManager.SourceKeys(
         lastfmApiKey = settings.lastfmApiKey,
@@ -667,7 +667,7 @@ private fun MetadataSourcesSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun LastFmSection(state: AppState) {
+private fun LastFmSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     SectionTitle("Last.fm")
     Text(
@@ -699,7 +699,7 @@ private fun LastFmSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DiscogsSection(state: AppState) {
+private fun DiscogsSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     SectionTitle("Discogs")
     Text(
@@ -722,7 +722,7 @@ private fun DiscogsSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ThaiMusicTimelineSection(state: AppState) {
+private fun ThaiMusicTimelineSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     SectionTitle("Thai Music Timeline")
     Text(
@@ -748,7 +748,7 @@ private fun ThaiMusicTimelineSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ExportPlaylistsSection(state: AppState) {
+private fun ExportPlaylistsSection(state: AppCoordinator) {
     val settings by state.settings.collectAsState()
     // ── Export playlists → chosen folder (symlink stage = desktop only)
     SectionTitle("Export Playlists")
@@ -902,7 +902,7 @@ private fun ExportPlaylistsSection(state: AppState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ImportPlaylistFileSection(state: AppState) {
+private fun ImportPlaylistFileSection(state: AppCoordinator) {
     // ── JSON import — system file picker only ──
     SectionTitle("Import playlist from file")
     val zipImportStatusRaw by state.zipImportStatus.collectAsState()

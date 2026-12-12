@@ -1,5 +1,9 @@
 package com.slotify.app.playback
 
+import com.slotify.app.loudness.CorrectionPlan
+import com.slotify.app.loudness.DynamicBalancingAndroid
+import com.slotify.app.loudness.LoudnessBar
+
 import android.media.MediaPlayer
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
@@ -8,12 +12,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import com.slotify.app.state.LIMITER_ATTACK_MS
-import com.slotify.app.state.LIMITER_POST_GAIN_DB
-import com.slotify.app.state.LIMITER_RATIO
-import com.slotify.app.state.LIMITER_RELEASE_MS
-import com.slotify.app.state.REDUCTION_METER_FULL_DB
-import com.slotify.app.state.gainReductionDb
+import com.slotify.app.loudness.LIMITER_ATTACK_MS
+import com.slotify.app.loudness.LIMITER_POST_GAIN_DB
+import com.slotify.app.loudness.LIMITER_RATIO
+import com.slotify.app.loudness.LIMITER_RELEASE_MS
+import com.slotify.app.loudness.REDUCTION_METER_FULL_DB
+import com.slotify.app.loudness.gainReductionDb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,7 +57,10 @@ class AndroidAudioPlayer : AudioPlayer {
     private var pendingBoostDb = 0f
     private var pendingLimiter = false
     private var pendingLimiterThresholdDb = 0f
+    private val dynamicBalancing = DynamicBalancingAndroid(log = { dynLog(it) })
+    // DynamicsProcessing state lives in DynamicBalancingAndroid
     private var dynamics: DynamicsProcessing? = null
+    private val dynamicsRef get() = dynamicBalancing // keep for meter pending* reads
     private var dynamicsLimiterOn = false
     private var visualizer: Visualizer? = null
     /** Bumped on every [load] so late native errors cannot blame the next track. */
@@ -217,7 +224,7 @@ class AndroidAudioPlayer : AudioPlayer {
         onPlayerThread {
             runCatching {
                 // At EOS, start() would rewind and replay the same song —
-                // AppState watchdog/Completed must advance instead.
+                // AppCoordinator watchdog/Completed must advance instead.
                 val dur = player.duration
                 val pos = player.currentPosition
                 if (dur > 0 && pos >= dur - 250) {
@@ -277,16 +284,17 @@ class AndroidAudioPlayer : AudioPlayer {
         enableLimiter: Boolean,
         limiterThresholdDb: Float,
     ) {
-        pendingBoostDb = boostDb
-        pendingLimiter = enableLimiter
-        pendingLimiterThresholdDb = limiterThresholdDb.coerceIn(-24f, 0f)
-        dynLog(
-            "setCorrection boost=${fmtDb(pendingBoostDb)} " +
-                "limiter=$pendingLimiter thr=${fmtDb(pendingLimiterThresholdDb)} " +
-                "sid=${safeSid()}",
+        val plan = CorrectionPlan(
+            boostDb = boostDb,
+            enableLimiter = enableLimiter,
+            limiterThresholdDb = limiterThresholdDb.coerceIn(-24f, 0f),
+            bar = LoudnessBar(),
         )
         onPlayerThread {
-            applyDynamics()
+            dynamicBalancing.apply(plan, safeSid())
+            pendingBoostDb = plan.boostDb
+            pendingLimiter = plan.enableLimiter
+            pendingLimiterThresholdDb = plan.limiterThresholdDb
             if (pendingLimiter && _snapshot.value.isPlaying) {
                 ensureMeter()
             } else if (!pendingLimiter) {
@@ -294,32 +302,6 @@ class AndroidAudioPlayer : AudioPlayer {
             }
         }
     }
-
-    private fun clearDynamics(reason: String) {
-        val hadDx = dynamics != null
-        runCatching { dynamics?.release() }
-        dynamics = null
-        dynamicsLimiterOn = false
-        if (hadDx) {
-            dynLog("clearDynamics ($reason)")
-        }
-    }
-
-    private fun needsDynamics(): Boolean =
-        pendingLimiter || pendingBoostDb > 0.01f || pendingBoostDb < -0.01f
-
-    // Limiter(inUse, enabled, linkGroup, attackMs, releaseMs, ratio, thresholdDb, postGainDb)
-    private fun buildLimiter(): DynamicsProcessing.Limiter =
-        DynamicsProcessing.Limiter(
-            true,
-            true,
-            0,
-            LIMITER_ATTACK_MS,
-            LIMITER_RELEASE_MS,
-            LIMITER_RATIO,
-            pendingLimiterThresholdDb,
-            LIMITER_POST_GAIN_DB,
-        )
 
     private fun safeSid(): Int =
         runCatching { player.audioSessionId }.getOrDefault(-1)
@@ -330,93 +312,21 @@ class AndroidAudioPlayer : AudioPlayer {
         return if (v < 0 && whole == 0) "-0.$tenths" else "$whole.$tenths"
     }
 
+    /** Re-push pending plan (onPrepared / load) through [DynamicBalancingAndroid]. */
     private fun applyDynamics() {
-        if (android.os.Build.VERSION.SDK_INT < 28) {
-            dynLog("skip DynamicsProcessing: SDK ${android.os.Build.VERSION.SDK_INT} < 28")
-            return
-        }
-        if (!needsDynamics()) {
-            clearDynamics("neutral")
-            dynLog("neutral (no boost/limit) — effect cleared")
-            return
-        }
-        applyBuiltinDynamics()
-    }
-
-    private fun applyBuiltinDynamics() {
-        val existing = dynamics
-        if (existing != null) {
-            val ok = runCatching {
-                if (pendingLimiter != dynamicsLimiterOn) return@runCatching false
-                existing.setInputGainAllChannelsTo(pendingBoostDb.coerceIn(-24f, 24f))
-                if (pendingLimiter) {
-                    existing.setLimiterAllChannelsTo(buildLimiter())
-                }
-                if (existing.setEnabled(true) != AudioEffect.SUCCESS) {
-                    return@runCatching false
-                }
-                true
-            }.getOrElse { e ->
-                dynLog("builtin update error: ${e.message}")
-                false
-            }
-            if (ok) {
-                dynLog(
-                    "builtin update ok boost=${fmtDb(pendingBoostDb)} " +
-                        "limiter=$pendingLimiter thr=${fmtDb(pendingLimiterThresholdDb)} " +
-                        "control=${runCatching { existing.hasControl() }.getOrDefault(false)} " +
-                        "enabled=${runCatching { existing.getEnabled() }.getOrDefault(false)} " +
-                        "gain0=${runCatching { existing.getInputGainByChannelIndex(0) }.getOrDefault(Float.NaN)}",
-                )
-                return
-            }
-            clearDynamics("builtin-recreate")
-        }
-        createBuiltinDynamics()
-    }
-
-    private fun createBuiltinDynamics() {
-        val sid = safeSid()
-        if (sid <= 0) {
-            dynLog("builtin SKIP: invalid session sid=$sid")
-            return
-        }
-        // Docs: null cfg → engine default configuration; binds to this session's
-        // MediaPlayer/AudioTrack. Do not hand-build a Config here — that is what
-        // the engine rejected with "bad parameter value".
-        val dpp = runCatching { DynamicsProcessing(0, sid, null) }.getOrElse { e ->
-            dynLog("builtin FAIL sid=$sid: ${e.message}")
-            return
-        }
-        val setEn = dpp.setEnabled(true)
-        if (setEn != AudioEffect.SUCCESS) {
-            dpp.release()
-            dynLog("builtin FAIL sid=$sid: setEnabled=$setEn")
-            return
-        }
-        dynamics = dpp
-        dynamicsLimiterOn = pendingLimiter
-        runCatching {
-            dpp.setInputGainAllChannelsTo(pendingBoostDb.coerceIn(-24f, 24f))
-            if (pendingLimiter) {
-                dpp.setLimiterAllChannelsTo(buildLimiter())
-            }
-        }.onFailure { dynLog("builtin param apply failed (attached anyway): ${it.message}") }
-        val lim = if (pendingLimiter) {
-            runCatching {
-                val l = dpp.getLimiterByChannelIndex(0)
-                "inUse=${l.isInUse} en=${l.isEnabled} thr=${l.threshold} " +
-                    "ratio=${l.ratio} post=${l.postGain}"
-            }.getOrDefault("limiter-read-fail")
-        } else {
-            "limiter=off"
-        }
-        dynLog(
-            "builtin OK sid=$sid control=${runCatching { dpp.hasControl() }.getOrDefault(false)} " +
-                "enabled=${runCatching { dpp.getEnabled() }.getOrDefault(false)} " +
-                "gain0=${runCatching { dpp.getInputGainByChannelIndex(0) }.getOrDefault(Float.NaN)} " +
-                "$lim",
+        val plan = CorrectionPlan(
+            boostDb = pendingBoostDb,
+            enableLimiter = pendingLimiter,
+            limiterThresholdDb = pendingLimiterThresholdDb,
+            bar = LoudnessBar(),
         )
+        dynamicBalancing.apply(plan, safeSid())
+    }
+
+    private fun clearDynamics(reason: String) {
+        dynamicBalancing.clear(reason)
+        dynamics = null
+        dynamicsLimiterOn = false
     }
 
     // ── Reduction meter (Visualizer peak vs limiter threshold) ──

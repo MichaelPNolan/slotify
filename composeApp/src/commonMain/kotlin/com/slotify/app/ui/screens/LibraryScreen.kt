@@ -82,7 +82,7 @@ import com.slotify.app.model.RowMark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.AddToPlaylistDialog
 import com.slotify.app.ui.AddTargetTab
 import com.slotify.app.data.MetaplayMemberKind
@@ -116,7 +116,7 @@ private data class MetaMemberPending(
 )
 
 @Composable
-fun LibraryScreen(state: AppState) {
+fun LibraryScreen(state: AppCoordinator) {
     val library by state.library.collectAsState()
     val scanStatus by state.scanStatus.collectAsState()
     val nowPlaying by state.nowPlaying.collectAsState()
@@ -1158,7 +1158,7 @@ private fun LibrarySearchField(
 
 @Composable
 private fun DirectoryList(
-    state: AppState,
+    state: AppCoordinator,
     browse: com.slotify.app.library.DirectoryBrowse,
     libraryRoots: List<String>,
     listState: androidx.compose.foundation.lazy.LazyListState,
@@ -1486,7 +1486,7 @@ private fun DirectoryNavRow(
  */
 @Composable
 private fun SetAlbumArtDialog(
-    state: AppState,
+    state: AppCoordinator,
     track: LocalTrack,
     artist: String,
     album: String,
@@ -1551,7 +1551,7 @@ private fun SetAlbumArtDialog(
 
 /**
  * Rename artist: rewrites tags on every matching library file and moves
- * browse photo/bio (AppState.renameArtist).
+ * browse photo/bio (AppCoordinator.renameArtist).
  */
 @Composable
 private fun RenameArtistDialog(
@@ -1645,7 +1645,7 @@ private fun TagFileDialog(
 
 @Composable
 private fun TracksList(
-    state: AppState,
+    state: AppCoordinator,
     tracks: List<LocalTrack>,
     listState: androidx.compose.foundation.lazy.LazyListState,
     nowPlayingPath: String?,
@@ -1663,7 +1663,7 @@ private fun TracksList(
     onViewSelect: ((LocalTrack) -> Unit)? = null,
     /**
      * Full album list for radio double-tap (album drill-down). When null,
-     * rows fall back to [AppState.albumTracksFor] (Tracks list).
+     * rows fall back to [AppCoordinator.albumTracksFor] (Tracks list).
      */
     radioAlbumTracks: List<LocalTrack>? = null,
 ) {
@@ -1719,7 +1719,7 @@ private fun TracksList(
 
 @Composable
 private fun LibraryTrackRow(
-    state: AppState,
+    state: AppCoordinator,
     track: LocalTrack,
     index: Int,
     tracks: List<LocalTrack>,
@@ -2101,7 +2101,7 @@ private fun AlphabetJumpBar(
 @Composable
 private fun ArtistList(
     artists: List<ArtistGroup>,
-    state: AppState,
+    state: AppCoordinator,
     browseArtRev: Int,
     listState: androidx.compose.foundation.lazy.LazyListState,
     onOpen: (String) -> Unit,
@@ -2334,7 +2334,7 @@ private fun ArtistHeader(
  */
 @Composable
 private fun SetArtistPhotoDialog(
-    state: AppState,
+    state: AppCoordinator,
     artist: String,
     onDismiss: () -> Unit,
 ) {
@@ -2400,7 +2400,7 @@ private fun AlbumList(
     albums: List<AlbumGroup>,
     artist: String,
     browseArtRev: Int,
-    state: AppState,
+    state: AppCoordinator,
     onOpen: (String) -> Unit,
     onAddToMeta: ((String) -> Unit)? = null,
 ) {

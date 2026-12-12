@@ -1,5 +1,8 @@
 package com.slotify.app.playback
 
+import com.slotify.app.loudness.vlcDynamicsMediaOptions
+import com.slotify.app.loudness.REDUCTION_METER_FULL_DB
+
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -47,7 +50,7 @@ interface AudioPlayer {
     /**
      * Per-track loudness correction (Android DynamicsProcessing: makeup boost +
      * limiter; desktop VLC: `gain` + `compressor` media filters with the same
-     * constants — see [com.slotify.app.state.vlcDynamicsMediaOptions]).
+     * constants — see [com.slotify.app.loudness.vlcDynamicsMediaOptions]).
      * Applied before/with load when possible. [boostDb] ≥ 0 for Recommended;
      * may be negative only for Custom mode.
      * [enableLimiter] true when balance is on or makeup boost would clip.

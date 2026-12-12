@@ -23,9 +23,9 @@ import com.slotify.app.data.resolveSymlinkTarget
 /**
  * Library scan slice (T2.2): walk roots → index → sidecar import →
  * fingerprints → hand off to rematch. Application-level effects (library
- * flow writes, rematch, status line) arrive through [AppState.Host].
+ * flow writes, rematch, status line) arrive through [AppCoordinator.Host].
  *
- * Extracted from AppState so scan orchestration lives with other library
+ * Extracted from AppCoordinator so scan orchestration lives with other library
  * operations instead of growing the coordinator.
  */
 class LibraryScanService(
@@ -209,8 +209,8 @@ class LibraryScanService(
 
     companion object {
         /**
-         * Default sidecar-import body used by AppState Host — kept here so the
-         * batch/throttle rules live with the scan slice, not in AppState.
+         * Default sidecar-import body used by AppCoordinator Host — kept here so the
+         * batch/throttle rules live with the scan slice, not in AppCoordinator.
          */
         fun importSidecarsImpl(
             metadataStore: MetadataStore,

@@ -25,7 +25,7 @@ import com.slotify.app.platform.youtubeCookiesPicker
 import android.provider.DocumentsContract
 import android.os.Environment
 import java.io.File
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.App
 import com.slotify.app.youtube.initYoutubeRuntime
 import kotlinx.coroutines.CompletableDeferred
@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
             pendingCookiesPick = null
         }
 
-    private var appState: AppState? = null
+    private var appCoordinator: AppCoordinator? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val state = rememberAppState()
+            val state = rememberAppCoordinator()
             App(state = state)
         }
     }
@@ -139,8 +139,8 @@ class MainActivity : ComponentActivity() {
         pendingCookiesPick = null
         pendingDirPick?.complete(null)
         pendingDirPick = null
-        appState?.release()
-        appState = null
+        appCoordinator?.release()
+        appCoordinator = null
         jsonFilePicker = null
         audioFilePicker = null
         youtubeCookiesPicker = null
@@ -150,10 +150,10 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private fun rememberAppState(): AppState {
-        return appState ?: run {
+    private fun rememberAppCoordinator(): AppCoordinator {
+        return appCoordinator ?: run {
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            AppState(scope = scope).also { appState = it }
+            AppCoordinator(scope = scope).also { appCoordinator = it }
         }
     }
 

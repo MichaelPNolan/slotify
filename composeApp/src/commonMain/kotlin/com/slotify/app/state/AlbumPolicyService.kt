@@ -6,7 +6,7 @@ import com.slotify.app.platform.nowEpochMs
 
 /**
  * Album name policy (T2.4): reject + lock rules for curated album titles.
- * Search/artwork orchestration stays on AppState until a later slice; this
+ * Search/artwork orchestration stays on AppCoordinator until a later slice; this
  * service owns only the durable user-intent transitions.
  */
 class AlbumPolicyService(

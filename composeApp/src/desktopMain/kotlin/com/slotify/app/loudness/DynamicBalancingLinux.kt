@@ -1,25 +1,25 @@
-package com.slotify.app.playback
+package com.slotify.app.loudness
 
 import com.sun.jna.Library
 import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
-import com.slotify.app.state.LIMITER_ATTACK_MS
-import com.slotify.app.state.LIMITER_RATIO
-import com.slotify.app.state.LIMITER_RELEASE_MS
-import com.slotify.app.state.vlcDynamicsFilterChain
 import kotlin.math.abs
 import kotlin.math.pow
 
 /**
- * Sets VLC `audio-filter` + compressor/gain params on the media-player object
- * like `libvlc_media_player_set_equalizer` does (`var_SetString(p_mi, …)`).
+ * Desktop (Linux/VLC) dynamic balancing: sets `audio-filter` + gain/compressor
+ * params on the media-player object like `libvlc_media_player_set_equalizer`
+ * (`var_SetString(p_mi, …)`).
+ *
+ * Pure filter-chain builders live in [vlcDynamicsFilterChain] /
+ * [vlcDynamicsMediaOptions] (common `DynamicBalancing.kt`).
  *
  * `var_Set*` takes `vlc_value_t` **by value** (8-byte union). Using a pointer
- * there segfaults — learned the hard way.
+ * there segfaults — learned the hard way. Proven in `VlcDynamicsAttachTest`.
  */
-internal object VlcDynamicsVars {
+object DynamicBalancingLinux {
 
     private const val VLC_VAR_STRING = 0x0040
     private const val VLC_VAR_FLOAT = 0x0050
@@ -58,6 +58,18 @@ internal object VlcDynamicsVars {
     }.getOrNull()
 
     val isAvailable: Boolean get() = core != null
+
+    /**
+     * Push a [CorrectionPlan] onto config + [mediaPlayer] vars.
+     * False if libvlccore is missing.
+     */
+    fun applyPlan(plan: CorrectionPlan, mediaPlayer: Pointer?): Boolean =
+        apply(
+            mediaPlayer,
+            plan.boostDb,
+            plan.enableLimiter,
+            plan.limiterThresholdDb,
+        )
 
     /** Push dynamics onto config + [mediaPlayer] vars. False if libvlccore missing. */
     fun apply(

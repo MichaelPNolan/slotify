@@ -26,7 +26,7 @@ fun pathsReferToSameFile(a: String, b: String): Boolean {
 
 /**
  * Path-keyed rebind + broken-link heal (T2.6). Shared by rename, move,
- * and quarantine flows so AppState does not own filesystem identity rules.
+ * and quarantine flows so AppCoordinator does not own filesystem identity rules.
  */
 class PathRebindService(
     private val scope: CoroutineScope,
@@ -45,7 +45,7 @@ class PathRebindService(
         val emit: (String) -> Unit,
         /** Fingerprint reverse-lookup re-key after move. */
         val moveFingerprintPath: (oldPath: String, newPath: String) -> Unit,
-        /** Optional live-queue path rewrite (AppState supplies via PlaybackQueue). */
+        /** Optional live-queue path rewrite (AppCoordinator supplies via PlaybackQueue). */
         val rebindQueuePaths: ((oldPath: String, newPath: String) -> Unit)? = null,
     )
 

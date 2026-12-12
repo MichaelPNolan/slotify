@@ -16,7 +16,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Manual pin / symlink staging / link-file operations (T2.6).
- * UI keeps calling AppState façades; effects arrive through [Host].
+ * UI keeps calling AppCoordinator façades; effects arrive through [Host].
  */
 class LinkFileService(
     private val scope: CoroutineScope,

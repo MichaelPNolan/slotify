@@ -130,7 +130,7 @@ fun TrackMetadata.parsedForArtistList(): TrackMetadata? {
  * Sharded track metadata: **one small JSON per hash bucket**, never the whole
  * library in one parse. [get]/[put] only touch a single shard.
  *
- * Playback loads audio first ([AppState.playAt] → player.load), then looks up
+ * Playback loads audio first ([AppCoordinator.playAt] → player.load), then looks up
  * this store — browse UI can still [get] cheaply per key without a 1.8 MB parse.
  */
 class MetadataStore(

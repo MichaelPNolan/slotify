@@ -13,7 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 
 /**
  * The current song's embedded cover behind the content screens: sharp image,
@@ -21,7 +21,7 @@ import com.slotify.app.state.AppState
  * null — never generates or fetches a substitute (spec S2/S9).
  */
 @Composable
-fun CoverBackdrop(state: AppState) {
+fun CoverBackdrop(state: AppCoordinator) {
     val art by state.coverArt.collectAsState()
     // Stays mounted so Crossfade can also fade OUT when art clears.
     Crossfade(targetState = art, animationSpec = tween(250), label = "coverArt") { bitmap ->

@@ -33,9 +33,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.loudness.supportsLoudnessBalance
-import com.slotify.app.state.AppState
-import com.slotify.app.state.loudnessTargetPlaylistId
-import com.slotify.app.state.showLoudnessAnalyseButton
+import com.slotify.app.state.AppCoordinator
+import com.slotify.app.loudness.loudnessTargetPlaylistId
+import com.slotify.app.loudness.showLoudnessAnalyseButton
 import kotlinx.coroutines.delay
 
 /**
@@ -47,7 +47,7 @@ import kotlinx.coroutines.delay
  * - Paused → Analyse loudness / Stop analysis.
  */
 @Composable
-fun VolumeControl(state: AppState) {
+fun VolumeControl(state: AppCoordinator) {
     val volume by state.volume.collectAsState()
     val loudness by state.loudnessBar.collectAsState()
     val playerSnap by state.player.snapshot.collectAsState()

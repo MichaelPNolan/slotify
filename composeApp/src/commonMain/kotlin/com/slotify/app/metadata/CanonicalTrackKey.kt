@@ -51,7 +51,7 @@ data class MetadataKeyUpgradeStats(
 
 /**
  * Index of every **legacy** identity that still maps to a local file.
- * Callers (AppState) supply raw pairs from library / playlist matches / pins —
+ * Callers (AppCoordinator) supply raw pairs from library / playlist matches / pins —
  * this package only folds them into [upgradeSupersededMetadataKeys].
  */
 fun buildSupersedePathIndex(

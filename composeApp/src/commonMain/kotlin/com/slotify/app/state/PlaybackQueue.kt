@@ -7,12 +7,12 @@ import kotlinx.coroutines.flow.asStateFlow
 /**
  * Owns the live Up Next queue, play-log cursor, and the published [QueueView].
  *
- * Extracted from AppState so queue mutations are concentrated in one place
+ * Extracted from AppCoordinator so queue mutations are concentrated in one place
  * (T2.1 progressive extraction). Orchestration (advance / playAt / top-up)
- * stays on AppState and reads/writes these fields; this type does not know
+ * stays on AppCoordinator and reads/writes these fields; this type does not know
  * about the player, library, or playlists.
  *
- * Threading: plain vars are mutated only from AppState’s playback coroutines
+ * Threading: plain vars are mutated only from AppCoordinator’s playback coroutines
  * (same confinement as before the split); [view] is the thread-safe snapshot.
  */
 class PlaybackQueue {

@@ -50,13 +50,13 @@ import com.slotify.app.metadata.currentLyricLine
 import com.slotify.app.metadata.parseSyncedLyrics
 import com.slotify.app.playback.PlaybackMode
 import com.slotify.app.playback.isArtistMode
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 
 /** Soft purple-pink for the inline lyric — quiet against the dark scheme. */
 private val InlineLyricColor = Color(0xFFCE93D8)
 
 @Composable
-fun PlayerBar(state: AppState) {
+fun PlayerBar(state: AppCoordinator) {
     val nowPlaying by state.nowPlaying.collectAsState()
     val snapshot by state.player.snapshot.collectAsState()
     val playbackMode by state.playbackMode.collectAsState()

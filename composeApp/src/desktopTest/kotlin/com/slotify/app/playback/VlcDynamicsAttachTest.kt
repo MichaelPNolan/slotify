@@ -1,6 +1,8 @@
 package com.slotify.app.playback
 
-import com.slotify.app.state.vlcDynamicsFilterChain
+import com.slotify.app.loudness.DynamicBalancingLinux
+
+import com.slotify.app.loudness.vlcDynamicsFilterChain
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
@@ -82,13 +84,13 @@ class VlcDynamicsAttachTest {
             val logFile = File(dir, "vlc.log")
             val log = runPlayer(logFile, emptyList()) { player ->
                 // Equalizer-style: var_Set on the media-player object.
-                val ok = VlcDynamicsVars.apply(
+                val ok = DynamicBalancingLinux.apply(
                     player.mediaPlayerInstance().pointer,
                     boostDb = 6f,
                     enableLimiter = true,
                     limiterThresholdDb = -1f,
                 )
-                println("VlcDynamicsVars.apply=$ok available=${VlcDynamicsVars.isAvailable}")
+                println("DynamicBalancingLinux.apply=$ok available=${DynamicBalancingLinux.isAvailable}")
                 player.media().play(file.absolutePath)
                 runBlocking { delay(900) }
                 player.controls().stop()

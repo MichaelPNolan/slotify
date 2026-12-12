@@ -26,7 +26,7 @@ import kotlinx.coroutines.withContext
  * Browse-art slice: artist photo/bio lookup, album covers, manual pins,
  * and candidate collection for Set Album / Set artist photo pickers.
  *
- * Store ([BrowseArtStore]) is owned by AppState (rename path still calls
+ * Store ([BrowseArtStore]) is owned by AppCoordinator (rename path still calls
  * `browseArtStore.moveArtist`). Application effects (snackbar, library keys)
  * arrive through [Host].
  */

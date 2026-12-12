@@ -1413,7 +1413,7 @@ class PlaybackController(
 
     fun setLastPlayMs(v: Long) { lastPlayAtMs = v }
 
-    // ── AppState integration accessors (init / failure / metaplay / trash) ──
+    // ── AppCoordinator integration accessors (init / failure / metaplay / trash) ──
 
     var activePlaylistIdValue: String?
         get() = _activePlaylistId.value

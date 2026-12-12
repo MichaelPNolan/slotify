@@ -123,7 +123,7 @@ data class AlbumBackfillHit(
 
 /**
  * App façade over [MetadataManager] (S8): sequential multi-source fetch,
- * normalize, store fill-blank. Public method signatures unchanged for AppState.
+ * normalize, store fill-blank. Public method signatures unchanged for AppCoordinator.
  *
  * Every failure is silent: callers get null. Curated locks/rejects stay in the
  * store rules below (same as sidecar merge).

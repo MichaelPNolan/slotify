@@ -43,7 +43,7 @@ import kotlinx.coroutines.withContext
  * fetch/batch/import, and the status lines the Find / playlist UI observes.
  *
  * Application-level effects (library index, playlist pin/rematch, loudness,
- * metadata enrich) stay on [AppState] and arrive through [Host] — this class
+ * metadata enrich) stay on [AppCoordinator] and arrive through [Host] — this class
  * must not grow those responsibilities.
  *
  * S7a: cookies + dirs + staging. S7b: fetch/batch/download/import + status.
@@ -58,7 +58,7 @@ class YoutubeFetchCoordinator(
 ) {
 
     /**
-     * AppState-owned integration points for a finished (or in-progress)
+     * AppCoordinator-owned integration points for a finished (or in-progress)
      * download. Grouped so the coordinator does not reach into library,
      * playlists, matching, loudness, or metadata stores directly.
      */

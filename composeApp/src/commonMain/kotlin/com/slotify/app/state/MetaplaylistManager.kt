@@ -19,7 +19,7 @@ import kotlin.random.Random
 
 /**
  * Queue / player / store hooks for MetaPlay loudness so the analyse loop
- * lives in [MetaplaylistManager], not AppState.
+ * lives in [MetaplaylistManager], not AppCoordinator.
  */
 interface MetaplayLoudnessHost {
     fun supportsBalance(): Boolean
@@ -59,7 +59,7 @@ data class MetaplayRefill(
 
 /**
  * Pick up to [count] tracks **one list-of-lists step at a time**.
- * Does **not** write played marks (AppState marks only in playAt/playLogAt).
+ * Does **not** write played marks (AppCoordinator marks only in playAt/playLogAt).
  * @param memberLists meta order; list-of-tracks member must be **last**.
  */
 fun pickMetaplayUpNext(
@@ -186,7 +186,7 @@ fun nextMetaplayMode(mode: MetaplayMode): MetaplayMode = when (mode) {
 
 /**
  * Owns MetaPlay list CRUD, session cursor, member resolve, and O(k) refill.
- * AppState only wires queue/play/played/loudness — no fold/linear/shuffle logic.
+ * AppCoordinator only wires queue/play/played/loudness — no fold/linear/shuffle logic.
  */
 class MetaplaylistManager(
     private val resolvePlaylistTracks: (playlistId: String) -> List<LocalTrack>,

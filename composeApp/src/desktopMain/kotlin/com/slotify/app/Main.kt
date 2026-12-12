@@ -7,7 +7,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.window.application
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.App
 import com.sun.jna.Library
 import com.sun.jna.Native
@@ -62,7 +62,7 @@ private val OPEN_HEIGHT_DP = 740.dp
  *   ignore ConfigureNotify echo. Event-driven only — no timer/poll.
  */
 fun main() = application {
-    val state = remember { createAppState() }
+    val state = remember { createAppCoordinator() }
     val windowState = rememberWindowState(size = DpSize(OPEN_WIDTH_DP, OPEN_HEIGHT_DP))
     Window(
         onCloseRequest = {
@@ -418,9 +418,9 @@ private fun readNetWmPid(dpy: Pointer?, wid: Int, pidAtom: Int): Int? {
     }
 }
 
-private fun createAppState(): AppState {
+private fun createAppCoordinator(): AppCoordinator {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    val state = AppState(scope = scope)
+    val state = AppCoordinator(scope = scope)
 
     if (System.getenv("SLOTIFY_DEMO") == "1") {
         val demoDir = File(System.getProperty("user.home"), "slotify-demo-music")

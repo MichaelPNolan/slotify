@@ -43,7 +43,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.model.RemoteTrack
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.youtube.YoutubeQuery
 import com.slotify.app.youtube.YoutubeRanking
 import com.slotify.app.youtube.YoutubeSearchResult
@@ -58,7 +58,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun FindOnYoutubeDialog(
-    state: AppState,
+    state: AppCoordinator,
     playlistId: String,
     track: RemoteTrack,
     onDismiss: () -> Unit,
@@ -100,7 +100,7 @@ fun FindOnYoutubeDialog(
         }
     }
 
-    // Download runs on AppState’s scope — closing the dialog never cancels it.
+    // Download runs on AppCoordinator’s scope — closing the dialog never cancels it.
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {

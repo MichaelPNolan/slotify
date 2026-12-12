@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
  * Album notes/credits slice: app-private `album_meta.json` + MusicBrainz/Discogs
  * album-level fetch. Never writes track metadata shards (rule 33/38).
  *
- * Second press cancels an in-flight fetch. AppState keeps thin façades for UI.
+ * Second press cancels an in-flight fetch. AppCoordinator keeps thin façades for UI.
  */
 class AlbumMetaCoordinator(
     private val scope: CoroutineScope,

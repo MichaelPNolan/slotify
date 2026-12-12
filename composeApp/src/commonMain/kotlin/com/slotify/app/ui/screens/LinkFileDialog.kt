@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.slotify.app.library.collectAudioFiles
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.RemoteTrack
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -56,7 +56,7 @@ private data class LinkCandidate(
  */
 @Composable
 fun LinkFileDialog(
-    state: AppState,
+    state: AppCoordinator,
     playlistId: String,
     track: RemoteTrack,
     onDismiss: () -> Unit,

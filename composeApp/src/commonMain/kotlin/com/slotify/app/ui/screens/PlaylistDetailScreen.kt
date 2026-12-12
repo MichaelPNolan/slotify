@@ -76,7 +76,7 @@ import com.slotify.app.match.Matcher
 import com.slotify.app.model.RemoteTrack
 import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.model.RowMark
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
@@ -89,7 +89,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable
-fun PlaylistDetailScreen(state: AppState, playlistId: String) {
+fun PlaylistDetailScreen(state: AppCoordinator, playlistId: String) {
     val playlists by state.playlists.collectAsState()
     val playlist = playlists.firstOrNull { it.id == playlistId }
     val settings by state.settings.collectAsState()
@@ -745,7 +745,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
 
 @Composable
 private fun UnmatchedRow(
-    state: AppState,
+    state: AppCoordinator,
     playlistId: String,
     row: ResolvedPlaylistTrack,
     /** Corrupt-file quarantine hold — user must Link file or download manually. */
@@ -890,7 +890,7 @@ private fun UnmatchedRow(
 
 @Composable
 private fun MatchedRow(
-    state: AppState,
+    state: AppCoordinator,
     playlistId: String,
     row: ResolvedPlaylistTrack,
     originalIndex: Int,

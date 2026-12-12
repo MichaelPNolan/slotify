@@ -17,7 +17,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Playlist matching slice (T2.3): fuzzy match, fingerprint rebind, holds,
- * pin re-index, mark preservation. UI/API façades stay on [AppState];
+ * pin re-index, mark preservation. UI/API façades stay on [AppCoordinator];
  * cross-domain effects arrive through [Host].
  */
 class MatchService(

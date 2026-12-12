@@ -1,7 +1,9 @@
 package com.slotify.app.playback
 
-import com.slotify.app.state.vlcDynamicsMediaOptions
-import com.slotify.app.state.vlcDynamicsStatus
+import com.slotify.app.loudness.DynamicBalancingLinux
+
+import com.slotify.app.loudness.vlcDynamicsMediaOptions
+import com.slotify.app.loudness.vlcDynamicsStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,7 +26,7 @@ actual fun createAudioPlayer(): AudioPlayer = VlcAudioPlayer()
 /**
  * Desktop player backed by system VLC via vlcj.
  *
- * Dynamics: [VlcDynamicsVars] sets `audio-filter` + gain/compressor params on
+ * Dynamics: [DynamicBalancingLinux] sets `audio-filter` + gain/compressor params on
  * the media-player object (same as libvlc equalizer). Media options stay as a
  * belt-and-suspenders attach on load. Live Custom-slider changes debounce then
  * reload once (avoids mjpeg demux “cannot peek”).
@@ -106,7 +108,7 @@ class VlcAudioPlayer : AudioPlayer {
     }
 
     private fun pushDynamicsConfig() {
-        val ok = VlcDynamicsVars.apply(
+        val ok = DynamicBalancingLinux.apply(
             player.mediaPlayerInstance().pointer,
             pendingBoostDb,
             pendingLimiter,

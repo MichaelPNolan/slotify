@@ -18,7 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.slotify.app.data.AlbumMeta
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 
 /**
  * Album notes + structured credits (date, personnel, companies).
@@ -26,7 +26,7 @@ import com.slotify.app.state.AppState
  */
 @Composable
 fun AlbumMetaDialog(
-    state: AppState,
+    state: AppCoordinator,
     artist: String,
     album: String,
     onDismiss: () -> Unit,

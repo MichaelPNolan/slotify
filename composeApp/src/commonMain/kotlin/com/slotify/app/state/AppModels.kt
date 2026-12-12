@@ -3,7 +3,7 @@ package com.slotify.app.state
 import com.slotify.app.model.LocalTrack
 
 /**
- * Pure UI / session value types previously declared at the top of AppState.
+ * Pure UI / session value types previously declared at the top of AppCoordinator.
  * Kept in `state` so existing imports (`com.slotify.app.state.Tab`, …) hold.
  * T2 extraction — no behaviour lives here.
  */

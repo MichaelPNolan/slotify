@@ -58,7 +58,7 @@ data class LocalTrack(
     val fileSizeBytes: Long? = null,
     /** Optional display path (Android content URIs keep filePath separate). */
     val displayPath: String? = null,
-    /** User mark (skip / delete); survives rescan via AppState re-apply. */
+    /** User mark (skip / delete); survives rescan via AppCoordinator re-apply. */
     val mark: RowMark? = null,
 ) {
     val displayTitle: String
@@ -117,7 +117,7 @@ fun RowMark?.cycleMark(): RowMark? = when (this) {
 data class ResolvedPlaylistTrack(
     val remote: RemoteTrack,
     val match: TrackMatch? = null,
-    /** Null = unmarked. Survives rematch (AppState re-applies by track key). */
+    /** Null = unmarked. Survives rematch (AppCoordinator re-applies by track key). */
     val mark: RowMark? = null,
     /**
      * Content identity of the matched file — travels with playlist exports so

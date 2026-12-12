@@ -1,5 +1,8 @@
 package com.slotify.app.state
 
+import com.slotify.app.loudness.LoudnessBar
+import com.slotify.app.loudness.gainReductionDb
+
 import kotlin.test.Test
 import kotlin.test.assertEquals
 

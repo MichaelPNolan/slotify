@@ -69,7 +69,7 @@ interface MetadataProvider {
  * **normalize** → return fields; **load** reads shards (then sidecar when the
  * caller supplies a path resolver).
  *
- * Curated writes stay on AppState `putMetaWithSidecar`. Auto fill-blank after
+ * Curated writes stay on AppCoordinator `putMetaWithSidecar`. Auto fill-blank after
  * fetch may use [putNormalized] — never overwrite non-blank stored title/artist.
  *
  * Concurrency: one track at a time is OK for now (D5). Future: concurrent
@@ -211,7 +211,7 @@ class MetadataManager(
         }
     }
 
-    /** Thin write after fetch (fill-blank). Curated edits stay on AppState. */
+    /** Thin write after fetch (fill-blank). Curated edits stay on AppCoordinator. */
     fun putNormalized(trackKey: String, fields: NormalizedFields) {
         val merged = applyFetchFillBlank(store.get(trackKey), fields, trackKey)
         store.put(merged)

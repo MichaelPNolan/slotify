@@ -57,7 +57,7 @@ fun shouldResetRadioPlayed(lastDayKey: Long, todayDayKey: Long): Boolean =
  *
  * Skips [excludeKey] (`lib:…`), rows with a non-null mark, and any key in
  * [excludeKeys] (already queued / removed). Marks are **not** written here —
- * [AppState] marks played only when a track actually starts.
+ * [AppCoordinator] marks played only when a track actually starts.
  */
 fun pickUpNextTracks(
     pool: List<LocalTrack>,

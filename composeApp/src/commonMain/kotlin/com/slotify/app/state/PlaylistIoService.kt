@@ -40,7 +40,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Playlist JSON/zip import-export (T14). Spotify public-search façades stay
- * on AppState; adopt/match/navigation effects arrive through [Host].
+ * on AppCoordinator; adopt/match/navigation effects arrive through [Host].
  */
 class PlaylistIoService(
     private val scope: CoroutineScope,

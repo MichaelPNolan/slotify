@@ -38,7 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slotify.app.BuildInfo
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.state.Tab
 import com.slotify.app.ui.screens.LibraryScreen
 import com.slotify.app.ui.screens.MetaplayDetailScreen
@@ -58,7 +58,7 @@ private val SlotifyColors = darkColorScheme(
  * Root composable.
  */
 @Composable
-fun App(state: AppState) {
+fun App(state: AppCoordinator) {
     val ui by state.ui.collectAsState()
     val settings by state.settings.collectAsState()
     val storesReady by state.storesReady.collectAsState()

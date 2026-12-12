@@ -54,7 +54,7 @@ import io.ktor.client.request.get
 import com.slotify.app.metadata.searchTitle
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.ResolvedPlaylistTrack
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -74,7 +74,7 @@ import kotlinx.coroutines.withContext
 private enum class DiskStatus { Idle, Loading }
 @Composable
 fun TrackInfoPanel(
-    state: AppState,
+    state: AppCoordinator,
     row: ResolvedPlaylistTrack,
     batchStatus: String?,
     onBatch: () -> Unit,
@@ -96,7 +96,7 @@ fun TrackInfoPanel(
     /**
      * Single artist string for this track: metadata JSON when present
      * (curated / search / seeded); otherwise the same seed order as
-     * [AppState.effectiveArtistName]. Multi-artist is one field (`"A; B"`).
+     * [AppCoordinator.effectiveArtistName]. Multi-artist is one field (`"A; B"`).
      */
     val displayArtist = row.match?.local?.let { local ->
         state.effectiveArtistName(local)
@@ -377,7 +377,7 @@ fun TrackInfoPanel(
 private fun TrackInfoActionsMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
-    state: AppState,
+    state: AppCoordinator,
     row: ResolvedPlaylistTrack,
     meta: com.slotify.app.metadata.TrackMetadata,
     artBitmap: ImageBitmap?,
@@ -534,7 +534,7 @@ private fun TrackInfoActionsMenu(
 @Composable
 private fun TitleEditDialog(
     row: ResolvedPlaylistTrack,
-    state: AppState,
+    state: AppCoordinator,
     currentTitle: String,
     onDismiss: () -> Unit,
 ) {
@@ -570,7 +570,7 @@ private fun TitleEditDialog(
 @Composable
 private fun ArtistEditDialog(
     row: ResolvedPlaylistTrack,
-    state: AppState,
+    state: AppCoordinator,
     currentArtist: String,
     onDismiss: () -> Unit,
 ) {
@@ -606,7 +606,7 @@ private fun ArtistEditDialog(
 @Composable
 private fun AlbumEditDialog(
     row: ResolvedPlaylistTrack,
-    state: AppState,
+    state: AppCoordinator,
     currentAlbum: String,
     onDismiss: () -> Unit,
 ) {

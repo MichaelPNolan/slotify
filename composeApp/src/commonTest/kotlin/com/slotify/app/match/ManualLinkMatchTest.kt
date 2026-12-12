@@ -83,7 +83,7 @@ class ManualLinkMatchTest {
     @Test
     fun missingManualPathStillWinsOverFuzzy() {
         // The index doesn't know the pinned file (scan dropped it) — the pin
-        // must survive instead of silently degrading to fuzzy. (AppState
+        // must survive instead of silently degrading to fuzzy. (AppCoordinator
         // re-indexes existing files and drops dead pins before matching.)
         val resolved = Matcher.matchPlaylist(
             playlist,

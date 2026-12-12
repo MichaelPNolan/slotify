@@ -25,7 +25,7 @@ import com.slotify.app.platform.nowEpochMs
  * File tags are a separate concern (writeAudioMetadata / scan).
  *
  * Sits beside [MetadataManager] (fetch) so the whole metadata stack lives in
- * `metadata/` — not in `data/` and not in AppState.
+ * `metadata/` — not in `data/` and not in AppCoordinator.
  */
 class TrackMetadataWriter(
     private val store: MetadataStore,

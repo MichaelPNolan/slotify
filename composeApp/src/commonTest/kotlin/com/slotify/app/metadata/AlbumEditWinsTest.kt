@@ -53,7 +53,7 @@ class AlbumEditWinsTest {
     fun rejectedNameStaysBannedAfterFlagClearedByManualSearch() {
         // Search-after-reject: reject flag cleared for a *new* name, but the
         // rejected title remains in albumRejectedName so enrich/backfill still
-        // refuse to re-accept it (AppState.runAlbumSearchOnce keeps the name).
+        // refuse to re-accept it (AppCoordinator.runAlbumSearchOnce keeps the name).
         val store = storeWith(
             TrackMetadata(
                 trackKey = "k",

@@ -22,9 +22,9 @@ import kotlinx.coroutines.launch
  * Spotify Web API connect / OAuth / full-library Refresh are **not** here:
  * free accounts cannot use the API (403/quota), so that path was deleted.
  * Application-level effects (playlist merge/save, rematch, portable pins,
- * open detail) stay on [AppState] and arrive through [Host].
+ * open detail) stay on [AppCoordinator] and arrive through [Host].
  *
- * JSON / zip import-export and trash stay on AppState (not Spotify).
+ * JSON / zip import-export and trash stay on AppCoordinator (not Spotify).
  */
 class SpotifyFetchCoordinator(
     private val scope: CoroutineScope,
@@ -33,7 +33,7 @@ class SpotifyFetchCoordinator(
 ) {
 
     /**
-     * AppState-owned integration points for finished imports. Grouped so the
+     * AppCoordinator-owned integration points for finished imports. Grouped so the
      * coordinator does not reach into playlist storage, matching, or navigation.
      */
     class Host(

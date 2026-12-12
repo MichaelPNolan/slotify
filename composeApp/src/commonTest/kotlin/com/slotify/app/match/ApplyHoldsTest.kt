@@ -70,7 +70,7 @@ class ApplyHoldsTest {
     }
 
     @Test
-    fun holdSurvivesRematchCycleLikeAppStateAppliesIt() {
+    fun holdSurvivesRematchCycleLikeAppCoordinatorAppliesIt() {
         // Simulates matchPlaylist: the corrupt file WOULD fuzzy-match by filename…
         val held = Matcher.trackKey(track)
         val corruptFile = LocalTrack(filePath = "/music/No Doubt - Just A Girl.opus")

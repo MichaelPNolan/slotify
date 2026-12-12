@@ -32,7 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 
 /**
  * "Up next" queue sheet — tap a row to jump there, arrows reorder, ✕ drops an
@@ -42,7 +42,7 @@ import com.slotify.app.state.AppState
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun QueueSheet(state: AppState, onDismiss: () -> Unit) {
+fun QueueSheet(state: AppCoordinator, onDismiss: () -> Unit) {
     val queue by state.queueView.collectAsState()
     val loudnessRev by state.loudnessStore.revision.collectAsState()
     val settings by state.settings.collectAsState()

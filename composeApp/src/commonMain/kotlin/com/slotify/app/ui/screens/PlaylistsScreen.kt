@@ -63,13 +63,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.data.Metaplaylist
 import com.slotify.app.platform.readClipboardText
-import com.slotify.app.state.AppState
+import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.CoverBackdrop
 import kotlinx.coroutines.launch
 
 @Composable
 private fun MetaPlayBody(
-    state: AppState,
+    state: AppCoordinator,
     metaplaylists: List<Metaplaylist>,
     activeMetaplayId: String?,
     playingNow: Boolean,
@@ -166,7 +166,7 @@ private fun MetaPlayBody(
 }
 
 @Composable
-fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
+fun PlaylistsScreen(state: AppCoordinator, onOpenSettings: () -> Unit) {
     val allPlaylists by state.playlists.collectAsState()
     val metaplaylists by state.metaplaylists.collectAsState()
     val activeMetaplayId by state.activeMetaplayId.collectAsState()
