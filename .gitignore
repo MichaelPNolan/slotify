@@ -19,3 +19,9 @@ spotify-app.txt
 
 # APK-share artifact (built by :androidApp:slotifyApk)
 /slotify.apk
+
+# One-off JSON→SQLite migration artifacts (prep phase)
+/slotify-migrated.db
+/slotify-migrated.db-wal
+/slotify-migrated.db-shm
+/slotify-migrated-json-backup/

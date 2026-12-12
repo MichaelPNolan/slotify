@@ -86,7 +86,7 @@ class WikipediaMetadataProvider(
                 ) ?: continue
                 bestScore = picked.first
                 best = picked.second
-                val exactNow = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
+                val exactNow = best.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
                 if (exactNow && bestScore >= 0) break
                 if (isMusicPageScoreAcceptable(bestScore) && exactNow) break
             }

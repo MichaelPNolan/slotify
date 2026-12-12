@@ -166,3 +166,16 @@ tasks.register<JavaExec>("populatePlaylist") {
     mainClass.set("com.slotify.app.tools.PopulateCliKt")
     standardInput = System.`in`
 }
+
+// One-off: operational JSON → schema/slotify-v1.sql database (prep for SQLite cutover).
+//   ./gradlew :composeApp:migrateJsonToSqlite --args="--verify"
+tasks.register<JavaExec>("migrateJsonToSqlite") {
+    group = "slotify"
+    description = "Migrate app-private JSON stores into slotify-migrated.db (schema v1)"
+    val compilation = kotlin.targets.getByName("desktop")
+        .compilations.getByName("main")
+    dependsOn(compilation.compileTaskProvider)
+    classpath = compilation.output.allOutputs + configurations.getByName("desktopRuntimeClasspath")
+    mainClass.set("com.slotify.app.tools.MigrateJsonToSqliteKt")
+    workingDir = rootProject.projectDir
+}

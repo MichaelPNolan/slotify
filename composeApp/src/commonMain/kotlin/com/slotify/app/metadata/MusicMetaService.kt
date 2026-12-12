@@ -677,7 +677,8 @@ class MusicMetaService(
                 "lastfm" -> {
                     val lf = browse.lastFmArtist(trimmed)
                     val b = lf?.second?.takeIf { it.isNotBlank() }
-                    if (b != null && lf != null) {
+                    // b non-null implies lf non-null (b is derived from lf).
+                    if (lf != null && b != null) {
                         bio = b
                         bioSource = "lastfm"
                         if (photo.isNullOrBlank()) {

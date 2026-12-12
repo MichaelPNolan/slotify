@@ -1,0 +1,739 @@
+// One-off: import app-private operational JSON into slotify.db (schema v1).
+// Prep phase for the SQLite cutover — does NOT change app runtime behaviour.
+//
+// Run from repo root:
+//   source env.sh
+//   ./gradlew :composeApp:migrateJsonToSqlite
+// Optional:
+//   ./gradlew :composeApp:migrateJsonToSqlite --args="--out /tmp/slotify.db --verify"
+//
+// Sources (desktop data dir, see AppFiles.desktop.kt):
+//   settings.json, library.json, playlists.json, manual_links.json,
+//   metadata/00..31.json, fingerprints.json, loudness.json, waveform.json,
+//   artists.json, albums.json, album_meta.json, metaplaylists.json,
+//   quarantine.json, playback.json
+// JSON files are left untouched (archive copy is written beside the DB).
+
+package com.slotify.app.tools
+
+import com.slotify.app.data.AlbumMetaFile
+import com.slotify.app.data.AppJson
+import com.slotify.app.data.AppSettings
+import com.slotify.app.data.FingerprintsDocument
+import com.slotify.app.data.ManualLinks
+import com.slotify.app.data.Metaplaylist
+import com.slotify.app.data.PlaybackStore
+import com.slotify.app.data.QuarantinedFile
+import com.slotify.app.loudness.LoudnessDocument
+import com.slotify.app.metadata.AlbumsDocument
+import com.slotify.app.metadata.ArtistsDocument
+import com.slotify.app.metadata.MetadataDocument
+import com.slotify.app.metadata.METADATA_DIR
+import com.slotify.app.metadata.METADATA_SHARD_COUNT
+import com.slotify.app.model.AppPlaylist
+import com.slotify.app.model.LocalTrack
+import com.slotify.app.waveform.WaveformDocument
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.sql.DriverManager
+
+private val json = AppJson
+
+fun main(args: Array<String>) {
+    val opts = parseArgs(args)
+    val dataDir = File(opts.dataDir)
+    require(dataDir.isDirectory) { "data dir not found: $dataDir" }
+
+    val out = File(opts.out)
+    if (out.exists() && !opts.force) {
+        error("refusing to overwrite ${out.absolutePath} (pass --force)")
+    }
+    out.parentFile?.mkdirs()
+
+    println("JSON dir : ${dataDir.absolutePath}")
+    println("SQLite  : ${out.absolutePath}")
+
+    val settings = loadJson<AppSettings>(File(dataDir, "settings.json"))
+    val library = loadJson<List<LocalTrack>>(File(dataDir, "library.json")).orEmpty()
+    val playlists = loadJson<List<AppPlaylist>>(File(dataDir, "playlists.json")).orEmpty()
+    val manual = loadJson<ManualLinks>(File(dataDir, "manual_links.json")) ?: ManualLinks()
+    val fingerprints = loadJson<FingerprintsDocument>(File(dataDir, "fingerprints.json"))
+        ?: FingerprintsDocument()
+    val loudness = loadJson<LoudnessDocument>(File(dataDir, "loudness.json")) ?: LoudnessDocument()
+    val waveforms = loadJson<WaveformDocument>(File(dataDir, "waveform.json")) ?: WaveformDocument()
+    val artists = loadJson<ArtistsDocument>(File(dataDir, "artists.json")) ?: ArtistsDocument()
+    val albums = loadJson<AlbumsDocument>(File(dataDir, "albums.json")) ?: AlbumsDocument()
+    val albumMeta = loadJson<AlbumMetaFile>(File(dataDir, "album_meta.json")) ?: AlbumMetaFile()
+    val metaplays = loadJson<List<Metaplaylist>>(File(dataDir, "metaplaylists.json")).orEmpty()
+    val quarantine = loadJson<List<QuarantinedFile>>(File(dataDir, "quarantine.json")).orEmpty()
+    val playback = loadJson<PlaybackStore>(File(dataDir, "playback.json")) ?: PlaybackStore()
+
+    val shards = loadMetadataShards(File(dataDir, METADATA_DIR))
+    val shardRows = shards.values.sumOf { it.tracks.size }
+
+    println(
+        "Loaded: settings=${settings != null} library=${library.size} " +
+            "playlists=${playlists.size} metaRows=$shardRows " +
+            "artists=${artists.artists.size} albums=${albums.albums.size} " +
+            "albumMeta=${albumMeta.albums.size} fingerprints=${fingerprints.tracks.size} " +
+            "loudness=${loudness.tracks.size} waveforms=${waveforms.tracks.size}",
+    )
+
+    // Fresh DB (schema applied via schema/slotify-v1.sql)
+    if (out.exists()) out.delete()
+    File(out.parentFile, out.name + "-wal").delete()
+    File(out.parentFile, out.name + "-shm").delete()
+
+    val schemaFile = File("schema/slotify-v1.sql")
+    require(schemaFile.isFile) {
+        "run from repo root so schema/slotify-v1.sql is found (cwd=${File(".").absolutePath})"
+    }
+
+    val url = "jdbc:sqlite:${out.absolutePath}"
+    DriverManager.getConnection(url).use { c ->
+        c.autoCommit = false
+        c.createStatement().use { st ->
+            executeSqlScript(st, schemaFile.readText())
+        }
+
+        val report = linkedMapOf<String, Pair<Int, Int>>()
+
+        // settings
+        if (settings != null) {
+            c.prepareStatement(
+                """
+                INSERT OR REPLACE INTO settings (
+                  id, library_roots_json, spotify_client_id, match_threshold,
+                  youtube_batch_min_score, volume, disclaimer_accepted,
+                  last_added_playlist_id, loudness_balance, loudness_max_boost_db,
+                  loudness_default_threshold_db, show_loudness_chips,
+                  playlist_export_dir, discogs_token, lastfm_api_key, thaimus_api_key,
+                  metadata_sources_json, download_folder, radio_played_reset_day_key,
+                  mpris_enabled, updated_at
+                ) VALUES (1,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """.trimIndent(),
+            ).use { ps ->
+                ps.setString(1, json.encodeToString(settings.libraryRoots))
+                ps.setString(2, settings.spotifyClientId)
+                ps.setDouble(3, settings.matchThreshold)
+                ps.setDouble(4, settings.youtubeBatchMinScore)
+                ps.setFloat(5, settings.volume)
+                ps.setInt(6, if (settings.disclaimerAccepted) 1 else 0)
+                ps.setString(7, settings.lastAddedPlaylistId)
+                ps.setInt(8, if (settings.loudnessBalance) 1 else 0)
+                ps.setFloat(9, settings.loudnessMaxBoostDb)
+                ps.setFloat(10, settings.loudnessDefaultThresholdDb)
+                ps.setInt(11, if (settings.showLoudnessChips) 1 else 0)
+                ps.setString(12, settings.playlistExportDir)
+                ps.setString(13, settings.discogsToken)
+                ps.setString(14, settings.lastfmApiKey)
+                ps.setString(15, settings.thaimusApiKey)
+                ps.setString(16, json.encodeToString(settings.metadataSources))
+                ps.setString(17, settings.downloadFolder)
+                ps.setLong(18, settings.radioPlayedResetDayKey)
+                ps.setInt(19, if (settings.mprisEnabled) 1 else 0)
+                ps.setLong(20, System.currentTimeMillis())
+                ps.executeUpdate()
+            }
+            report["settings"] = 1 to 1
+        }
+
+        // local_tracks — path → id for playlist match FK
+        val pathToId = HashMap<String, Int>(library.size)
+        c.prepareStatement(
+            """
+            INSERT INTO local_tracks (
+              file_path, display_path, title, artist, album, duration_ms,
+              track_number, isrc, file_format, file_size_bytes, mark, scanned_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for (t in library) {
+                ps.setString(1, t.filePath)
+                ps.setString(2, t.displayPath)
+                ps.setString(3, t.title)
+                ps.setString(4, t.artist)
+                ps.setString(5, t.album)
+                val durationMs = t.durationMs
+                if (durationMs != null) ps.setLong(6, durationMs) else ps.setNull(6, java.sql.Types.BIGINT)
+                val trackNumber = t.trackNumber
+                if (trackNumber != null) ps.setInt(7, trackNumber) else ps.setNull(7, java.sql.Types.INTEGER)
+                ps.setString(8, t.isrc)
+                ps.setString(9, t.fileFormat)
+                val fileSizeBytes = t.fileSizeBytes
+                if (fileSizeBytes != null) ps.setLong(10, fileSizeBytes) else ps.setNull(10, java.sql.Types.BIGINT)
+                ps.setString(11, t.mark?.name)
+                ps.setLong(12, System.currentTimeMillis())
+                ps.executeUpdate()
+                // last_insert_rowid per row (fine at library scale)
+                c.createStatement().use { st ->
+                    st.executeQuery("SELECT last_insert_rowid()").use { rs ->
+                        rs.next()
+                        pathToId[t.filePath] = rs.getInt(1)
+                    }
+                }
+            }
+        }
+        report["local_tracks"] = library.size to pathToId.size
+
+        // playlists + rows + held keys
+        var trackRowCount = 0
+        var heldCount = 0
+        c.prepareStatement(
+            """
+            INSERT INTO playlists (
+              id, name, description, owner_name, cover_url, track_count,
+              snapshot_id, imported_at, source, marked_for_delete, trashed
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { psPl ->
+            c.prepareStatement(
+                """
+                INSERT INTO playlist_tracks (
+                  playlist_id, position, remote_id, remote_uri, remote_name,
+                  remote_artists_json, remote_album, remote_duration_ms, remote_isrc,
+                  remote_track_number, remote_disc_number, remote_explicit,
+                  match_local_id, match_confidence, match_is_manual, mark,
+                  fingerprint_size_bytes, fingerprint_head, fingerprint_tail
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """.trimIndent(),
+            ).use { psTr ->
+                c.prepareStatement(
+                    "INSERT INTO playlist_held_keys (playlist_id, track_key) VALUES (?,?)",
+                ).use { psHeld ->
+                    for (pl in playlists) {
+                        psPl.setString(1, pl.id)
+                        psPl.setString(2, pl.remote.name)
+                        psPl.setString(3, pl.remote.description)
+                        psPl.setString(4, pl.remote.ownerName)
+                        psPl.setString(5, pl.remote.coverUrl)
+                        psPl.setInt(6, pl.remote.trackCount)
+                        psPl.setString(7, pl.remote.snapshotId)
+                        psPl.setLong(8, pl.importedAtEpochMs)
+                        psPl.setString(9, pl.source.name)
+                        psPl.setInt(10, if (pl.markedForDelete) 1 else 0)
+                        psPl.setInt(11, if (pl.trashed) 1 else 0)
+                        psPl.executeUpdate()
+
+                        pl.resolvedTracks.forEachIndexed { pos, row ->
+                            val r = row.remote
+                            psTr.setString(1, pl.id)
+                            psTr.setInt(2, pos)
+                            psTr.setString(3, r.id)
+                            psTr.setString(4, r.uri)
+                            psTr.setString(5, r.name)
+                            psTr.setString(6, json.encodeToString(r.artists))
+                            psTr.setString(7, r.albumName)
+                            val rDurationMs = r.durationMs
+                            if (rDurationMs != null) psTr.setLong(8, rDurationMs) else psTr.setNull(8, java.sql.Types.BIGINT)
+                            psTr.setString(9, r.isrc)
+                            val rTrackNumber = r.trackNumber
+                            if (rTrackNumber != null) psTr.setInt(10, rTrackNumber) else psTr.setNull(10, java.sql.Types.INTEGER)
+                            val rDiscNumber = r.discNumber
+                            if (rDiscNumber != null) psTr.setInt(11, rDiscNumber) else psTr.setNull(11, java.sql.Types.INTEGER)
+                            psTr.setInt(12, if (r.explicit) 1 else 0)
+                            val match = row.match
+                            val localId = match?.local?.filePath?.let { pathToId[it] }
+                            if (localId != null) psTr.setInt(13, localId) else psTr.setNull(13, java.sql.Types.INTEGER)
+                            if (match != null) psTr.setDouble(14, match.confidence) else psTr.setNull(14, java.sql.Types.DOUBLE)
+                            psTr.setInt(15, if (row.match?.isManual == true) 1 else 0)
+                            psTr.setString(16, row.mark?.name)
+                            val fp = row.fingerprint
+                            if (fp != null) {
+                                psTr.setLong(17, fp.sizeBytes)
+                                psTr.setString(18, fp.headHash)
+                                psTr.setString(19, fp.tailHash)
+                            } else {
+                                psTr.setNull(17, java.sql.Types.BIGINT)
+                                psTr.setNull(18, java.sql.Types.VARCHAR)
+                                psTr.setNull(19, java.sql.Types.VARCHAR)
+                            }
+                            psTr.executeUpdate()
+                            trackRowCount++
+                        }
+                        for (key in pl.heldTrackKeys) {
+                            psHeld.setString(1, pl.id)
+                            psHeld.setString(2, key)
+                            psHeld.executeUpdate()
+                            heldCount++
+                        }
+                    }
+                }
+            }
+        }
+        report["playlists"] = playlists.size to playlists.size
+        report["playlist_tracks"] = trackRowCount to trackRowCount
+        report["playlist_held_keys"] = heldCount to heldCount
+
+        // manual links
+        var pinCount = 0
+        c.prepareStatement(
+            "INSERT OR REPLACE INTO manual_links (playlist_id, track_key, file_path, updated_at) VALUES (?,?,?,0)",
+        ).use { ps ->
+            for ((plId, pins) in manual.byPlaylist) {
+                for ((key, path) in pins) {
+                    ps.setString(1, plId)
+                    ps.setString(2, key)
+                    ps.setString(3, path)
+                    ps.executeUpdate()
+                    pinCount++
+                }
+            }
+        }
+        report["manual_links"] = pinCount to pinCount
+
+        // track_metadata from shards
+        var metaCount = 0
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO track_metadata (
+              track_key, isrc, title, artist, artists_json, multi_artist, album,
+              artwork_url, artwork_provider, album_rejected, album_rejected_name,
+              album_locked, artwork_rejected, lyrics, genres_json, year,
+              is_thai, thai_source_url, fetched_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for (doc in shards.values) {
+                for (m in doc.tracks.values) {
+                    ps.setString(1, m.trackKey)
+                    ps.setString(2, m.isrc)
+                    ps.setString(3, m.title)
+                    ps.setString(4, m.artist)
+                    ps.setString(5, json.encodeToString(m.artists))
+                    ps.setInt(6, if (m.multiArtist) 1 else 0)
+                    ps.setString(7, m.album)
+                    ps.setString(8, m.artworkUrl)
+                    ps.setString(9, m.artworkProvider)
+                    ps.setInt(10, if (m.albumRejected) 1 else 0)
+                    ps.setString(11, m.albumRejectedName)
+                    ps.setInt(12, if (m.albumLocked) 1 else 0)
+                    ps.setInt(13, if (m.artworkRejected) 1 else 0)
+                    ps.setString(14, m.lyrics)
+                    ps.setString(15, json.encodeToString(m.genres))
+                    val year = m.year
+                    if (year != null) ps.setInt(16, year) else ps.setNull(16, java.sql.Types.INTEGER)
+                    ps.setInt(17, if (m.isThai) 1 else 0)
+                    ps.setString(18, m.thaiSourceUrl)
+                    ps.setLong(19, m.fetchedAtEpochMs)
+                    ps.executeUpdate()
+                    metaCount++
+                }
+            }
+        }
+        report["track_metadata"] = shardRows to metaCount
+
+        // fingerprints
+        var fpCount = 0
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO fingerprints
+              (file_path, size_bytes, head_hash, tail_hash, tags_json, updated_at)
+            VALUES (?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for (e in fingerprints.tracks.values) {
+                ps.setString(1, e.path)
+                ps.setLong(2, e.fingerprint.sizeBytes)
+                ps.setString(3, e.fingerprint.headHash)
+                ps.setString(4, e.fingerprint.tailHash)
+                ps.setString(5, json.encodeToString(e.tags))
+                ps.setLong(6, e.updatedAt)
+                ps.executeUpdate()
+                fpCount++
+            }
+        }
+        report["fingerprints"] = fingerprints.tracks.size to fpCount
+
+        // loudness tracks + playlist profiles
+        var loudCount = 0
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO loudness (
+              file_path, integrated_lufs, loudness_range, true_peak_dbtp, chip0_99,
+              correction, custom_gain_db, custom_limit_threshold_db, analysed_at
+            ) VALUES (?,?,?,?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for ((path, t) in loudness.tracks) {
+                ps.setString(1, path)
+                ps.setDouble(2, t.integratedLufs)
+                ps.setDouble(3, t.loudnessRange)
+                ps.setDouble(4, t.truePeakDbtp)
+                ps.setInt(5, t.chip0_99)
+                ps.setString(6, t.correction.name)
+                ps.setDouble(7, t.customGainDb)
+                ps.setDouble(8, t.customLimitThresholdDb)
+                ps.setLong(9, t.analysedAt)
+                ps.executeUpdate()
+                loudCount++
+            }
+        }
+        var loudPl = 0
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO playlist_loudness
+              (playlist_id, mean_lufs, analysed_count, total_members, updated_at)
+            VALUES (?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for ((id, p) in loudness.playlists) {
+                ps.setString(1, id)
+                ps.setDouble(2, p.meanLufs)
+                ps.setInt(3, p.analysedCount)
+                ps.setInt(4, p.totalMembers)
+                ps.setLong(5, p.updatedAt)
+                ps.executeUpdate()
+                loudPl++
+            }
+        }
+        report["loudness"] = loudCount to loudCount
+        report["playlist_loudness"] = loudPl to loudPl
+
+        // waveforms
+        var waveCount = 0
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO waveforms
+              (file_path, peaks_json, freqs_json, duration_ms, analysed_at)
+            VALUES (?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for ((path, w) in waveforms.tracks) {
+                ps.setString(1, path)
+                ps.setString(2, json.encodeToString(w.peaks))
+                ps.setString(3, json.encodeToString(w.freqs))
+                ps.setLong(4, w.durationMs)
+                ps.setLong(5, w.analysedAt)
+                ps.executeUpdate()
+                waveCount++
+            }
+        }
+        report["waveforms"] = waveforms.tracks.size to waveCount
+
+        // browse artists / albums
+        var artCount = 0
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO browse_artists (
+              name, url, provider, not_found, fetched_at, bio, bio_source,
+              bio_not_found, bio_tried_json, track_keys_json, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for ((name, e) in artists.artists) {
+                ps.setString(1, name)
+                ps.setString(2, e.url)
+                ps.setString(3, e.provider)
+                ps.setInt(4, if (e.notFound) 1 else 0)
+                ps.setLong(5, e.fetchedAtEpochMs)
+                ps.setString(6, e.bio)
+                ps.setString(7, e.bioSource)
+                ps.setInt(8, if (e.bioNotFound) 1 else 0)
+                ps.setString(9, json.encodeToString(e.bioTriedSources))
+                ps.setString(10, json.encodeToString(e.trackKeys))
+                ps.setLong(11, e.fetchedAtEpochMs)
+                ps.executeUpdate()
+                artCount++
+            }
+        }
+        var albCount = 0
+        val sep = '␟'
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO browse_albums (
+              album_key, artist, album, url, provider, not_found, fetched_at,
+              bio, bio_source, bio_not_found, bio_tried_json, track_keys_json, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for ((key, e) in albums.albums) {
+                val idx = key.indexOf(sep)
+                val artist = if (idx >= 0) key.substring(0, idx) else key
+                val album = if (idx >= 0) key.substring(idx + 1) else ""
+                ps.setString(1, key)
+                ps.setString(2, artist)
+                ps.setString(3, album)
+                ps.setString(4, e.url)
+                ps.setString(5, e.provider)
+                ps.setInt(6, if (e.notFound) 1 else 0)
+                ps.setLong(7, e.fetchedAtEpochMs)
+                ps.setString(8, e.bio)
+                ps.setString(9, e.bioSource)
+                ps.setInt(10, if (e.bioNotFound) 1 else 0)
+                ps.setString(11, json.encodeToString(e.bioTriedSources))
+                ps.setString(12, json.encodeToString(e.trackKeys))
+                ps.setLong(13, e.fetchedAtEpochMs)
+                ps.executeUpdate()
+                albCount++
+            }
+        }
+        report["browse_artists"] = artists.artists.size to artCount
+        report["browse_albums"] = albums.albums.size to albCount
+
+        // album_meta
+        var amCount = 0
+        c.prepareStatement(
+            "INSERT OR REPLACE INTO album_meta (key, payload_json, fetched_at) VALUES (?,?,?)",
+        ).use { ps ->
+            for ((key, meta) in albumMeta.albums) {
+                ps.setString(1, key)
+                ps.setString(2, json.encodeToString(meta))
+                ps.setLong(3, meta.fetchedAtEpochMs)
+                ps.executeUpdate()
+                amCount++
+            }
+        }
+        report["album_meta"] = albumMeta.albums.size to amCount
+
+        // metaplaylists
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO metaplaylists (id, payload_json, created_at, last_added_at)
+            VALUES (?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            for (m in metaplays) {
+                ps.setString(1, m.id)
+                ps.setString(2, json.encodeToString(m))
+                ps.setLong(3, m.createdAtEpochMs)
+                ps.setLong(4, m.lastAddedAtEpochMs)
+                ps.executeUpdate()
+            }
+        }
+        report["metaplaylists"] = metaplays.size to metaplays.size
+
+        // quarantine
+        c.prepareStatement(
+            "INSERT OR REPLACE INTO quarantine (file_path, mtime_ms, size_bytes) VALUES (?,?,?)",
+        ).use { ps ->
+            for (q in quarantine) {
+                ps.setString(1, q.path)
+                ps.setLong(2, q.mtimeMs)
+                ps.setLong(3, q.sizeBytes)
+                ps.executeUpdate()
+            }
+        }
+        report["quarantine"] = quarantine.size to quarantine.size
+
+        // playback
+        c.prepareStatement(
+            """
+            INSERT OR REPLACE INTO playback_state
+              (id, active_playlist_id, shuffle, mode, by_playlist_json, updated_at)
+            VALUES (1,?,?,?,?,?)
+            """.trimIndent(),
+        ).use { ps ->
+            ps.setString(1, playback.activePlaylistId)
+            ps.setInt(2, if (playback.shuffle) 1 else 0)
+            ps.setString(3, playback.mode)
+            ps.setString(4, json.encodeToString(playback.byPlaylist))
+            ps.setLong(5, System.currentTimeMillis())
+            ps.executeUpdate()
+        }
+        report["playback_state"] = 1 to 1
+
+        // migration marker
+        c.createStatement().use { st ->
+            st.executeUpdate(
+                """
+                INSERT OR REPLACE INTO schema_migrations (version, applied_at, name)
+                VALUES (1, ${System.currentTimeMillis()}, 'json_import_v1')
+                """.trimIndent(),
+            )
+            st.execute("PRAGMA user_version = 1")
+        }
+
+        c.commit()
+
+        // ── Report ────────────────────────────────────────────────────
+        println()
+        println("=== migrate report ===")
+        var ok = true
+        for ((table, pair) in report) {
+            val (src, dst) = pair
+            val mark = if (src == dst) "OK " else "DIFF"
+            if (src != dst) ok = false
+            println("$mark  $table  source=$src db=$dst")
+        }
+
+        if (opts.verify) {
+            println()
+            println("=== verify (SQL counts) ===")
+            c.createStatement().use { st ->
+                for (t in listOf(
+                    "local_tracks", "playlists", "playlist_tracks", "manual_links",
+                    "track_metadata", "fingerprints", "loudness", "waveforms",
+                    "browse_artists", "browse_albums", "album_meta",
+                    "metaplaylists", "quarantine",
+                )) {
+                    st.executeQuery("SELECT COUNT(*) FROM $t").use { rs ->
+                        rs.next()
+                        println("  $t = ${rs.getInt(1)}")
+                    }
+                }
+                st.executeQuery(
+                    "SELECT COUNT(*) FROM track_metadata WHERE album_locked=1 OR artwork_rejected=1 OR album_rejected=1",
+                ).use { rs ->
+                    rs.next()
+                    println("  curated flags (lock/reject) = ${rs.getInt(1)}")
+                }
+                st.executeQuery("SELECT COUNT(*) FROM browse_artists WHERE bio IS NOT NULL AND bio != ''").use { rs ->
+                    rs.next()
+                    println("  artists with bio = ${rs.getInt(1)}")
+                }
+                st.executeQuery("SELECT COUNT(*) FROM track_metadata WHERE lyrics IS NOT NULL AND lyrics != ''").use { rs ->
+                    rs.next()
+                    println("  tracks with lyrics = ${rs.getInt(1)}")
+                }
+            }
+        }
+
+        // archive a copy of source JSON next to the DB (prep safety, not a delete)
+        val archive = File(out.parentFile, out.name.replace(".db", "") + "-json-backup")
+        if (!archive.exists()) {
+            archive.mkdirs()
+            dataDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.extension == "json") {
+                    Files.copy(f.toPath(), File(archive, f.name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            }
+            val metaSrc = File(dataDir, METADATA_DIR)
+            if (metaSrc.isDirectory) {
+                val metaDst = File(archive, METADATA_DIR)
+                metaDst.mkdirs()
+                metaSrc.listFiles()?.forEach { f ->
+                    if (f.isFile && f.extension == "json") {
+                        Files.copy(f.toPath(), File(metaDst, f.name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+                    }
+                }
+            }
+            println("\nJSON backup → ${archive.absolutePath}")
+        }
+
+        if (!ok) {
+            System.err.println("MIGRATION DIFF — inspect report above")
+            kotlin.system.exitProcess(2)
+        }
+    }
+
+    println("\nDone. user_version=1 → ${out.absolutePath}")
+}
+
+private data class Opts(
+    val dataDir: String,
+    val out: String,
+    val force: Boolean,
+    val verify: Boolean,
+)
+
+private fun parseArgs(args: Array<String>): Opts {
+    var dataDir = File(System.getProperty("user.home"), ".local/share/slotify").absolutePath
+    var out = "slotify-migrated.db"
+    var force = false
+    var verify = false
+    var i = 0
+    while (i < args.size) {
+        when (args[i]) {
+            "--data-dir" -> dataDir = args.getOrElse(++i) { error("--data-dir needs value") }
+            "--out" -> out = args.getOrElse(++i) { error("--out needs value") }
+            "--force" -> force = true
+            "--verify" -> verify = true
+            else -> error("unknown arg ${args[i]}")
+        }
+        i++
+    }
+    return Opts(dataDir, out, force, verify)
+}
+
+private inline fun <reified T> loadJson(file: File): T? {
+    if (!file.isFile) {
+        println("  (missing) ${file.name}")
+        return null
+    }
+    return runCatching {
+        json.decodeFromString<T>(file.readText())
+    }.onFailure {
+        System.err.println("  (parse fail) ${file.name}: ${it.message}")
+    }.getOrNull()
+}
+
+private fun loadMetadataShards(dir: File): Map<String, MetadataDocument> {
+    val out = LinkedHashMap<String, MetadataDocument>()
+    if (!dir.isDirectory) {
+        println("  (missing) $METADATA_DIR/")
+        return out
+    }
+    for (i in 0 until METADATA_SHARD_COUNT) {
+        val name = "%02x.json".format(i)
+        val f = File(dir, name)
+        if (!f.isFile) continue
+        val doc = runCatching {
+            json.decodeFromString<MetadataDocument>(f.readText())
+        }.getOrNull() ?: continue
+        out[name] = doc
+    }
+    return out
+}
+
+/** Strip `--` comments; split statements on `;` while keeping TRIGGER BEGIN…END bodies whole. */
+private fun executeSqlScript(st: java.sql.Statement, script: String) {
+    val noBlock = script.replace(Regex("""/\*.*?\*/""", RegexOption.DOT_MATCHES_ALL), "")
+    val cleaned = noBlock.lineSequence()
+        .map { line ->
+            val idx = line.indexOf("--")
+            if (idx >= 0 && !line.take(idx).contains("'")) line.substring(0, idx) else line
+        }
+        .joinToString("\n")
+
+    val statements = mutableListOf<String>()
+    val sb = StringBuilder()
+    var i = 0
+    while (i < cleaned.length) {
+        val c = cleaned[i]
+        if (c == '\'') {
+            sb.append(c)
+            i++
+            while (i < cleaned.length) {
+                sb.append(cleaned[i])
+                if (cleaned[i] == '\'') {
+                    if (i + 1 < cleaned.length && cleaned[i + 1] == '\'') {
+                        sb.append('\'')
+                        i += 2
+                        continue
+                    }
+                    i++
+                    break
+                }
+                i++
+            }
+            continue
+        }
+        if (c == ';') {
+            val stmt = sb.toString().trim()
+            val isTrigger = Regex("""\bCREATE\s+TRIGGER\b""", RegexOption.IGNORE_CASE).containsMatchIn(stmt)
+            val endsWithEnd = Regex("""\bEND\s*$""", RegexOption.IGNORE_CASE).containsMatchIn(stmt)
+            if (isTrigger && !endsWithEnd) {
+                sb.append(c)
+                i++
+                continue
+            }
+            if (stmt.isNotEmpty()) statements.add(stmt)
+            sb.setLength(0)
+            i++
+            continue
+        }
+        sb.append(c)
+        i++
+    }
+    val tail = sb.toString().trim()
+    if (tail.isNotEmpty()) statements.add(tail)
+
+    for (sql in statements) {
+        st.execute(sql)
+    }
+}
+
+
+

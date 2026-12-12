@@ -162,8 +162,9 @@ fun PlayerBar(state: AppState) {
             Row(horizontalArrangement = Arrangement.spacedBy(0.dp)) {
                 IconButton(
                     onClick = {
-                        val metaId = focusedMetaplayId
-                        if (showMetaplayMode && metaId != null) {
+                        // showMetaplayMode implies focusedMetaplayId != null
+                        val metaId = if (showMetaplayMode) focusedMetaplayId else null
+                        if (metaId != null) {
                             state.cycleMetaplayMode(metaId)
                         } else {
                             state.cyclePlaybackMode()
