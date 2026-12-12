@@ -30,7 +30,7 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.1`** — this line: cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3).
+- **`0.5.1`** — this line: cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
 - **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
 - **`0.4.3`** — cut from the `0.4.2` tip (`e5b2ac6`) after AppState slice extraction (`SpotifyFetchCoordinator` public search/URL only — Web API connect deleted, `AlbumMetaCoordinator`, `BrowseArtCoordinator`; AppState 7437→6745). Prior on 0.4.2: MetaPlay detail/polish `b1b83c5`. Post-cut: comment audit `5c6e4c0`.
 - **`0.4.2`** — cut from the `0.4.1` tip (`3d20551`) after MetaPlay metaplaylists (fold/linear/shuffle list-of-lists, picker tabs, player mode crane, session loudness mean, MetaplaylistManager). MetaPlay detail + fill-empty + MPRIS `0df87ac`; album meta/case-merge/bio/scan/`b1b83c5`; extract batch `e5b2ac6`.
@@ -194,7 +194,45 @@ Design docs: `specs/2026-11-23-*.md`, `reports/artist-shuffle.md`, `reports/cove
 
 `bugs.txt` **retired 2026-11-27** (user: list is done — file deleted, was never committed).
 
-### Closed from that list (do not reopen as “open bugs”)
+### Redesign workstream (authoritative task series — restart numbering here)
+
+Spec: **`specs/2026-12-12-modular-rust-sqlite-redesign.md`**.  
+Strategy (user): progressive extraction → small coordinator; SQLite exclusive operational store via Rust; JSON sidecars stay recovery-only; delete obsolete JSON after cutover. **No** MVI / DI / nav lib / new KMP targets. **HOLD after every GATE** before the next task.
+
+**Done on `0.5.1` (do not redo):** schema + one-off `migrateJsonToSqlite` (JSON → `slotify-migrated.db`, counts verified); extractions: PlaybackQueue, PlaybackController, LibraryScanService, MatchService, PathRebindService, FixNamesService, AlbumPolicyService, AppModels, TrackCurationService (`metadata/`), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService. AppState **~3161** LOC (was 6742). `desktopTest` green after each slice. Volume/loudness **intentionally left on AppState**.
+
+**Remaining series (new session starts at T1):**
+
+| ID | Task | Notes / exit criteria |
+|----|------|------------------------|
+| **T1** | Continue shrink: panel/browse helpers + seed artists + fill-empty out of AppState | `panelRow` / `effective*` / `seedCanonicalArtists` / `findEmptyFields` block; keep volume/loudness for T2 |
+| **T2** | Extract volume/loudness from AppState | Retry with smaller Host than the abandoned attempt; keep `applyLoudnessToPlayer` callable from PlaybackController Host |
+| **T3** | Extract YouTube fetch façades + cookies section | Thin wrappers over YoutubeFetchCoordinator |
+| **T4** | Extract playback-failure / quarantine / file-ops block | `handlePlaybackFailure`, `quarantineFailedPlayback`, `moveTracksToDirectory`, `removeDamagedFile` |
+| **T5** | Shrink remaining AppState → **`AppCoordinator`** rename | Target ≪3500 (ideally &lt;800); only wiring + façades left; **no new god object** |
+| **T6** | GATE: `desktopTest` green + UI uses façades only | Pause; debug before any SQLite stage |
+| **T7** | Rust `engine/` + `slotify-db` PoC (rusqlite, schema v1) | `cargo test`; open DB on desktop |
+| **T8** | Gobley UniFFI wiring — desktop + Android `.so` smoke | Both targets; pin Gobley; facade in `engine/Engine.kt` |
+| **T9** | GATE: flag-gated settings/local_tracks round-trip + baseline B1/B2/B5 | Record numbers before cutover |
+| **T10** | Repositories over engine: settings → library → playlists/pins | Kotlin interfaces stable; UI unchanged |
+| **T11** | Repositories: metadata+FTS → analysis → discovery → playback | Same |
+| **T12** | **Cutover flag ON** — no operational `AppFiles` JSON reads; archive `legacy_json/` | verify_counts match |
+| **T13** | GATE: scan/match/play/edit/restart smoke both targets | HOLD |
+| **T14** | Sidecar outbox: enqueue in same txn as metadata writes | `sidecar_outbox` in schema already |
+| **T15** | Outbox drain worker: unique tmp, hash skip, retry | kill-between-commit-and-drain **10/10** |
+| **T16** | Recovery: rebuild DB from `slotify-metadata.json` sidecars | Report conflicts; document recoverable fields |
+| **T17** | Benchmark-gated Rust hot paths only | No merge without before/after numbers |
+| **T18** | Delete obsolete JSON stores/shards/dual-writes | After stable N days; update this doc |
+
+**Package map (rule 33, reinforced):** playlists/match/IO/session services → `state/`. Art / album / sidecars / TrackMetadataWriter / **TrackCurationService** → `metadata/`. Playback → `playback/` + `state/PlaybackController`. Never park metadata under `data/`.
+
+**Gotchas for the next session:**
+- `PlaybackController` **must** stay declared **before** any `init` that launches coroutines using it (NPE otherwise).
+- `metaplayManager` resolve lambdas use **local** methods on AppState (type-init cycle if they call `metaplaySession` during lazy create).
+- One-off migrator is **not** on app startup — only `./gradlew :composeApp:migrateJsonToSqlite`.
+- Untracked never-commit: `BuildInfo.kt`, `.mimocode/**`.
+
+### Closed from older bugs.txt (do not reopen as “open bugs”)
 
 | Item | Status |
 |------|--------|
