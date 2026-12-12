@@ -252,7 +252,7 @@ class WikipediaMetadataProvider(
 
     companion object {
         const val BASE = "https://en.wikipedia.org"
-        const val USER_AGENT = "Slotify/0.5.1 (local music player; metadata)"
+        const val USER_AGENT = "Slotify/0.5.2 (local music player; metadata)"
         const val MIN_IMAGE_WIDTH = 100
 
         /** Music-biased search suffixes when the plain query looks non-music. */

@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory under MiMoCode’s data dir; a full portable snapshot is in-repo under **`memory/`** (restore steps in `memory/README.md`); this file is the **in-repo** distilled catch-up so a fresh clone is enough.
 
-**Branch / release line:** **`0.5.1`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.5.0` until `0.5.1` is pushed). Older lines: `0.5.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.5.2`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.5.1` until `0.5.2` is pushed). Older lines: `0.5.1`, `0.5.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.5.1` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
+**`VERSION` file:** `0.5.2` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
 
 ---
 
-## Catch-up on this station (branch `0.5.1`)
+## Catch-up on this station (branch `0.5.2`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.5.1 (new line; dirty worktree is normal until first commit)
+git status -sb          # expect: ## 0.5.2 (new line; dirty worktree is normal until first commit)
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -30,7 +30,8 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.1`** — this line: cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
+- **`0.5.2`** — this line: cut from the `0.5.1` tip (`4ec32fc`) after redesign T1/T4 extractions (`TrackPanelService` in `metadata/`, `PlaybackFailureService`), **AppState → AppCoordinator** rename, and **dynamic balancing → `loudness/`** (`DynamicBalancing` + `DynamicBalancingAndroid`/`Linux`; `setVolume` stays master-only). User-verified on Linux; `desktopTest` + `compileAndroidMain` green. `env.sh` JAVA_HOME fixed for this host (`jdk-21.0.13+9`).
+- **`0.5.1`** — cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
 - **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
 - **`0.4.3`** — cut from the `0.4.2` tip (`e5b2ac6`) after AppState slice extraction (`SpotifyFetchCoordinator` public search/URL only — Web API connect deleted, `AlbumMetaCoordinator`, `BrowseArtCoordinator`; AppState 7437→6745). Prior on 0.4.2: MetaPlay detail/polish `b1b83c5`. Post-cut: comment audit `5c6e4c0`.
 - **`0.4.2`** — cut from the `0.4.1` tip (`3d20551`) after MetaPlay metaplaylists (fold/linear/shuffle list-of-lists, picker tabs, player mode crane, session loudness mean, MetaplaylistManager). MetaPlay detail + fill-empty + MPRIS `0df87ac`; album meta/case-merge/bio/scan/`b1b83c5`; extract batch `e5b2ac6`.
@@ -199,7 +200,7 @@ Design docs: `specs/2026-11-23-*.md`, `reports/artist-shuffle.md`, `reports/cove
 Spec: **`specs/2026-12-12-modular-rust-sqlite-redesign.md`**.  
 Strategy (user): progressive extraction → small coordinator; SQLite exclusive operational store via Rust; JSON sidecars stay recovery-only; delete obsolete JSON after cutover. **No** MVI / DI / nav lib / new KMP targets. **HOLD after every GATE** before the next task.
 
-**Done on `0.5.1` (do not redo):** schema + one-off `migrateJsonToSqlite` (JSON → `slotify-migrated.db`, counts verified); extractions: PlaybackQueue, PlaybackController, LibraryScanService, MatchService, PathRebindService, FixNamesService, AlbumPolicyService, AppModels, TrackCurationService (`metadata/`), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService. AppState **~3161** LOC (was 6742). `desktopTest` green after each slice. Volume/loudness **intentionally left on AppState**.
+**Done on `0.5.1` / cut into `0.5.2` (do not redo):** schema + one-off `migrateJsonToSqlite` (JSON → `slotify-migrated.db`, counts verified); extractions: PlaybackQueue, PlaybackController, LibraryScanService, MatchService, PathRebindService, FixNamesService, AlbumPolicyService, AppModels, TrackCurationService (`metadata/`), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService. AppState **~3161** LOC (was 6742). `desktopTest` green after each slice. **Post-cut / 0.5.2:** TrackPanelService, PlaybackFailureService, **AppCoordinator rename** (shell ~2494 LOC), **dynamic balancing** under `loudness/` (routing + Android/Linux wiring); **master `setVolume` stays on AppCoordinator**. Backfill / playlist means still on AppCoordinator (optional further extract).
 
 **Remaining series (new session starts at T1):**
 
@@ -290,7 +291,7 @@ adb logcat -s SlotifyDyn:I
 
 - Original authoring host: Manjaro x86_64, KDE Wayland; Floorp; ffmpeg n9.0.1; yt-dlp 2026.08.19; VLC 3.0.23.
 - Previous host (CachyOS): yt-dlp 2026.08.19, ffmpeg n9.0.2, libvlc 3.0.23 + `vlc-plugins-base`. JDK 21 at `~/tools/jdk-21.0.13+9`; Android SDK at `~/tools/android-sdk` with `platforms;android-37.0` + `build-tools;35.0.0`.
-- This host (re-measured 2026-12-12, workstation move onto `0.5.1`): **KDE KWin Wayland**. JDK **`~/tools/jdk-21.0.13+9`** (Temurin 21.0.13+9) — `env.sh` was committed with `jdk-21.0.13.1+2` from another machine and **does not exist here**; fixed in the worktree. Always confirm `$JAVA_HOME/bin/java` exists after a station switch. Android SDK `~/tools/android-sdk` with `platforms;android-37.0`. Branch **`0.5.1`**. APK ~66MB (yt-dlp/ffmpeg natives) — **rebuild after pull**; last on-disk APK may predate tip.
+- This host (re-measured 2026-12-12, workstation move onto `0.5.1`): **KDE KWin Wayland**. JDK **`~/tools/jdk-21.0.13+9`** (Temurin 21.0.13+9) — `env.sh` was committed with `jdk-21.0.13.1+2` from another machine and **does not exist here**; fixed in the worktree. Always confirm `$JAVA_HOME/bin/java` exists after a station switch. Android SDK `~/tools/android-sdk` with `platforms;android-37.0`. Branch **`0.5.2`**. APK ~66MB (yt-dlp/ffmpeg natives) — **rebuild after pull**; last on-disk APK may predate tip.
 - Library: `/home/owner/Music` (~98 files post-whitelist on original host; 40 `.m4a` excluded by design). Android default root `/sdcard/Music` (single path — do not also add `/storage/emulated/0/Music` or files double-count before canonicalization).
 
 Do **not** commit: `spotify-app.txt`, `~/.local/share/slotify/*` / Android `filesDir` JSON, cookies, Client IDs in notes if avoidable (Client ID in Settings is public-ish for PKCE but still machine state). The **shared debug keystore** (`androidApp/signing/debug.keystore`, passwords in `androidApp/build.gradle.kts`) **is committed on purpose** (user 2026-11-28, repo private) so all workstations sign identically — **rotate it before the repo ever goes public**. Do **not** commit a **release** keystore without asking.
