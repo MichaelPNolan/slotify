@@ -128,7 +128,7 @@ fun LibraryScreen(state: AppCoordinator) {
     val followTick by state.libraryFollowTick.collectAsState()
     val isRadio by state.isRadioMode.collectAsState()
     val browseArtRev by state.browseArtRevision.collectAsState()
-    val metaRev by state.metadataStore.revision.collectAsState()
+    val metaRev by state.metadataRevision.collectAsState()
     val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
     val artistLookupStatus by state.artistLookupStatus.collectAsState()
     val artistLookupTarget by state.artistLookupTarget.collectAsState()
@@ -1761,12 +1761,12 @@ private fun LibraryTrackRow(
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     // Loudness chip — same 0–99 store as playlist rows (revision-reactive).
-    val loudnessRev by state.loudnessStore.revision.collectAsState()
+    val loudnessRev by state.loudnessRevision.collectAsState()
     @Suppress("UNUSED_EXPRESSION") loudnessRev
     val chip = state.loudnessChipForPath(track.filePath)
     val trackLoudness = if (chip != null) {
-        state.loudnessStore.track(track.filePath)
-            ?: state.loudnessStore.track(
+        state.loudnessFor(track.filePath)
+            ?: state.loudnessFor(
                 com.slotify.app.data.resolveSymlinkTarget(track.filePath),
             )
     } else {
@@ -1778,7 +1778,7 @@ private fun LibraryTrackRow(
         // Dialog-only state — keep player position out of every row’s composition
         // (snapshot polls ~400ms and recomposed the whole list → jank).
         val settings by state.settings.collectAsState()
-        val playerSnap by state.player.snapshot.collectAsState()
+        val playerSnap by state.playerSnapshot.collectAsState()
         val liveNowPlaying by state.nowPlaying.collectAsState()
         val resolvedPath = com.slotify.app.data.resolveSymlinkTarget(track.filePath)
         val meanLufs = if (isRadio) {
@@ -1794,7 +1794,7 @@ private fun LibraryTrackRow(
             isPlaying = playerSnap.isPlaying,
             onDismiss = { showLoudnessSheet = false },
             onMode = { mode, gain, limitThreshold ->
-                state.loudnessStore.setCorrection(
+                state.setLoudnessCorrectionForPath(
                     resolvedPath,
                     mode,
                     gain,

@@ -44,7 +44,7 @@ import com.slotify.app.state.AppCoordinator
 @Composable
 fun QueueSheet(state: AppCoordinator, onDismiss: () -> Unit) {
     val queue by state.queueView.collectAsState()
-    val loudnessRev by state.loudnessStore.revision.collectAsState()
+    val loudnessRev by state.loudnessRevision.collectAsState()
     val settings by state.settings.collectAsState()
     val chipsEnabled = settings.showLoudnessChips
     val radioStatus by state.radioLoudnessStatus.collectAsState()

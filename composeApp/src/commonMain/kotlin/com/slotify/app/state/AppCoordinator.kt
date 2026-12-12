@@ -1,5 +1,8 @@
 package com.slotify.app.state
 
+import com.slotify.app.youtube.searchWithFallbacks
+import com.slotify.app.youtube.SearchAttempt
+import com.slotify.app.playback.PlayerSnapshot
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import com.slotify.app.data.Metaplaylist
@@ -156,8 +159,8 @@ class AppCoordinator(
     private val repository: AppRepository = AppRepository(),
     private val scanner: LibraryScanner = createLibraryScanner(),
     private val coverArtReader: CoverArtReader = createCoverArtReader(),
-    val player: AudioPlayer = createAudioPlayer(),
-    val youtube: YoutubeSource = createYoutubeSource(),
+    private val player: AudioPlayer = createAudioPlayer(),
+    private val youtube: YoutubeSource = createYoutubeSource(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
 
@@ -258,11 +261,11 @@ class AppCoordinator(
     val linkFillRunning: StateFlow<Boolean> = _linkFillRunning.asStateFlow()
 
     /** App-private loudness analysis + playlist mean profiles. */
-    val loudnessStore = appLoudnessStore()
+    private val loudnessStore = appLoudnessStore()
     /** Content identity + tags per file — rebind (rename/move) and re-source. */
     val fingerprintsStore = appFingerprintsStore()
     /** Non-mandatory track metadata (shards + portable sidecar). */
-    val metadataStore = appMetadataStore()
+    private val metadataStore = appMetadataStore()
 
     /**
      * **Only** dual-store write path for [TrackMetadata] (shards + sidecar,
@@ -2299,6 +2302,51 @@ private val metaplayManager: MetaplaylistManager by lazy {
 
     fun ensureLoudnessForTracks(tracks: List<LocalTrack>) =
         playback.ensureLoudnessForTracks(tracks)
+
+    // ── UI façades (T6): no direct store/player/youtube access from ui/ ──
+
+    /** Player transport snapshot (play/pause/position) for bars and dialogs. */
+    val playerSnapshot: StateFlow<PlayerSnapshot> get() = player.snapshot
+
+    /** Android limiter gain-reduction meter 0..1 (desktop 0). */
+    val reductionMeter: StateFlow<Float> get() = player.reductionMeter
+
+    /** Bumped when metadata shards/sidecar change — UI recomposes rows. */
+    val metadataRevision: StateFlow<Int> get() = metadataStore.revision
+
+    /** Stored metadata for a trackKey (null = never fetched). */
+    fun metadataFor(trackKey: String): TrackMetadata? = metadataStore.get(trackKey)
+
+    /** Timed/plain lyrics for the player-bar title row. */
+    fun lyricsFor(trackKey: String): String? = metadataStore.get(trackKey)?.lyrics
+
+    /** Bumped when loudness.json analysis/correction changes. */
+    val loudnessRevision: StateFlow<Int> get() = loudnessStore.revision
+
+    /** Per-track loudness analysis + correction mode (chip / detail sheet). */
+    fun loudnessFor(path: String): TrackLoudness? = loudnessStore.track(path)
+
+    /** Persist per-track correction mode from the loudness detail dialog. */
+    fun setLoudnessCorrectionForPath(
+        path: String,
+        mode: CorrectionMode,
+        customGainDb: Double,
+        customLimitThresholdDb: Double = 0.0,
+    ) = loudnessStore.setCorrection(
+        path,
+        mode,
+        customGainDb,
+        customLimitThresholdDb,
+    )
+
+    /** Platform YouTube available (Find/batch buttons). */
+    val youtubeSupported: Boolean get() = youtube.isSupported
+
+    /** Search with phrasing fallbacks — UI never holds a YoutubeSource. */
+    suspend fun searchYoutubeWithFallbacks(
+        query: String,
+        track: RemoteTrack,
+    ): SearchAttempt = searchWithFallbacks(youtube, query, track)
 
     // ── Volume ──
 

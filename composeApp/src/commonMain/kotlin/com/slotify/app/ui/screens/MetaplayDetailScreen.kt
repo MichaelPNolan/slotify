@@ -75,7 +75,7 @@ fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
     val library by state.library.collectAsState()
     val playlists by state.playlists.collectAsState()
     val metadataBatchStatus by state.metadataBatchStatus.collectAsState()
-    val loudnessRevision by state.loudnessStore.revision.collectAsState()
+    val loudnessRevision by state.loudnessRevision.collectAsState()
     val settings by state.settings.collectAsState()
 
     var filter by remember(metaplayId) { mutableStateOf("") }
@@ -515,8 +515,8 @@ fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
                                                 null
                                             }
                                             if (chip != null) {
-                                                val trackLoudness = state.loudnessStore.track(track.filePath)
-                                                    ?: state.loudnessStore.track(
+                                                val trackLoudness = state.loudnessFor(track.filePath)
+                                                    ?: state.loudnessFor(
                                                         com.slotify.app.data.resolveSymlinkTarget(track.filePath),
                                                     )
                                                 val chipCustom = trackLoudness?.correction ==

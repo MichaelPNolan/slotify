@@ -50,11 +50,11 @@ import kotlinx.coroutines.delay
 fun VolumeControl(state: AppCoordinator) {
     val volume by state.volume.collectAsState()
     val loudness by state.loudnessBar.collectAsState()
-    val playerSnap by state.player.snapshot.collectAsState()
+    val playerSnap by state.playerSnapshot.collectAsState()
     val ui by state.ui.collectAsState()
     val activePlaylistId by state.activePlaylistId.collectAsState()
     val loudnessStatus by state.loudnessStatus.collectAsState()
-    val reduction by state.player.reductionMeter.collectAsState()
+    val reduction by state.reductionMeter.collectAsState()
 
     var sliderVisible by remember { mutableStateOf(false) }
     var sliderTouch by remember { mutableStateOf(0) }

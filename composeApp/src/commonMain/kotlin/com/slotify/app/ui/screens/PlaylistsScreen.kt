@@ -175,7 +175,7 @@ fun PlaylistsScreen(state: AppCoordinator, onOpenSettings: () -> Unit) {
     val importStatus by state.importStatus.collectAsState()
     val activePlaylistId by state.activePlaylistId.collectAsState()
     val shuffle by state.shuffleEnabled.collectAsState()
-    val playerSnap by state.player.snapshot.collectAsState()
+    val playerSnap by state.playerSnapshot.collectAsState()
     val playingNow = playerSnap.isPlaying
     val searchHits by state.playlistSearchResults.collectAsState()
     val searchStatus by state.playlistSearchStatus.collectAsState()

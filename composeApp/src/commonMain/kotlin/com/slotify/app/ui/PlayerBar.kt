@@ -58,14 +58,14 @@ private val InlineLyricColor = Color(0xFFCE93D8)
 @Composable
 fun PlayerBar(state: AppCoordinator) {
     val nowPlaying by state.nowPlaying.collectAsState()
-    val snapshot by state.player.snapshot.collectAsState()
+    val snapshot by state.playerSnapshot.collectAsState()
     val playbackMode by state.playbackMode.collectAsState()
     val activeMetaplayId by state.activeMetaplayId.collectAsState()
     val metaplaylists by state.metaplaylists.collectAsState()
     val ui by state.ui.collectAsState()
     val queueView by state.queueView.collectAsState()
     val previousDisabled by state.previousDisabled.collectAsState()
-    val metaRevision by state.metadataStore.revision.collectAsState()
+    val metaRevision by state.metadataRevision.collectAsState()
     val waveformData by state.waveformData.collectAsState()
     val now = nowPlaying ?: return
 
@@ -92,7 +92,7 @@ fun PlayerBar(state: AppCoordinator) {
     // never triggers a fetch (user opens "i" for that).
     val trackKey = queueView.playing?.trackKey
     val lyricLines = remember(trackKey, metaRevision) {
-        trackKey?.let { key -> parseSyncedLyrics(state.metadataStore.get(key)?.lyrics) }
+        trackKey?.let { key -> parseSyncedLyrics(state.metadataFor(key)?.lyrics) }
             ?: emptyList()
     }
     val lyricLine = currentLyricLine(lyricLines, position)

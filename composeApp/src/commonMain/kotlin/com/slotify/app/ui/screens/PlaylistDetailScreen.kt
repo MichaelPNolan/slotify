@@ -451,7 +451,7 @@ fun PlaylistDetailScreen(state: AppCoordinator, playlistId: String) {
 
         // Batch: auto-fetch unmatched rows whose best YouTube hit scores ≥ settings min.
         // While running the same button stops the batch.
-        if ((playlist.toBeSourced.isNotEmpty() || batchRunning) && state.youtube.isSupported) {
+        if ((playlist.toBeSourced.isNotEmpty() || batchRunning) && state.youtubeSupported) {
             val batchPct = (settings.youtubeBatchMinScore * 100).toInt()
             Spacer(Modifier.size(4.dp))
             OutlinedButton(
@@ -643,7 +643,7 @@ fun PlaylistDetailScreen(state: AppCoordinator, playlistId: String) {
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        if (matchedAll.isNotEmpty() && state.youtube.isSupported) {
+                        if (matchedAll.isNotEmpty() && state.youtubeSupported) {
                             Text(
                                 text = "Hold 5s or swipe a row left to re-fetch from YouTube",
                                 style = MaterialTheme.typography.bodySmall,
@@ -849,7 +849,7 @@ private fun UnmatchedRow(
             Spacer(Modifier.width(4.dp))
             Text("Link file", style = MaterialTheme.typography.labelMedium)
         }
-        if (state.youtube.isSupported) {
+        if (state.youtubeSupported) {
             TextButton(onClick = { onFindOnYoutube(row.remote) }) {
                 Icon(
                     Icons.Default.Search,
@@ -904,7 +904,7 @@ private fun MatchedRow(
     val settings by state.settings.collectAsState()
     val roots = settings.libraryRoots
     val activePlaylistId by state.activePlaylistId.collectAsState()
-    val playerSnap by state.player.snapshot.collectAsState()
+    val playerSnap by state.playerSnapshot.collectAsState()
     val nowPlaying by state.nowPlaying.collectAsState()
     val queueView by state.queueView.collectAsState()
     val currentQueueKey = if (activePlaylistId == playlistId) {
@@ -939,15 +939,15 @@ private fun MatchedRow(
 
     // Re-read chips whenever a backfill putTrack bumps the store revision so
     // scores appear live as each song finishes analysing.
-    val loudnessRevision by state.loudnessStore.revision.collectAsState()
+    val loudnessRevision by state.loudnessRevision.collectAsState()
     val showChips = settings.showLoudnessChips && supportsLoudnessBalance()
     val loudness = remember(loudnessRevision, showChips, localPath) {
-        if (showChips) state.loudnessStore.track(localPath) else null
+        if (showChips) state.loudnessFor(localPath) else null
     }
     // Album from stored metadata — key context, shown in the row description.
-    val metadataRevision by state.metadataStore.revision.collectAsState()
+    val metadataRevision by state.metadataRevision.collectAsState()
     val storedAlbum = remember(metadataRevision, row) {
-        state.metadataStore.get(Matcher.trackKey(row.remote))
+        state.metadataFor(Matcher.trackKey(row.remote))
             ?.album?.takeIf { it.isNotBlank() }
     }
 
@@ -961,7 +961,7 @@ private fun MatchedRow(
             isPlaying = playerSnap.isPlaying,
             onDismiss = { showLoudnessSheet = false },
             onMode = { mode, gain, limitThreshold ->
-                state.loudnessStore.setCorrection(
+                state.setLoudnessCorrectionForPath(
                     localPath,
                     mode,
                     gain,
@@ -1219,7 +1219,7 @@ private fun MatchedRow(
                 }
             }
         }
-        if (state.youtube.isSupported) {
+        if (state.youtubeSupported) {
             IconButton(onClick = onRedoYoutube) {
                 Icon(
                     Icons.Default.Search,

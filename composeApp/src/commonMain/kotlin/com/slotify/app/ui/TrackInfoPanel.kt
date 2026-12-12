@@ -86,7 +86,7 @@ fun TrackInfoPanel(
     modifier: Modifier = Modifier,
 ) {
     val key = remember(row) { Matcher.trackKey(row.remote) }
-    val metaRevision by state.metadataStore.revision.collectAsState()
+    val metaRevision by state.metadataRevision.collectAsState()
     // Durable read: canonical path key when matched, else bootstrap remote key.
     val localPath = row.match?.local?.filePath
     val meta = remember(metaRevision, key, localPath) {

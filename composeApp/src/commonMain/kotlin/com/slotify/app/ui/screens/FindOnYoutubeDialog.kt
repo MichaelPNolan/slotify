@@ -79,7 +79,7 @@ fun FindOnYoutubeDialog(
         searching = true
         error = null
         emptyNote = null
-        val attempt = searchWithFallbacks(state.youtube, query, track)
+        val attempt = state.searchYoutubeWithFallbacks(query, track)
         searching = false
         lastQueryUsed = attempt.query
         if (attempt.error != null && attempt.results.isEmpty()) {
