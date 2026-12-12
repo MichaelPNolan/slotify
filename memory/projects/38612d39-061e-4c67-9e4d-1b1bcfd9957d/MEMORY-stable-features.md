@@ -1,0 +1,16 @@
+Topic: Slotify stable feature decisions (0.0.3–0.1.2 era) — extracted from MEMORY.md ## Architecture decisions
+
+# Stable feature decisions
+_Spillover from MEMORY.md ## Architecture decisions. Stable, completed decisions unlikely to be revisited; kept verbatim for reference._
+
+- **Playlist marks:** `RowMark.SKIP` / `DELETE`; play skips marked; Delete marked removes playlist rows only (not audio); marks survive rematch.
+- **Playlist list delete (user):** no trash icon on detail header — Mark chip on Playlists list + Move marked to trash; `emptyTrash(deleteUniqueAudio)` may delete audio only when no playlist references the path.
+- **Symlink staging (user):** `stagePlaylistFilesAsSymlinks` into `defaultSlotifyMusicDir()` for phone copy; copy with follow-links (`cp -L` / rsync `-L`). **Desktop-only** via `supportsSymlinkStaging()` — Settings hides the stage UI on Android (user: remove it there).
+- Persistence: JSON under `~/.local/share/slotify/`; atomic tmp+rename. Audio not stored there.
+- **Managed music dir:** desktop `~/Music/Slotify`, Android `/storage/emulated/0/Music/Slotify`. Final named audio at root; `downloads/` + `conversions/` staging only.
+- **Spotify public playlist search:** DuckDuckGo HTML primary + DDG Lite + **Bing fallback** (2026-11-23 `f32137f` — Thai/non-ASCII queries; parsers `Ddg`/`Bing` + bare-URL fallback in `SpotifyPublicSearch.kt`). Needed because `api.spotify.com` is unusable anonymously (403 premium / 429 quota ~20h) and open.spotify.com search HTML has no SSR ids. Import stays embed.
+- **Portable playlists + pins:** playlists live in **app data**; `savePlaylists`/`saveManualLinks` mirror `playlists.json` **and** `manual_links.json` into the music dir; AppState merges portable pins (`remapMusicPaths` + `mergedWith`) at bootstrap and before rematch on search/URL import; exported `match` is cache only (rematch rebuilds pins+fuzzy). **Done (Release 0.0.3 `2484c7a`):** bare-filename import resolves `portableJsonSearchDirs()` = **first library root first** (`/sdcard/Music`), then `$HOME`; SAF `content://` JSON import added. Phone match parity requires pins to travel (desktop Billy Joel 50/50 with 49 pins → phone ~34/50 without).
+- **Android paths (user):** `defaultLibraryRoots()` = **`/sdcard/Music` only** (never dual `/storage/emulated/0` + `/sdcard` — same tree, doubles counts); `defaultSlotifyMusicDir()` = `/sdcard/Music/Slotify`. Overlapping/nested roots handled by `distinctLibraryRoots` + `collectAudioFiles`.
+- **Launcher icon:** source `graphics/slotify.png` → `androidApp` mipmap densities + `mipmap-anydpi-v26` adaptive; manifest `@mipmap/ic_launcher`.
+- **Android feature split:** playlist search/import, match, play, trash/resume/shuffle, YouTube (Chaquopy) all work on Android.
+- **2026-11-23 shipped features** — details in [MEMORY-shipped-features-2026-11-23.md](MEMORY-shipped-features-2026-11-23.md): cover-art backdrop (on-demand art behind list regions; no-art = plain background, never substitute art); corrupt-file quarantine → *To be sourced* with held rows and **no auto-rematch** (`0184b08`); phone-download cover embed post-remux (`0264b23`); conservative fix-song-names (`1823447`); artist-shuffle modes (spec in `specs/`). Related opus/jaudiotagger/remux facts and their dead ends live in that file too.

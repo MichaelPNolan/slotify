@@ -1,7 +1,7 @@
 # Slotify — development handoff
 
 Read this (plus `README.md` setup) before continuing on a new machine.
-Source of truth for long-lived notes: project memory `MEMORY.md` under MiMoCode’s data dir; this file is the **in-repo** distilled copy so a fresh clone is enough.
+Source of truth for long-lived notes: project memory under MiMoCode’s data dir; a full portable snapshot is in-repo under **`memory/`** (restore steps in `memory/README.md`); this file is the **in-repo** distilled catch-up so a fresh clone is enough.
 
 **Branch / release line:** **`0.5.1`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.5.0` until `0.5.1` is pushed). Older lines: `0.5.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
@@ -314,7 +314,23 @@ npm install            # restores @mimo-ai/plugin from package.json / package-lo
 
 - Declared dep: **`@mimo-ai/plugin`** (see `.mimocode/package.json`).
 - `.cron-lock` and `node_modules/` are machine-local — ignore or delete; do not commit.
-- After install, run MiMoCode from the project root as usual. Session/project memory lives under the MiMoCode data directory (`…/mimocode/memory/`), **not** in this repo — this file is the portable catch-up; live memory may be newer on the original machine.
-- **Station switch:** project memory does **not** follow the repo. New session should start from `HANDOFF.md` (+ `README.md` for setup). Optionally copy `MEMORY.md` by hand from the other host if you want history.
+- After install, run MiMoCode from the project root as usual.
+
+### Station switch — project memory **does** follow the repo
+
+A full memory snapshot lives in-repo under **`memory/`** (see `memory/README.md`). Snapshot as of **2026-12-12** / branch **`0.5.1` @ `03395f3`** (T14 extractions + this handover): project `MEMORY*.md`, session checkpoint/notes, global rules.
+
+On the other machine, after clone/pull:
+
+```bash
+SLOTIFY=<path-to-repo>
+MEM=~/.local/share/mimocode/memory
+PID=38612d39-061e-4c67-9e4d-1b1bcfd9957d
+mkdir -p "$MEM/projects/$PID" "$MEM/global"
+cp -a "$SLOTIFY/memory/projects/$PID/." "$MEM/projects/$PID/"
+cp -a "$SLOTIFY/memory/global/MEMORY.md" "$MEM/global/MEMORY.md"
+```
+
+Then start MiMoCode from the project root. **Remaining work:** this file’s **Redesign workstream T1–T18** (authoritative — recreate those tasks; old session task IDs do not transfer). Live memory under `…/mimocode/memory/` may be newer between moves — on a shared home dir prefer live files; when only the repo is copied, restore from `memory/`.
 
 If `npm install` fails offline: use the lockfile’s resolved tarball URL or reinstall the plugin package version above only.
