@@ -32,7 +32,7 @@ fun normalizeStr(s: String?): String {
         .replace(NOT_LETTER_OR_DIGIT, "")
 }
 
-// ── ISRC capture / walk ─────────────────────────────────────────────
+// ── ISRC capture / walk ──
 
 /** Canonical ISRC: 2-letter country, 3-char alphanumeric registrant, 7 digits. */
 private val ISRC_REGEX = Regex("^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$")

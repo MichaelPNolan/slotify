@@ -11,7 +11,7 @@ import kotlin.test.assertNull
  */
 class IsrcTest {
 
-    // ── validateIsrc ────────────────────────────────────────────────
+    // ── validateIsrc ──
 
     @Test fun validateIsrc_acceptsCanonical() {
         assertEquals("USRC12500400", validateIsrc("USRC12500400"))

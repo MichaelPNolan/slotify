@@ -85,7 +85,7 @@ class YoutubeFetchCoordinator(
         val appendUnmatchedRow: suspend (playlistId: String, remote: RemoteTrack) -> Unit,
     )
 
-    // ── Status flows (Find dialog + playlist batch bar) ──────────────
+    // ── Status flows (Find dialog + playlist batch bar) ──
 
     private val _status = MutableStateFlow<String?>(null)
     /** YouTube fetch progress (download %, indexing…) for the Find dialog. */
@@ -101,7 +101,7 @@ class YoutubeFetchCoordinator(
     /** Brief yield after each index/metadata write so Library can recompose. */
     private val WRITE_UI_PAUSE_MS = 80L
 
-    // ── YouTube cookies.txt (NOT Spotify browser sp_dc) ──────────────
+    // ── YouTube cookies.txt (NOT Spotify browser sp_dc) ──
 
     private val _cookiesStatus = MutableStateFlow(youtubeCookiesStatusLabel())
     /** Settings status line — never cookie contents. */
@@ -151,7 +151,7 @@ class YoutubeFetchCoordinator(
     /** Absolute private path for yt-dlp `cookiefile` (null = unauthenticated). */
     fun cookiesPathForYtDlp(): String? = youtubeCookiesPathOrNull()
 
-    // ── Download directories & staging ───────────────────────────────
+    // ── Download directories & staging ──
 
     /**
      * Music folder from Settings (`libraryRoots` first entry), e.g. `/sdcard/Music`
@@ -332,7 +332,7 @@ class YoutubeFetchCoordinator(
         }.getOrDefault(staged.absolutePath)
     }
 
-    // ── Fetch / batch / import ───────────────────────────────────────
+    // ── Fetch / batch / import ──
 
     /**
      * Download [result]'s audio (stream copy), index **only that file**,
@@ -503,7 +503,7 @@ class YoutubeFetchCoordinator(
         }
     }
 
-    // ── Add tracks from YouTube (+ in the playlist header) ───────────
+    // ── Add tracks from YouTube (+ in the playlist header) ──
 
     private val _addResults = MutableStateFlow<List<YoutubeSearchResult>>(emptyList())
     /** Search hits waiting to be added to the open playlist. */
@@ -620,7 +620,7 @@ class YoutubeFetchCoordinator(
         batchJob = job
     }
 
-    // ── Core download → index → pin pipeline ─────────────────────────
+    // ── Core download → index → pin pipeline ──
 
     /**
      * Stream-copy download → promote out of staging → index **one** file →

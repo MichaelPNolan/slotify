@@ -50,7 +50,7 @@ object Matcher {
         "outro", "live", "remix", "remaster", "version", "edit",
     )
 
-    // ── Public API ───────────────────────────────────────────────────
+    // ── Public API ──
 
     fun matchConfidence(remote: RemoteTrack, local: LocalTrack): Double {
         validateIsrc(remote.isrc)?.let { rI ->
@@ -338,7 +338,7 @@ object Matcher {
         }
     }
 
-    // ── Similarity internals ─────────────────────────────────────────
+    // ── Similarity internals ──
 
     /**
      * Title must be present on the pair: bidirectional containment of the
@@ -508,7 +508,7 @@ object Matcher {
         return inter.toDouble() / (a.size + b.size - inter)
     }
 
-    // ── Index for batch matching ─────────────────────────────────────
+    // ── Index for batch matching ──
 
     /**
      * Pre-normalizes the local library once, then ranks candidates cheaply

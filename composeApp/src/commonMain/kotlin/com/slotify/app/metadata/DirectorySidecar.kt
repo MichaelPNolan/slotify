@@ -36,7 +36,7 @@ data class SidecarSong(
     /** Fetched cover bytes, base64 (java.util.Base64) — lives beside the songs. */
     val artworkJpegBase64: String? = null,
     val fetchedAtEpochMs: Long = 0L,
-    // ── User intent (format 2) — portable across installs ──────────────
+    // ── User intent (format 2) — portable across installs ──
     /** User locked the album name — automated fetches must leave it alone. */
     val albumLocked: Boolean = false,
     /** User rejected the album name — never display or query with it again. */

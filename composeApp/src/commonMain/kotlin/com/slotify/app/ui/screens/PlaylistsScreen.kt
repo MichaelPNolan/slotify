@@ -619,7 +619,7 @@ fun PlaylistsScreen(state: AppState, onOpenSettings: () -> Unit) {
             // Empty hint already shown above when panel collapsed and empty.
         }
 
-        // ── Trash ────────────────────────────────────────────────────
+        // ── Trash ──
         // Always visible (even at 0) so the view is discoverable on all devices.
         HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),

@@ -419,7 +419,7 @@ class AndroidAudioPlayer : AudioPlayer {
         )
     }
 
-    // ── Reduction meter (Visualizer peak vs limiter threshold) ────────
+    // ── Reduction meter (Visualizer peak vs limiter threshold) ──
 
     private fun ensureMeter() {
         if (!pendingLimiter) return

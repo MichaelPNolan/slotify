@@ -24,7 +24,7 @@ class SiblingLinkMatchTest {
         artist = artist,
     )
 
-    // ── siblingMatchConfidence gates ─────────────────────────────────
+    // ── siblingMatchConfidence gates ──
 
     @Test
     fun sameArtistAloneIsNotEnough() {
@@ -120,7 +120,7 @@ class SiblingLinkMatchTest {
         assertNull(conf, "unrelated Thai title must not sibling-match")
     }
 
-    // ── assignSiblingLinks ───────────────────────────────────────────
+    // ── assignSiblingLinks ──
 
     @Test
     fun assignsOnlyProvidedOpenTracks() {

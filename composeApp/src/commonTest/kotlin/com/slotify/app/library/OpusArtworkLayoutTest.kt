@@ -16,7 +16,7 @@ import kotlin.test.assertNull
  */
 class OpusArtworkLayoutTest {
 
-    // ── byte builders ────────────────────────────────────────────────
+    // ── byte builders ──
 
     private fun le32(out: ByteArrayOutputStream, v: Int) {
         out.write(v and 0xFF); out.write((v shr 8) and 0xFF)
@@ -111,7 +111,7 @@ class OpusArtworkLayoutTest {
         return out.toByteArray()
     }
 
-    // ── tests ────────────────────────────────────────────────────────
+    // ── tests ──
 
     @Test
     fun bothHeaderPacketsSharePageZero() {

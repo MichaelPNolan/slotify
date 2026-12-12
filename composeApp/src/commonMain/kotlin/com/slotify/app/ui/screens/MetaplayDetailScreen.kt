@@ -138,7 +138,7 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // ── Header ──────────────────────────────────────────────────
+        // ── Header ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,7 +189,7 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
             }
         }
 
-        // ── + YouTube panel ─────────────────────────────────────────
+        // ── + YouTube panel ──
         AnimatedVisibility(
             visible = ytAddOpen,
             enter = expandVertically(),
@@ -249,7 +249,7 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
             }
         }
 
-        // ── In-list search ──────────────────────────────────────────
+        // ── In-list search ──
         AnimatedVisibility(
             visible = searchOpen,
             enter = expandVertically(),
@@ -269,7 +269,7 @@ fun MetaplayDetailScreen(state: AppState, metaplayId: String) {
             )
         }
 
-        // ── Track info (“i”) — same panel as playlists ──────────────
+        // ── Track info (“i”) — same panel as playlists ──
         AnimatedVisibility(
             visible = infoTrack != null,
             enter = expandVertically(),

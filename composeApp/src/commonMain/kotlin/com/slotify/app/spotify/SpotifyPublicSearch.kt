@@ -44,7 +44,6 @@ data class PublicSearchOutcome(
 
 /**
  * Search public Spotify playlists by free-text query (artist, genre, …).
- * Metadata only — never audio.
  *
  * Tries DuckDuckGo HTML, then DDG Lite, then Bing — Thai/non-ASCII queries
  * and mobile networks often fail the first endpoint (timeouts / empty).

@@ -3,7 +3,7 @@ package com.slotify.app.model
 import com.slotify.app.data.TrackFingerprint
 import kotlinx.serialization.Serializable
 
-// ── Remote (Spotify) metadata ───────────────────────────────────────
+// ── Remote (Spotify) metadata ──
 
 @Serializable
 data class RemoteArtist(
@@ -42,7 +42,7 @@ data class RemotePlaylist(
     val tracks: List<RemoteTrack> = emptyList(),
 )
 
-// ── Local library ───────────────────────────────────────────────────
+// ── Local library ──
 
 /** An audio file in the user's local collection. [filePath] is what the player loads. */
 @Serializable
@@ -90,7 +90,7 @@ data class LocalTrack(
 private fun fileNameFromPath(path: String): String =
     path.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.')
 
-// ── Matching ────────────────────────────────────────────────────────
+// ── Matching ──
 
 /** A local file matched to a remote track, with confidence 0.0–1.0. */
 @Serializable

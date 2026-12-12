@@ -53,7 +53,7 @@ class FixSongNamesTest {
         assertEquals("A_B", sanitizeFileNamePart("A/B"))
     }
 
-    // ── Conservative detection (no false positives on good names) ───
+    // ── Conservative detection (no false positives on good names) ──
 
     @Test
     fun multiArtistTagComparesByPrimaryArtistOnly() {

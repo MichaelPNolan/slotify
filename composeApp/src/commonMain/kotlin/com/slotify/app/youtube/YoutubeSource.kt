@@ -64,7 +64,7 @@ interface YoutubeSource {
 
 expect fun createYoutubeSource(): YoutubeSource
 
-// ── Pure helpers (commonMain, unit-tested) ───────────────────────────────
+// ── Pure helpers (commonMain, unit-tested) ──
 
 /**
  * On-disk basename for a YouTube fetch when the Spotify row is known.

@@ -89,7 +89,7 @@ class ArtistSessionTest {
         assertNotNull(session.next(emptySet()))
     }
 
-    // ── Collaboration grouping (Buddy Guy, Bonnie Raitt …) ───────────
+    // ── Collaboration grouping (Buddy Guy, Bonnie Raitt …) ──
 
     @Test
     fun primaryArtistTakesFirstBeforeCommaOrSemicolon() {

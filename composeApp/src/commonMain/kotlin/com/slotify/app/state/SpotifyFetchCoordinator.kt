@@ -49,7 +49,7 @@ class SpotifyFetchCoordinator(
         ) -> Unit,
     )
 
-    // ── Public playlist search (Find → import via embed URL) ─────────
+    // ── Public playlist search (Find → import via embed URL) ──
 
     private val _playlistSearchResults = MutableStateFlow<List<PublicPlaylistHit>>(emptyList())
     val playlistSearchResults: StateFlow<List<PublicPlaylistHit>> =
@@ -63,7 +63,7 @@ class SpotifyFetchCoordinator(
 
     private var playlistSearchJob: Job? = null
 
-    // ── Public search ────────────────────────────────────────────────
+    // ── Public search ──
 
     /**
      * Search public Spotify playlists by free-text (artist, genre, …).
@@ -128,11 +128,11 @@ class SpotifyFetchCoordinator(
         _playlistSearchRunning.value = false
     }
 
-    // ── One playlist via pasted URL / search hit (embed path) ────────
+    // ── One playlist via pasted URL / search hit (embed path) ──
 
     /**
      * Import one playlist from a pasted open.spotify.com URL (or
-     * `spotify:playlist:…` URI). Metadata only — never audio.
+     * `spotify:playlist:…` URI).
      *
      * Uses the public embed page (works for public playlists with no login).
      * When a Floorp/Firefox `sp_dc` cookie is present it is attached so

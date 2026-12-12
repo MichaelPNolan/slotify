@@ -219,7 +219,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
         }
     }
 
-    // ── Python helper (written once into app filesDir) ───────────────
+    // ── Python helper (written once into app filesDir) ──
 
     @Volatile
     private var helper: PyObject? = null
@@ -258,7 +258,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
         return mod
     }
 
-    // ── Remux → whitelist extension (stream copy only) ────────────────
+    // ── Remux → whitelist extension (stream copy only) ──
 
     private fun remuxToWhitelisted(src: File): File {
         val ext = src.extension.lowercase()
@@ -333,7 +333,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
         return dest
     }
 
-    // ── Cover art (post-remux inject — the remux itself drops covers) ─
+    // ── Cover art (post-remux inject — the remux itself drops covers) ──
 
     /**
      * Best-effort: inject the yt-dlp thumbnail into [audio] after remuxing.
@@ -460,7 +460,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
         }
     }
 
-    // ── Naming / JSON ─────────────────────────────────────────────────
+    // ── Naming / JSON ──
 
 
 

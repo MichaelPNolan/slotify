@@ -583,7 +583,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                 state = listState,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             ) {
-                // ── To be sourced ────────────────────────────────────────
+                // ── To be sourced ──
                 if (unmatchedAll.isNotEmpty()) {
                     item(key = "hdr-unmatched") {
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -631,7 +631,7 @@ fun PlaylistDetailScreen(state: AppState, playlistId: String) {
                     }
                 }
 
-                // ── Matched ──────────────────────────────────────────────
+                // ── Matched ──
                 item(key = "hdr-matched") {
                     Column(modifier = Modifier.padding(vertical = 4.dp)) {
                         Text(

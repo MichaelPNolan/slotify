@@ -39,7 +39,7 @@ class AlbumCreditsFetcher(
         var dgId = ""
         var sawAny = false
 
-        // ── MusicBrainz (release-level only) ───────────────────────
+        // ── MusicBrainz (release-level only) ──
         runCatching {
             val releaseId = searchMusicBrainzRelease(a, al) ?: return@runCatching
             mbId = releaseId
@@ -70,7 +70,7 @@ class AlbumCreditsFetcher(
             }
         }
 
-        // ── Discogs (release-level only) ───────────────────────────
+        // ── Discogs (release-level only) ──
         if (discogsToken().isNotBlank()) {
             runCatching {
                 val releaseId = searchDiscogsRelease(a, al) ?: return@runCatching
@@ -132,7 +132,7 @@ class AlbumCreditsFetcher(
         )
     }
 
-    // ── MusicBrainz HTTP ──────────────────────────────────────────
+    // ── MusicBrainz HTTP ──
 
     private suspend fun searchMusicBrainzRelease(artist: String, album: String): String? {
         if (artist.isEmpty()) return null
@@ -164,7 +164,7 @@ class AlbumCreditsFetcher(
         return runCatching { JSONObject(text) }.getOrNull()
     }
 
-    // ── Discogs HTTP ──────────────────────────────────────────────
+    // ── Discogs HTTP ──
 
     private suspend fun searchDiscogsRelease(artist: String, album: String): String? {
         val token = discogsToken().trim()

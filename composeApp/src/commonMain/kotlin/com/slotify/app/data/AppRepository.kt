@@ -129,7 +129,7 @@ class AppRepository {
 
     private val json = AppJson
 
-    // ── Settings ─────────────────────────────────────────────────────
+    // ── Settings ──
 
     fun loadSettings(): AppSettings = runCatching {
         AppFiles.readTextOrNull(SETTINGS_FILE)?.let { json.decodeFromString<AppSettings>(it) }
@@ -139,7 +139,7 @@ class AppRepository {
         AppFiles.writeText(SETTINGS_FILE, json.encodeToString(settings))
     }
 
-    // ── Playlists ────────────────────────────────────────────────────
+    // ── Playlists ──
 
     fun loadPlaylists(): List<AppPlaylist> = runCatching {
         AppFiles.readTextOrNull(PLAYLISTS_FILE)?.let {
@@ -174,7 +174,7 @@ class AppRepository {
         writePortableJson(PLAYLISTS_FILE, encoded)
     }
 
-    // ── Library index cache ──────────────────────────────────────────
+    // ── Library index cache ──
 
     /** True when a library index file exists (empty parse still counts as “had index”). */
     fun hasLibraryIndex(): Boolean =
@@ -192,7 +192,7 @@ class AppRepository {
         AppFiles.writeText(LIBRARY_FILE, json.encodeToString(library))
     }
 
-    // ── Corrupt-file quarantine ──────────────────────────────────────
+    // ── Corrupt-file quarantine ──
 
     fun loadQuarantine(): List<QuarantinedFile> = runCatching {
         AppFiles.readTextOrNull(QUARANTINE_FILE)?.let {
@@ -204,7 +204,7 @@ class AppRepository {
         AppFiles.writeText(QUARANTINE_FILE, json.encodeToString(entries))
     }
 
-    // ── Manual track → file links ───────────────────────────────────
+    // ── Manual track → file links ──
 
     fun loadManualLinks(): ManualLinks = runCatching {
         AppFiles.readTextOrNull(MANUAL_LINKS_FILE)?.let { json.decodeFromString<ManualLinks>(it) }
@@ -253,7 +253,7 @@ class AppRepository {
         writeTextAtomic(java.io.File(root, fileName), encoded)
     }
 
-    // ── Playback resume / shuffle ────────────────────────────────────
+    // ── Playback resume / shuffle ──
 
     fun loadPlayback(): PlaybackStore = runCatching {
         AppFiles.readTextOrNull(PLAYBACK_FILE)?.let { json.decodeFromString<PlaybackStore>(it) }
@@ -263,7 +263,7 @@ class AppRepository {
         AppFiles.writeText(PLAYBACK_FILE, json.encodeToString(store))
     }
 
-    // ── Metaplaylists (MetaPlay) ───────────────────────────────────
+    // ── Metaplaylists (MetaPlay) ──
 
     fun loadMetaplaylists(): List<Metaplaylist> = runCatching {
         AppFiles.readTextOrNull(META_PLAY_FILE)?.let {
@@ -275,7 +275,7 @@ class AppRepository {
         AppFiles.writeText(META_PLAY_FILE, json.encodeToString(items))
     }
 
-    // ── Playlist JSON import ─────────────────────────────────────────
+    // ── Playlist JSON import ──
 
     /**
      * Parse playlist JSON from either export format:

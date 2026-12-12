@@ -132,7 +132,7 @@ fun LocalTrack.needsTagWrite(): Boolean {
     return artistMissing || albumMissing
 }
 
-// ── Hierarchical folder browser ──────────────────────────────────────
+// ── Hierarchical folder browser ──
 
 /** One level of a filesystem-style browse: child folders + files here. */
 data class DirectoryBrowse(

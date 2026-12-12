@@ -72,7 +72,6 @@ internal object SafMusic {
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    /** True when [path] is a SAF content URI. */
     fun isContentUri(path: String): Boolean = path.startsWith("content://")
 }
 

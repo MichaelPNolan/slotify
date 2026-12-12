@@ -32,7 +32,7 @@ class MatcherTest {
         path: String = "/music/${title.hashCode()}.mp3",
     ) = LocalTrack(filePath = path, title = title, artist = artist, durationMs = durationMs, isrc = isrc)
 
-    // ── matchConfidence ──────────────────────────────────────────────
+    // ── matchConfidence ──
 
     @Test
     fun exactTitleAndArtistScoresAtLeastPoint95() {
@@ -168,7 +168,7 @@ class MatcherTest {
         assertTrue(result.confidence >= Matcher.DEFAULT_THRESHOLD)
     }
 
-    // ── bestMatch ────────────────────────────────────────────────────
+    // ── bestMatch ──
 
     @Test
     fun bestMatchPicksHighestScoringLocal() {
@@ -199,7 +199,7 @@ class MatcherTest {
         assertNull(Matcher.bestMatch(remote("Anything", "Anyone"), emptyList()))
     }
 
-    // ── matchPlaylist ────────────────────────────────────────────────
+    // ── matchPlaylist ──
 
     @Test
     fun matchPlaylistMarksMatchedAndUnmatchedRows() {
@@ -271,7 +271,7 @@ class MatcherTest {
         assertEquals("/live.mp3", rows[0].match!!.local.filePath)
     }
 
-    // ── primitives ───────────────────────────────────────────────────
+    // ── primitives ──
 
     @Test
     fun levenshteinRatioIsOneForEqualStrings() {
@@ -290,7 +290,7 @@ class MatcherTest {
         assertEquals(setOf("besame", "mucho"), Matcher.tokenSet("Besame, Mucho!"))
     }
 
-    // ── manual links ────────────────────────────────────────────────
+    // ── manual links ──
 
     @Test
     fun manualLinkWinsEvenWhenFileMissingFromIndex() {

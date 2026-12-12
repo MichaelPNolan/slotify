@@ -29,7 +29,7 @@ fun canonicalTrackKey(filePath: String): String {
     return "lib:$resolved"
 }
 
-/** True when [trackKey] is already the durable path form. */
+/** True when [trackKey] is already a `lib:` path key. */
 fun isCanonicalTrackKey(trackKey: String): Boolean = trackKey.startsWith("lib:")
 
 /**

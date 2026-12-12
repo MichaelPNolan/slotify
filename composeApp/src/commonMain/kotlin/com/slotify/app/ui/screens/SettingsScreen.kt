@@ -183,7 +183,7 @@ fun SettingsScreen(state: AppState) {
     }
 }
 
-// ── Settings sections (view-only extraction — no logic moves) ──────────
+// ── Settings sections (view-only extraction — no logic moves) ──
 
 /** Top of Settings: desktop OS hooks (MPRIS → Noctalia / playerctl). */
 @Composable
@@ -220,7 +220,6 @@ private fun OsIntegrationSection(state: AppState) {
 private fun ImportPlaylistUrlSection(state: AppState) {
     val importStatus by state.importStatus.collectAsState()
     var playlistUrl by remember { mutableStateOf("") }
-    // ── Import playlist URL ──────────────────────────────────────
     SectionTitle("Import playlist URL")
     OutlinedTextField(
         value = playlistUrl,
@@ -251,7 +250,6 @@ private fun LibrarySection(state: AppState,
     val settings by state.settings.collectAsState()
     val scanStatus by state.scanStatus.collectAsState()
     var newRoot by remember { mutableStateOf("") }
-    // ── Library ──────────────────────────────────────────────────
     SectionTitle("Music library (${librarySize} indexed)")
     Text(
         text = "Folders scanned for matching. On Android use the same kind of roots " +
@@ -388,7 +386,7 @@ private fun DownloadFolderSection(state: AppState,
 @Composable
 private fun YouTubeBatchSection(state: AppState) {
     val settings by state.settings.collectAsState()
-    // ── YouTube batch minimum match ──────────────────────────────
+    // ── YouTube batch minimum match ──
     SectionTitle("YouTube batch")
     Text(
         text = "Minimum ranked match score before the batch downloads a hit. " +
@@ -424,7 +422,6 @@ private fun YouTubeBatchSection(state: AppState) {
 @Composable
 private fun LoudnessBalanceSection(state: AppState) {
     val settings by state.settings.collectAsState()
-    // ── Loudness balance ──────────────────────────────────
     SectionTitle("Loudness balance")
     Text(
         text = "Analyse songs and balance quiet tracks toward this playlist’s " +
@@ -517,7 +514,7 @@ private fun LoudnessBalanceSection(state: AppState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun YouTubeCookiesSection(state: AppState) {
-    // ── YouTube cookies.txt (yt-dlp auth — not Spotify) ─────────
+    // ── YouTube cookies.txt (yt-dlp auth — not Spotify) ──
     SectionTitle("YouTube cookies")
     val ytCookies by state.youtubeCookiesStatus.collectAsState()
     Text(
@@ -672,7 +669,6 @@ private fun MetadataSourcesSection(state: AppState) {
 @Composable
 private fun LastFmSection(state: AppState) {
     val settings by state.settings.collectAsState()
-    // ── Last.fm — primary artist/album/track metadata ──
     SectionTitle("Last.fm")
     Text(
         text = "API key from last.fm/api (free). Primary source for artist " +
@@ -705,7 +701,6 @@ private fun LastFmSection(state: AppState) {
 @Composable
 private fun DiscogsSection(state: AppState) {
     val settings by state.settings.collectAsState()
-    // ── Discogs token — optional discography album-name fallback ──
     SectionTitle("Discogs")
     Text(
         text = "Optional personal access token (discogs.com/settings/developers → " +
@@ -729,7 +724,6 @@ private fun DiscogsSection(state: AppState) {
 @Composable
 private fun ThaiMusicTimelineSection(state: AppState) {
     val settings by state.settings.collectAsState()
-    // ── Thai Music Timeline — Thai track metadata ──
     SectionTitle("Thai Music Timeline")
     Text(
         text = "API key from thaimusictimeline.com/developers (email to request; " +
@@ -909,7 +903,7 @@ private fun ExportPlaylistsSection(state: AppState) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ImportPlaylistFileSection(state: AppState) {
-    // ── JSON import — system file picker only ────────────────────
+    // ── JSON import — system file picker only ──
     SectionTitle("Import playlist from file")
     val zipImportStatusRaw by state.zipImportStatus.collectAsState()
     val zipImportStatus = zipImportStatusRaw
@@ -989,7 +983,6 @@ private fun AboutSection() {
 private fun LegalSection(onOpenNotice: () -> Unit) {
     var showYtDlpLegal by remember { mutableStateOf(false) }
     var showAltLegal by remember { mutableStateOf(false) }
-    // ── Legal — all notices gathered at the bottom of Settings ──
     HorizontalDivider()
     SectionTitle("Legal")
 

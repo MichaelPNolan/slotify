@@ -230,7 +230,7 @@ class AppState(
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
 
-    // ── Flows ────────────────────────────────────────────────────────
+    // ── Flows ──
 
     private val _settings = MutableStateFlow(repository.loadSettings().let {
         if (it.libraryRoots.isEmpty()) it.copy(libraryRoots = emptyList()) else it
@@ -440,7 +440,7 @@ class AppState(
         },
     )
 
-    // ── Album notes / credits (T63.2 → AlbumMetaCoordinator) ─────────
+    // ── Album notes / credits (T63.2 → AlbumMetaCoordinator) ──
 
     private val albumMeta = AlbumMetaCoordinator(
         scope = scope,
@@ -504,8 +504,8 @@ class AppState(
     /**
      * Artist for provider queries — **same order the info panel displays**:
      * local file’s canonical artist ([effectiveArtistName]: panel/`lib:` JSON,
-     * then seed) → multi-key stored meta → playlist remote → file tags.
-     * Reading only the primary remote key here (old path) used a stale/wrong
+     * then seed) → durable stored meta → playlist remote → file tags.
+     * Reading only the bootstrap remote key here (old path) used a stale/wrong
      * artist when panel JSON under `lib:` already had the right one — so art /
      * album search ran as the *playing* track while the viewer showed another.
      */
@@ -666,7 +666,7 @@ class AppState(
      */
     fun searchArtworkAnywhere(row: ResolvedPlaylistTrack) {
         scope.launch {
-            // Same multi-key read as TrackInfoPanel — not primary key only.
+            // Durable row read (getMetaForRow) — not the bootstrap remote key only.
             val meta = getMetaForRow(row) ?: return@launch
             if (meta.artworkRejected) return@launch
             // Unlocked + already has art → only Reject then Other art source.
@@ -1415,7 +1415,7 @@ class AppState(
         scope.launch { reloadCoverArt(current) }
     }
 
-    // ── Browse art (T63.3 → BrowseArtCoordinator) ────────────────────
+    // ── Browse art (T63.3 → BrowseArtCoordinator) ──
     // Store stays here for rename (`browseArtStore.moveArtist`); lookup logic
     // and status/revision live on the coordinator.
 
@@ -2093,7 +2093,7 @@ class AppState(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
-    // ── Playback queue ───────────────────────────────────────────────
+    // ── Playback queue ──
 
     private var queue: List<QueueEntry> = emptyList()
     private var queueIndex: Int = -1
@@ -2152,7 +2152,7 @@ class AppState(
     private val _isRadioMode = MutableStateFlow(false)
     val isRadioMode: StateFlow<Boolean> = _isRadioMode.asStateFlow()
 
-    // ── Metaplay / MetaPlay (logic in MetaplaylistManager) ───────────
+    // ── Metaplay / MetaPlay (logic in MetaplaylistManager) ──
     val metaplaylists: StateFlow<List<Metaplaylist>>
         get() = metaplayManager.lists
     val activeMetaplayId: StateFlow<String?>
@@ -2612,7 +2612,7 @@ class AppState(
         }
     }
 
-    // ── Navigation ───────────────────────────────────────────────────
+    // ── Navigation ──
 
     fun selectTab(tab: Tab) {
         val ui = _ui.value
@@ -2655,7 +2655,7 @@ class AppState(
         _ui.value = _ui.value.copy(detailMetaplayId = null)
     }
 
-    // ── Settings ─────────────────────────────────────────────────────
+    // ── Settings ──
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         // Base the transform on the CURRENT ON-DISK state, not this process's
@@ -2667,7 +2667,7 @@ class AppState(
         scope.launch { repository.saveSettings(next) }
     }
 
-    // ── YouTube cookies.txt (NOT Spotify browser sp_dc) ──────────────
+    // ── YouTube cookies.txt (NOT Spotify browser sp_dc) ──
     // Slice ownership: YoutubeFetchCoordinator (S7a). AppState keeps the
     // public API and the same StateFlow instance.
 
@@ -2775,7 +2775,7 @@ class AppState(
     /** Absolute private path for yt-dlp `cookiefile` (null = unauthenticated). */
     fun youtubeCookiesPathForYtDlp(): String? = youtubeFetch.cookiesPathForYtDlp()
 
-    // ── Spotify fetch slice (T63.1) ──────────────────────────────────
+    // ── Spotify fetch slice (T63.1) ──
     // Slice ownership: SpotifyFetchCoordinator. AppState keeps the public
     // API, importStatus, and the same StateFlow instances.
 
@@ -2813,7 +2813,7 @@ class AppState(
     val playlistSearchStatus: StateFlow<String?> = spotifyFetch.playlistSearchStatus
     val playlistSearchRunning: StateFlow<Boolean> = spotifyFetch.playlistSearchRunning
 
-    // ── Library ──────────────────────────────────────────────────────
+    // ── Library ──
 
     /**
      * Scan library roots and rematch playlists.
@@ -3000,7 +3000,7 @@ class AppState(
         }
     }
 
-    // ── YouTube fetch (unmatched tracks → local file) ────────────────
+    // ── YouTube fetch (unmatched tracks → local file) ──
     // Directory/staging helpers live on [youtubeFetch] (S7a). Public
     // wrappers keep the existing AppState API for Settings / downloadIndexAndPin.
 
@@ -3016,7 +3016,6 @@ class AppState(
      */
     fun downloadTargetDir(): String = youtubeFetch.downloadTargetDir()
 
-    /** Staging dir for raw YouTube downloads (see [YoutubeFetchCoordinator]). */
     fun youtubeDownloadDir(): String = youtubeFetch.youtubeDownloadDir()
 
     fun fetchYoutube(
@@ -3060,7 +3059,7 @@ class AppState(
         }
     }
 
-    // ── Spotify (façades over SpotifyFetchCoordinator) ───────────────
+    // ── Spotify (façades over SpotifyFetchCoordinator) ──
     // Public search + embed URL import only — Web API connect was removed.
 
     fun searchPublicPlaylists(query: String) = spotifyFetch.searchPublicPlaylists(query)
@@ -3627,7 +3626,7 @@ class AppState(
         }
     }
 
-    // ── Matching ─────────────────────────────────────────────────────
+    // ── Matching ──
 
     fun rematchPlaylist(id: String) {
         scope.launch { matchPlaylist(id) }
@@ -3922,7 +3921,7 @@ class AppState(
         }
     }
 
-    // ── Fix song names (one case at a time) ─────────────────────────
+    // ── Fix song names (one case at a time) ──
 
     private val _fixNames = MutableStateFlow<FixNamesSession?>(null)
     /** Non-null → the fix-song-names dialog is open with a live walk. */
@@ -4671,7 +4670,7 @@ class AppState(
         return com.slotify.app.library.albumTracksInOrder(filtered)
     }
 
-    /** Start a metaplaylist session: exclusive queue, audio-first, O(k) top-up. */
+    /** Start a metaplaylist session (optional starting track). */
     fun playMetaplay(metaplayId: String, startWith: LocalTrack? = null) {
         val item = metaplayManager.find(metaplayId) ?: return
         scope.launch { playMetaplayNow(item, startWith) }
@@ -4714,7 +4713,7 @@ class AppState(
         playAt(0)
     }
 
-    /** O(k) refill after player.load — all walk logic lives in MetaplaylistManager. */
+    /** Top up metaplay Up Next via [MetaplaylistManager.refill] after load. */
     private fun topUpMetaplay() {
         if (!metaplayManager.isActive) return
         if (_activePlaylistId.value != null) return
@@ -4820,7 +4819,7 @@ class AppState(
         }
     }
 
-    // ── Manual file links (unmatched rows) ──────────────────────────
+    // ── Manual file links (unmatched rows) ──
 
     /**
      * For every matched playlist row (optionally one [playlistId]), ensure a
@@ -5251,7 +5250,7 @@ class AppState(
         return false
     }
 
-    // ── Playback ─────────────────────────────────────────────────────
+    // ── Playback ──
 
     /**
      * Play a specific playlist row ([fromRowIndex] = original playlist index).
@@ -6489,7 +6488,7 @@ class AppState(
         publishQueue()
     }
 
-    // ── Volume ───────────────────────────────────────────────────────
+    // ── Volume ──
 
     /**
      * S6: balance toward playlist mean when enabled.
@@ -6607,8 +6606,6 @@ class AppState(
             updateSettings { it.copy(volume = v) }
         }
     }
-
-    // ── Loudness backfill ────────────────────────────────────────────
 
     fun startLoudnessBackfill(playlistId: String) {
         if (!supportsLoudnessBalance()) return
@@ -6729,7 +6726,7 @@ class AppState(
         }
     }
 
-    // ── Teardown ─────────────────────────────────────────────────────
+    // ── Teardown ──
 
     fun release() {
         persistPlaybackProgress()

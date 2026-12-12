@@ -300,7 +300,6 @@ private fun FoldCraneIcon(tint: Color) {
         val h = size.height
         val stroke = 1.6.dp.toPx()
 
-        // Body diamond (folded paper center)
         val body = Path().apply {
             moveTo(w * 0.48f, h * 0.38f)
             lineTo(w * 0.72f, h * 0.55f)
@@ -310,7 +309,6 @@ private fun FoldCraneIcon(tint: Color) {
         }
         drawPath(body, color = tint, style = Stroke(width = stroke))
 
-        // Left wing fold
         val wing = Path().apply {
             moveTo(w * 0.48f, h * 0.42f)
             lineTo(w * 0.12f, h * 0.28f)
@@ -318,7 +316,6 @@ private fun FoldCraneIcon(tint: Color) {
         }
         drawPath(wing, color = tint, style = Stroke(width = stroke))
 
-        // Right wing fold
         val wingR = Path().apply {
             moveTo(w * 0.52f, h * 0.42f)
             lineTo(w * 0.90f, h * 0.26f)
@@ -326,7 +323,6 @@ private fun FoldCraneIcon(tint: Color) {
         }
         drawPath(wingR, color = tint, style = Stroke(width = stroke))
 
-        // Head / beak
         val head = Path().apply {
             moveTo(w * 0.48f, h * 0.38f)
             lineTo(w * 0.38f, h * 0.16f)
@@ -334,7 +330,6 @@ private fun FoldCraneIcon(tint: Color) {
         }
         drawPath(head, color = tint, style = Stroke(width = stroke))
 
-        // Tail
         val tail = Path().apply {
             moveTo(w * 0.52f, h * 0.72f)
             lineTo(w * 0.78f, h * 0.90f)

@@ -949,7 +949,7 @@ fun LibraryScreen(state: AppState) {
 }
 
 
-// ── Library chrome (view-only extraction — no logic moves) ──────────────
+// ── Library chrome (view-only extraction — no logic moves) ──
 
 @Composable
 private fun LibraryHeader(
@@ -1154,7 +1154,7 @@ private fun LibrarySearchField(
 }
 
 
-// ── Hierarchical folder browser (file-management style) ──────────────
+// ── Hierarchical folder browser (file-management style) ──
 
 @Composable
 private fun DirectoryList(
@@ -1196,7 +1196,7 @@ private fun DirectoryList(
     }
 
     Column(modifier = Modifier.fillMaxWidth().fillMaxHeight()) {
-        // ── Top function buttons (no per-track action icons) ──────────
+        // ── Top function buttons (no per-track action icons) ──
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1288,7 +1288,7 @@ private fun DirectoryList(
             }
         }
 
-        // ── Breadcrumb ────────────────────────────────────────────────
+        // ── Breadcrumb ──
         if (crumbs.isNotEmpty()) {
             Row(
                 modifier = Modifier
@@ -1325,7 +1325,7 @@ private fun DirectoryList(
             }
         }
 
-        // ── List ──────────────────────────────────────────────────────
+        // ── List ──
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (libraryEmpty) {
                 Text(
@@ -1417,7 +1417,7 @@ private fun DirectoryList(
             }
         }
 
-        // ── Selection status ──────────────────────────────────────────
+        // ── Selection status ──
         if (selectMode && selectedPaths.isNotEmpty()) {
             Text(
                 text = "Selected ${selectedPaths.size} · ${selectedHere} in this folder",
@@ -1641,7 +1641,7 @@ private fun TagFileDialog(
     )
 }
 
-// ── Shared track list (flat library + album drill-down) ──────────────
+// ── Shared track list (flat library + album drill-down) ──
 
 @Composable
 private fun TracksList(
@@ -2045,7 +2045,7 @@ private fun LibraryTrackRow(
     }
 }
 
-// ── Artist browse ────────────────────────────────────────────────────
+// ── Artist browse ──
 
 /** First index of [artists] at or after [letter] (Unknown artists sort last). */
 private fun artistJumpIndex(artists: List<ArtistGroup>, letter: Char): Int {

@@ -16,7 +16,7 @@ class YoutubeRankingTest {
         durationMs = 325_000,
     )
 
-    // ── parseSearchLine ──────────────────────────────────────────────
+    // ── parseSearchLine ──
 
     @Test
     fun parsesFlatSearchLineWithFloatDuration() {
@@ -45,7 +45,7 @@ class YoutubeRankingTest {
         assertNull(YoutubeRanking.parseSearchLine(""))
     }
 
-    // ── YoutubeQuery ─────────────────────────────────────────────────
+    // ── YoutubeQuery ──
 
     @Test
     fun queryUsesTitleAndPrimaryArtist() {
@@ -113,7 +113,7 @@ class YoutubeRankingTest {
         assertTrue(variants.any { it.contains("Muddy Waters") && it.contains("Hoochie") })
     }
 
-    // ── stripNoise ─────────────────────────────────────────────────────
+    // ── stripNoise ──
 
     @Test
     fun stripNoiseDropsRemasterYearAndOfficialButKeepsLive() {
@@ -132,7 +132,7 @@ class YoutubeRankingTest {
         )
     }
 
-    // ── rank ─────────────────────────────────────────────────────────
+    // ── rank ──
 
     @Test
     fun durationAlignedMatchOutranksSameTitleWrongLength() {

@@ -17,7 +17,7 @@ import kotlin.test.assertEquals
  */
 class NormalizeStrTest {
 
-    // ── desktop's vectors ──────────────────────────────────────────────
+    // ── desktop's vectors ──
 
     @Test fun japaneseIsPreserved() = assertEquals("動物寓意譚", normalizeStr("動物寓意譚"))
     @Test fun cyrillicIsPreservedAndLowercasedWithSpacesStripped() = assertEquals("влунномсиянии", normalizeStr("В лунном сиянии"))
@@ -26,7 +26,7 @@ class NormalizeStrTest {
     @Test fun nullIsEmpty() = assertEquals("", normalizeStr(null))
     @Test fun emptyIsEmpty() = assertEquals("", normalizeStr(""))
 
-    // ── behaviour the fix is for ───────────────────────────────────────
+    // ── behaviour the fix is for ──
 
     @Test fun accentedLatinFoldsInsteadOfLosingLetters() {
         // Pre-#404: "beyonc" / "bjrk" — the accented letter was deleted.
@@ -67,7 +67,7 @@ class NormalizeStrTest {
         assertEquals("abc123", normalizeStr("ＡＢＣ１２３"))
     }
 
-    // ── punctuation-only input normalizes to empty ─────────────────────
+    // ── punctuation-only input normalizes to empty ──
 
     @Test fun punctuationOnlyNormalizesToEmpty() {
         assertEquals("", normalizeStr("!!!"))
