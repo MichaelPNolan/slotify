@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory `MEMORY.md` under MiMoCode’s data dir; this file is the **in-repo** distilled copy so a fresh clone is enough.
 
-**Branch / release line:** **`0.5.0`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.4.3` until `0.5.0` is pushed). Older lines: `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.5.1`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.5.0` until `0.5.1` is pushed). Older lines: `0.5.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.5.0` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
+**`VERSION` file:** `0.5.1` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
 
 ---
 
-## Catch-up on this station (branch `0.5.0`)
+## Catch-up on this station (branch `0.5.1`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.5.0 (new line; dirty worktree is normal until first commit)
+git status -sb          # expect: ## 0.5.1 (new line; dirty worktree is normal until first commit)
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -30,7 +30,8 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.0`** — this line: cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets.
+- **`0.5.1`** — this line: cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3).
+- **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
 - **`0.4.3`** — cut from the `0.4.2` tip (`e5b2ac6`) after AppState slice extraction (`SpotifyFetchCoordinator` public search/URL only — Web API connect deleted, `AlbumMetaCoordinator`, `BrowseArtCoordinator`; AppState 7437→6745). Prior on 0.4.2: MetaPlay detail/polish `b1b83c5`. Post-cut: comment audit `5c6e4c0`.
 - **`0.4.2`** — cut from the `0.4.1` tip (`3d20551`) after MetaPlay metaplaylists (fold/linear/shuffle list-of-lists, picker tabs, player mode crane, session loudness mean, MetaplaylistManager). MetaPlay detail + fill-empty + MPRIS `0df87ac`; album meta/case-merge/bio/scan/`b1b83c5`; extract batch `e5b2ac6`.
 - **`0.4.1`** — cut from the `0.4.0` tip (`e4f9d84`) after Radio Up Next O(k) `pickUpNextTracks`, playback watchdog/ANR Next async, loudness IO+200ms gap, lock-screen keep-alive; MetaPlay landed as `3d20551`. **Open:** phone retest of Radio Up Next + lock-screen (Linux desktop responsive).

@@ -60,6 +60,6 @@ class WikidataMetadataProvider(
 
     companion object {
         const val BASE = "https://www.wikidata.org"
-        const val USER_AGENT = "Slotify/0.4.3 (local music player; metadata)"
+        const val USER_AGENT = "Slotify/0.5.1 (local music player; metadata)"
     }
 }
