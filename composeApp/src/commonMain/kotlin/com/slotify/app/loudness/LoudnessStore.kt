@@ -145,6 +145,7 @@ class LoudnessStore(
             )))
             persistLocked()
         }
+        bumpRevision()
     }
 
     fun clear() {

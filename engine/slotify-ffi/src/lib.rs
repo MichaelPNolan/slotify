@@ -465,6 +465,8 @@ struct LoudnessDto {
     integrated_lufs: f64,
     loudness_range: f64,
     true_peak_dbtp: f64,
+    // Kotlin LoudnessWire uses chip0_99 (not serde camelCase chip099).
+    #[serde(rename = "chip0_99")]
     chip0_99: i64,
     correction: String,
     custom_gain_db: f64,
