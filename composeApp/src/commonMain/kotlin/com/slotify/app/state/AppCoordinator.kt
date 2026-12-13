@@ -2616,13 +2616,16 @@ private val metaplayManager: MetaplaylistManager by lazy {
      * current item to finish (or 4s timeout), persist, then [onExit].
      * Idempotent — second close request is ignored while draining.
      *
-     * Status is set **synchronously** first so the overlay appears immediately
-     * (before any coroutine runs). [onExit] is invoked on the Main dispatcher —
-     * Compose/`exitApplication` must not run on a background pool thread.
+     * Status is set **synchronously** first so the overlay appears immediately.
+     * The overlay always stays up at least **1.5s** (even when idle) so the
+     * user can confirm shutdown messaging ran — idle path shows
+     * “Graceful shutdown confirmed”. [onExit] is invoked on the caller’s
+     * chosen thread hop (desktop: Swing EDT).
      */
     fun beginGracefulShutdown(onExit: () -> Unit) {
         if (_shutdownMessage.value != null) return
-        // Sync: paint “Closing…” before any job can update layout-affecting state.
+        val startedAt = System.currentTimeMillis()
+        // Sync: paint before any job can update layout-affecting state.
         _shutdownMessage.value = "Stopping background work…"
         shutdownScope.launch {
             try {
@@ -2635,11 +2638,10 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 waveformJob?.cancel()
                 playback.stopBackgroundAnalysis()
 
-                val deadline = System.currentTimeMillis() + 4_000
+                val drainDeadline = startedAt + 4_000
                 var lastActive = -1
-                while (System.currentTimeMillis() < deadline) {
-                    val active = activeBackgroundJobCount()
-                    if (active == 0) break
+                var active = activeBackgroundJobCount()
+                while (System.currentTimeMillis() < drainDeadline && active > 0) {
                     // Only touch the StateFlow when the count changes — rapid
                     // updates mid-layout trigger “layout state is not idle”.
                     if (active != lastActive) {
@@ -2648,14 +2650,29 @@ private val metaplayManager: MetaplaylistManager by lazy {
                             "Finishing background work… ($active still running)"
                     }
                     delay(200)
+                    active = activeBackgroundJobCount()
                 }
-                _shutdownMessage.value = "Saving…"
+
+                _shutdownMessage.value = if (active == 0) {
+                    "Graceful shutdown confirmed"
+                } else {
+                    "Saving…"
+                }
                 withContext(Dispatchers.Default) {
                     runCatching { release() }
+                }
+
+                // Always show the confirm line for ≥1.5s so it is visible
+                // even when there was nothing left to drain.
+                val minVisibleMs = 1_500L
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < minVisibleMs) {
+                    delay(minVisibleMs - elapsed)
                 }
                 _shutdownMessage.value = "Closing…"
             } catch (e: Exception) {
                 _shutdownMessage.value = "Closing (cleanup error: ${e.message})"
+                delay(1_500)
             } finally {
                 // Caller owns the thread hop (desktop: Swing EDT / exitApplication).
                 onExit()
