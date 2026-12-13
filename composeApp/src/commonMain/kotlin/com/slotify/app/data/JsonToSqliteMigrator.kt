@@ -294,46 +294,106 @@ fun migrateJsonToSqlite(
         }
         report["manual_links"] = pinCount to pinCount
 
-        // track_metadata from shards
+        // track_metadata from shards — scalar columns + artist/genre/album joins
         var metaCount = 0
+        var artistRows = 0
+        var genreRows = 0
+        var albumRows = 0
         c.prepareStatement(
             """
             INSERT OR REPLACE INTO track_metadata (
-              track_key, isrc, title, artist, artists_json, multi_artist, album,
+              track_key, isrc, title, artist, multi_artist, album,
               artwork_url, artwork_provider, album_rejected, album_rejected_name,
-              album_locked, artwork_rejected, lyrics, genres_json, year,
+              album_locked, artwork_rejected, lyrics, year,
               is_thai, thai_source_url, fetched_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """.trimIndent(),
-        ).use { ps ->
-            for (doc in shards.values) {
-                for (m in doc.tracks.values) {
-                    ps.setString(1, m.trackKey)
-                    ps.setString(2, m.isrc)
-                    ps.setString(3, m.title)
-                    ps.setString(4, m.artist)
-                    ps.setString(5, json.encodeToString(m.artists))
-                    ps.setInt(6, if (m.multiArtist) 1 else 0)
-                    ps.setString(7, m.album)
-                    ps.setString(8, m.artworkUrl)
-                    ps.setString(9, m.artworkProvider)
-                    ps.setInt(10, if (m.albumRejected) 1 else 0)
-                    ps.setString(11, m.albumRejectedName)
-                    ps.setInt(12, if (m.albumLocked) 1 else 0)
-                    ps.setInt(13, if (m.artworkRejected) 1 else 0)
-                    ps.setString(14, m.lyrics)
-                    ps.setString(15, json.encodeToString(m.genres))
-                    val year = m.year
-                    if (year != null) ps.setInt(16, year) else ps.setNull(16, java.sql.Types.INTEGER)
-                    ps.setInt(17, if (m.isThai) 1 else 0)
-                    ps.setString(18, m.thaiSourceUrl)
-                    ps.setLong(19, m.fetchedAtEpochMs)
-                    ps.executeUpdate()
-                    metaCount++
+        ).use { psMeta ->
+            c.prepareStatement(
+                "INSERT OR REPLACE INTO track_artists (track_key, position, name) VALUES (?,?,?)",
+            ).use { psAr ->
+                c.prepareStatement(
+                    "INSERT OR REPLACE INTO track_genres (track_key, position, name) VALUES (?,?,?)",
+                ).use { psGn ->
+                    c.prepareStatement(
+                        """
+                        INSERT INTO albums (album_key, name, artist) VALUES (?,?,?)
+                        ON CONFLICT(album_key) DO UPDATE SET name=excluded.name, artist=excluded.artist
+                        """.trimIndent(),
+                    ).use { psAl ->
+                        c.prepareStatement(
+                            """
+                            INSERT OR REPLACE INTO track_albums (track_key, album_key, is_primary)
+                            VALUES (?,?,1)
+                            """.trimIndent(),
+                        ).use { psTa ->
+                            for (doc in shards.values) {
+                                for (m in doc.tracks.values) {
+                                    psMeta.setString(1, m.trackKey)
+                                    psMeta.setString(2, m.isrc)
+                                    psMeta.setString(3, m.title)
+                                    psMeta.setString(4, m.artist)
+                                    psMeta.setInt(5, if (m.multiArtist) 1 else 0)
+                                    psMeta.setString(6, m.album)
+                                    psMeta.setString(7, m.artworkUrl)
+                                    psMeta.setString(8, m.artworkProvider)
+                                    psMeta.setInt(9, if (m.albumRejected) 1 else 0)
+                                    psMeta.setString(10, m.albumRejectedName)
+                                    psMeta.setInt(11, if (m.albumLocked) 1 else 0)
+                                    psMeta.setInt(12, if (m.artworkRejected) 1 else 0)
+                                    psMeta.setString(13, m.lyrics)
+                                    val year = m.year
+                                    if (year != null) psMeta.setInt(14, year) else psMeta.setNull(14, java.sql.Types.INTEGER)
+                                    psMeta.setInt(15, if (m.isThai) 1 else 0)
+                                    psMeta.setString(16, m.thaiSourceUrl)
+                                    psMeta.setLong(17, m.fetchedAtEpochMs)
+                                    psMeta.executeUpdate()
+                                    metaCount++
+
+                                    m.artists.forEachIndexed { i, name ->
+                                        if (name.isBlank()) return@forEachIndexed
+                                        psAr.setString(1, m.trackKey)
+                                        psAr.setInt(2, i)
+                                        psAr.setString(3, name)
+                                        psAr.executeUpdate()
+                                        artistRows++
+                                    }
+                                    m.genres.forEachIndexed { i, name ->
+                                        if (name.isBlank()) return@forEachIndexed
+                                        psGn.setString(1, m.trackKey)
+                                        psGn.setInt(2, i)
+                                        psGn.setString(3, name)
+                                        psGn.executeUpdate()
+                                        genreRows++
+                                    }
+                                    val album = m.album.trim()
+                                    if (album.isNotEmpty()) {
+                                        val artist = m.artist.trim().lowercase()
+                                        val albumKey = if (artist.isEmpty()) {
+                                            album.lowercase()
+                                        } else {
+                                            "$artist␟${album.lowercase()}"
+                                        }
+                                        psAl.setString(1, albumKey)
+                                        psAl.setString(2, album)
+                                        psAl.setString(3, m.artist.trim().ifEmpty { null })
+                                        psAl.executeUpdate()
+                                        psTa.setString(1, m.trackKey)
+                                        psTa.setString(2, albumKey)
+                                        psTa.executeUpdate()
+                                        albumRows++
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         report["track_metadata"] = shardRows to metaCount
+        report["track_artists"] = artistRows to artistRows
+        report["track_genres"] = genreRows to genreRows
+        report["track_albums"] = albumRows to albumRows
 
         // fingerprints
         var fpCount = 0

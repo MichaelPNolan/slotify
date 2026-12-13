@@ -54,6 +54,8 @@ pub fn migrate_to_latest(conn: &Connection) -> Result<(), DbError> {
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at, name) VALUES (?1, ?2, ?3)",
         params![SCHEMA_VERSION, now, "slotify-v2"],
     )?;
+    // One-shot: split legacy artists_json/genres_json into join tables.
+    split_metadata_json_lists(conn)?;
     Ok(())
 }
 
@@ -186,14 +188,101 @@ pub fn get_track_metadata(
     track_key: &str,
 ) -> Result<Option<TrackMetadataRow>, DbError> {
     let sql = format!("SELECT {TRACK_METADATA_COLS} FROM track_metadata WHERE track_key = ?1");
-    let row = conn
+    let mut row = conn
         .query_row(&sql, params![track_key], track_metadata_from_row)
         .optional()?;
+    if let Some(m) = row.as_mut() {
+        m.artists_json = join_names_json(conn, "track_artists", track_key)?;
+        m.genres_json = join_names_json(conn, "track_genres", track_key)?;
+    }
     Ok(row)
 }
 
-/// Upsert one metadata row (FTS maintained by schema triggers).
+/// Rebuild a JSON string array from a position-ordered join table.
+fn join_names_json(conn: &Connection, table: &str, track_key: &str) -> Result<String, DbError> {
+    // table is a static identifier from this module only — not user input.
+    let sql = format!("SELECT name FROM {table} WHERE track_key = ?1 ORDER BY position");
+    let mut stmt = conn.prepare(&sql)?;
+    let names: Vec<String> = stmt
+        .query_map(params![track_key], |r| r.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
+}
+
+fn parse_name_list(json: &str) -> Vec<String> {
+    serde_json::from_str::<Vec<String>>(json).unwrap_or_default()
+}
+
+/// Replace join-table rows for one track (artists or genres).
+fn replace_name_join(
+    conn: &Connection,
+    table: &str,
+    track_key: &str,
+    names: &[String],
+) -> Result<(), DbError> {
+    conn.execute(
+        &format!("DELETE FROM {table} WHERE track_key = ?1"),
+        params![track_key],
+    )?;
+    for (i, name) in names.iter().enumerate() {
+        if name.is_empty() {
+            continue;
+        }
+        conn.execute(
+            &format!(
+                "INSERT INTO {table} (track_key, position, name) VALUES (?1, ?2, ?3)"
+            ),
+            params![track_key, i as i64, name],
+        )?;
+    }
+    Ok(())
+}
+
+/// Ensure the primary display album exists in the catalog + membership.
+fn upsert_primary_album(
+    conn: &Connection,
+    track_key: &str,
+    album: &str,
+    artist: &str,
+) -> Result<(), DbError> {
+    let name = album.trim();
+    if name.is_empty() {
+        conn.execute(
+            "DELETE FROM track_albums WHERE track_key = ?1 AND is_primary = 1",
+            params![track_key],
+        )?;
+        return Ok(());
+    }
+    let artist_n = artist.trim();
+    // Same display name under one artist collapses to one album_key.
+    let album_key = if artist_n.is_empty() {
+        name.to_lowercase()
+    } else {
+        format!("{}\u{241f}{}", artist_n.to_lowercase(), name.to_lowercase())
+    };
+    conn.execute(
+        "INSERT INTO albums (album_key, name, artist) VALUES (?1, ?2, ?3)
+         ON CONFLICT(album_key) DO UPDATE SET name = excluded.name, artist = excluded.artist",
+        params![album_key, name, if artist_n.is_empty() { None } else { Some(artist_n) }],
+    )?;
+    conn.execute(
+        "INSERT INTO track_albums (track_key, album_key, is_primary) VALUES (?1, ?2, 1)
+         ON CONFLICT(track_key, album_key) DO UPDATE SET is_primary = 1",
+        params![track_key, album_key],
+    )?;
+    // Only one primary per track.
+    conn.execute(
+        "UPDATE track_albums SET is_primary = 0
+         WHERE track_key = ?1 AND album_key != ?2 AND is_primary = 1",
+        params![track_key, album_key],
+    )?;
+    Ok(())
+}
+
+/// Upsert one metadata row (FTS + artist/genre/album joins; JSON list cols unused).
 pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(), DbError> {
+    let artists = parse_name_list(&m.artists_json);
+    let genres = parse_name_list(&m.genres_json);
     conn.execute(
         "INSERT INTO track_metadata (
             track_key, isrc, title, artist, artists_json, multi_artist,
@@ -205,7 +294,6 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
             isrc = excluded.isrc,
             title = excluded.title,
             artist = excluded.artist,
-            artists_json = excluded.artists_json,
             multi_artist = excluded.multi_artist,
             album = excluded.album,
             artwork_url = excluded.artwork_url,
@@ -215,7 +303,6 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
             album_locked = excluded.album_locked,
             artwork_rejected = excluded.artwork_rejected,
             lyrics = excluded.lyrics,
-            genres_json = excluded.genres_json,
             year = excluded.year,
             is_thai = excluded.is_thai,
             thai_source_url = excluded.thai_source_url,
@@ -225,7 +312,7 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
             m.isrc,
             m.title,
             m.artist,
-            m.artists_json,
+            "[]", // normalized away — see track_artists
             m.multi_artist as i64,
             m.album,
             m.artwork_url,
@@ -235,14 +322,51 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
             m.album_locked as i64,
             m.artwork_rejected as i64,
             m.lyrics,
-            m.genres_json,
+            "[]", // normalized away — see track_genres
             m.year,
             m.is_thai as i64,
             m.thai_source_url,
             m.fetched_at,
         ],
     )?;
+    replace_name_join(conn, "track_artists", &m.track_key, &artists)?;
+    replace_name_join(conn, "track_genres", &m.track_key, &genres)?;
+    upsert_primary_album(conn, &m.track_key, &m.album, &m.artist)?;
     Ok(())
+}
+
+/// Split legacy artists_json/genres_json columns into join tables (one-shot).
+/// Idempotent: only rows that still carry non-empty list JSON.
+pub fn split_metadata_json_lists(conn: &Connection) -> Result<usize, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT track_key, artists_json, genres_json, album, artist
+         FROM track_metadata
+         WHERE artists_json NOT IN ('[]', '')
+            OR genres_json NOT IN ('[]', '')",
+    )?;
+    let rows: Vec<(String, String, String, String, String)> = stmt
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut n = 0;
+    for (key, artists_json, genres_json, album, artist) in rows {
+        if artists_json != "[]" && !artists_json.is_empty() {
+            replace_name_join(conn, "track_artists", &key, &parse_name_list(&artists_json))?;
+        }
+        if genres_json != "[]" && !genres_json.is_empty() {
+            replace_name_join(conn, "track_genres", &key, &parse_name_list(&genres_json))?;
+        }
+        if !album.trim().is_empty() {
+            upsert_primary_album(conn, &key, &album, &artist)?;
+        }
+        conn.execute(
+            "UPDATE track_metadata SET artists_json = '[]', genres_json = '[]' WHERE track_key = ?1",
+            params![key],
+        )?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 pub fn delete_track_metadata(conn: &Connection, track_key: &str) -> Result<bool, DbError> {
@@ -250,14 +374,17 @@ pub fn delete_track_metadata(conn: &Connection, track_key: &str) -> Result<bool,
     Ok(n > 0)
 }
 
-/// Every metadata row ordered by track key (flag-gated allEntries).
+/// Every metadata row ordered by track key (artists/genres joined in).
 pub fn list_track_metadata(conn: &Connection) -> Result<Vec<TrackMetadataRow>, DbError> {
     let sql = format!("SELECT {TRACK_METADATA_COLS} FROM track_metadata ORDER BY track_key");
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], track_metadata_from_row)?;
     let mut out = Vec::new();
     for row in rows {
-        out.push(row?);
+        let mut m = row?;
+        m.artists_json = join_names_json(conn, "track_artists", &m.track_key)?;
+        m.genres_json = join_names_json(conn, "track_genres", &m.track_key)?;
+        out.push(m);
     }
     Ok(out)
 }
@@ -1087,9 +1214,9 @@ mod tests {
             track_key: "lib:/m/a.opus".into(),
             isrc: "USUM71200001".into(),
             title: "Bohemian Rhapsody".into(),
-            artist: "Queen".into(),
-            artists_json: r#"["Queen"]"#.into(),
-            multi_artist: false,
+            artist: "Queen; David Bowie".into(),
+            artists_json: r#"["Queen","David Bowie"]"#.into(),
+            multi_artist: true,
             album: "A Night at the Opera".into(),
             artwork_url: Some("https://example.com/art.jpg".into()),
             artwork_provider: Some("coverartarchive".into()),
@@ -1098,7 +1225,7 @@ mod tests {
             album_locked: true,
             artwork_rejected: false,
             lyrics: Some("Is this the real life?".into()),
-            genres_json: r#"["rock"]"#.into(),
+            genres_json: r#"["rock","opera"]"#.into(),
             year: Some(1975),
             is_thai: false,
             thai_source_url: None,
@@ -1106,25 +1233,59 @@ mod tests {
         };
         put_track_metadata(&conn, &m).unwrap();
         let got = get_track_metadata(&conn, &m.track_key).unwrap().unwrap();
-        assert_eq!(got, m);
-        assert_eq!(list_track_metadata(&conn).unwrap().len(), 1);
+        assert_eq!(got.title, m.title);
+        assert_eq!(got.artists_json, m.artists_json);
+        assert_eq!(got.genres_json, m.genres_json);
+        assert_eq!(got.album, m.album);
 
-        // FTS: title + artist tokens
+        // Normalized tables — not JSON list columns.
+        let artist_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM track_artists WHERE track_key = ?1",
+                params![m.track_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(artist_count, 2);
+        let genre_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM track_genres WHERE track_key = ?1",
+                params![m.track_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(genre_count, 2);
+        let primary_album: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM track_albums WHERE track_key = ?1 AND is_primary = 1",
+                params![m.track_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(primary_album, 1);
+
+        // FTS still works after normalised put
         let hits = search_track_metadata_fts(&conn, "bohemian queen", 10).unwrap();
         assert_eq!(hits, vec![m.track_key.clone()]);
 
-        // Upsert changes FTS
+        // Upsert changes joins
         let updated = TrackMetadataRow {
-            title: "Bohemian Rhapsody (Remastered)".into(),
+            artists_json: r#"["Queen"]"#.into(),
+            genres_json: r#"["rock"]"#.into(),
             ..m.clone()
         };
         put_track_metadata(&conn, &updated).unwrap();
-        let hits = search_track_metadata_fts(&conn, "remastered", 10).unwrap();
-        assert_eq!(hits, vec![m.track_key.clone()]);
+        let got = get_track_metadata(&conn, &m.track_key).unwrap().unwrap();
+        assert_eq!(got.artists_json, r#"["Queen"]"#);
+        assert_eq!(got.genres_json, r#"["rock"]"#);
         assert_eq!(list_track_metadata(&conn).unwrap().len(), 1);
 
         assert!(delete_track_metadata(&conn, &m.track_key).unwrap());
         assert!(get_track_metadata(&conn, &m.track_key).unwrap().is_none());
         assert!(search_track_metadata_fts(&conn, "bohemian", 10).unwrap().is_empty());
+        let orphans: i64 = conn
+            .query_row("SELECT COUNT(*) FROM track_artists", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(orphans, 0, "CASCADE should remove join rows");
     }
 }

@@ -157,6 +157,39 @@ CREATE TRIGGER IF NOT EXISTS track_metadata_au AFTER UPDATE ON track_metadata BE
   VALUES (new.rowid, new.title, new.artist, new.album, COALESCE(new.lyrics, ''));
 END;
 
+-- Many artists / genres per track (normalized — not artists_json/genres_json).
+CREATE TABLE IF NOT EXISTS track_artists (
+  track_key TEXT NOT NULL REFERENCES track_metadata(track_key) ON DELETE CASCADE,
+  position  INTEGER NOT NULL,
+  name      TEXT NOT NULL,
+  PRIMARY KEY (track_key, position)
+);
+CREATE INDEX IF NOT EXISTS idx_track_artists_name ON track_artists(name);
+
+CREATE TABLE IF NOT EXISTS track_genres (
+  track_key TEXT NOT NULL REFERENCES track_metadata(track_key) ON DELETE CASCADE,
+  position  INTEGER NOT NULL,
+  name      TEXT NOT NULL,
+  PRIMARY KEY (track_key, position)
+);
+CREATE INDEX IF NOT EXISTS idx_track_genres_name ON track_genres(name);
+
+-- Album catalog + membership (a track may appear on more than one album).
+-- track_metadata.album stays the *display/primary* album (1:1 UI lock/reject).
+CREATE TABLE IF NOT EXISTS albums (
+  album_key TEXT PRIMARY KEY,
+  name      TEXT NOT NULL,
+  artist    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS track_albums (
+  track_key TEXT NOT NULL REFERENCES track_metadata(track_key) ON DELETE CASCADE,
+  album_key TEXT NOT NULL REFERENCES albums(album_key) ON DELETE CASCADE,
+  is_primary INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (track_key, album_key)
+);
+CREATE INDEX IF NOT EXISTS idx_track_albums_album ON track_albums(album_key);
+
 -- ── Fingerprints ───────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS fingerprints (
   file_path  TEXT PRIMARY KEY,

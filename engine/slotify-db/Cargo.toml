@@ -7,6 +7,7 @@ description = "Slotify operational SQLite access (schema v1, rusqlite)"
 
 [dependencies]
 rusqlite = { workspace = true }
+serde_json = "1"
 
 [dev-dependencies]
 tempfile = "3"
