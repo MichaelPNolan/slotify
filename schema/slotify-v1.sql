@@ -114,22 +114,18 @@ CREATE TABLE IF NOT EXISTS manual_links (
 );
 
 -- ── Curated track metadata (from metadata/00..31.json shards) ──────────
+-- 1:1 scalars only. Artists/genres/albums/rejects live in join tables below.
 CREATE TABLE IF NOT EXISTS track_metadata (
   track_key           TEXT PRIMARY KEY,
   isrc                TEXT NOT NULL DEFAULT '',
   title               TEXT NOT NULL DEFAULT '',
   artist              TEXT NOT NULL DEFAULT '',
-  artists_json        TEXT NOT NULL DEFAULT '[]',
   multi_artist        INTEGER NOT NULL DEFAULT 0,
   album               TEXT NOT NULL DEFAULT '',
   artwork_url         TEXT,
   artwork_provider    TEXT,
-  album_rejected      INTEGER NOT NULL DEFAULT 0,
-  album_rejected_name TEXT,
   album_locked        INTEGER NOT NULL DEFAULT 0,
-  artwork_rejected    INTEGER NOT NULL DEFAULT 0,
   lyrics              TEXT,
-  genres_json         TEXT NOT NULL DEFAULT '[]',
   year                INTEGER,
   is_thai             INTEGER NOT NULL DEFAULT 0,
   thai_source_url     TEXT,

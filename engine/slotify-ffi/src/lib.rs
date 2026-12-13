@@ -357,9 +357,13 @@ struct TrackMetadataDto {
     #[serde(default)]
     album_rejected_name: Option<String>,
     #[serde(default)]
+    album_rejected_names: Vec<String>,
+    #[serde(default)]
     album_locked: bool,
     #[serde(default)]
     artwork_rejected: bool,
+    #[serde(default)]
+    artwork_rejected_urls: Vec<String>,
     #[serde(default)]
     lyrics: Option<String>,
     #[serde(default)]
@@ -387,8 +391,12 @@ fn metadata_dto(r: TrackMetadataRow) -> TrackMetadataDto {
         artwork_provider: r.artwork_provider,
         album_rejected: r.album_rejected,
         album_rejected_name: r.album_rejected_name,
+        album_rejected_names: serde_json::from_str(&r.album_rejected_names_json)
+            .unwrap_or_default(),
         album_locked: r.album_locked,
         artwork_rejected: r.artwork_rejected,
+        artwork_rejected_urls: serde_json::from_str(&r.artwork_rejected_urls_json)
+            .unwrap_or_default(),
         lyrics: r.lyrics,
         genres: serde_json::from_str(&r.genres_json).unwrap_or_default(),
         year: r.year,
@@ -411,8 +419,12 @@ fn metadata_row(d: TrackMetadataDto) -> TrackMetadataRow {
         artwork_provider: d.artwork_provider,
         album_rejected: d.album_rejected,
         album_rejected_name: d.album_rejected_name,
+        album_rejected_names_json: serde_json::to_string(&d.album_rejected_names)
+            .unwrap_or_else(|_| "[]".into()),
         album_locked: d.album_locked,
         artwork_rejected: d.artwork_rejected,
+        artwork_rejected_urls_json: serde_json::to_string(&d.artwork_rejected_urls)
+            .unwrap_or_else(|_| "[]".into()),
         lyrics: d.lyrics,
         genres_json: serde_json::to_string(&d.genres).unwrap_or_else(|_| "[]".into()),
         year: d.year,

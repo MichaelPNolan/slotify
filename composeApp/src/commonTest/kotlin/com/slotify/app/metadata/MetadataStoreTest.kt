@@ -35,10 +35,15 @@ class MetadataStoreTest {
         val store = testMetadataStore(nowValue = 1L)
         store.put(TrackMetadata(trackKey = "k9", artworkUrl = "http://x/a.jpg"))
         val rejected = store.get("k9")!!
-            .copy(artworkUrl = null, artworkRejected = true)
+            .copy(
+                artworkUrl = null,
+                artworkRejected = true,
+                artworkRejectedUrls = listOf("http://x/a.jpg"),
+            )
         store.put(rejected)
         val loaded = store.get("k9")!!
         assertEquals(true, loaded.artworkRejected)
+        assertEquals(listOf("http://x/a.jpg"), loaded.artworkRejectedUrls)
         assertNull(loaded.artworkUrl)
     }
 

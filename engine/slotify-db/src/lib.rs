@@ -127,27 +127,35 @@ pub fn list_manual_links(conn: &Connection) -> Result<Vec<ManualLinkRow>, DbErro
     Ok(out)
 }
 
-// ── track_metadata + FTS (T11) ──────────────────────────────────────────
+// ── track_metadata + FTS (T11 / schema purge) ──────────────────────────
 
-/// One curated metadata row (mirrors `track_metadata` / Kotlin `TrackMetadata`).
+/// Curated metadata row. DB stores only 1:1 scalars; list/reject fields are
+/// wire-only and round-trip through join tables (`track_artists`, …).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TrackMetadataRow {
     pub track_key: String,
     pub isrc: String,
     pub title: String,
     pub artist: String,
-    /// JSON array of artist name strings.
+    /// Wire: artist names (loaded from / written to `track_artists`).
     pub artists_json: String,
     pub multi_artist: bool,
     pub album: String,
     pub artwork_url: Option<String>,
     pub artwork_provider: Option<String>,
+    /// Wire: true when the current album name is on the ban list.
     pub album_rejected: bool,
+    /// Wire: most recent banned album title (legacy single-name field).
     pub album_rejected_name: Option<String>,
+    /// Wire: every banned album title (`track_album_rejects`).
+    pub album_rejected_names_json: String,
     pub album_locked: bool,
+    /// Wire: true when any artwork URL is banned.
     pub artwork_rejected: bool,
+    /// Wire: every banned artwork URL (`track_artwork_rejects`).
+    pub artwork_rejected_urls_json: String,
     pub lyrics: Option<String>,
-    /// JSON array of genre strings.
+    /// Wire: genre names (loaded from / written to `track_genres`).
     pub genres_json: String,
     pub year: Option<i64>,
     pub is_thai: bool,
@@ -155,9 +163,9 @@ pub struct TrackMetadataRow {
     pub fetched_at: i64,
 }
 
-const TRACK_METADATA_COLS: &str = "track_key, isrc, title, artist, artists_json, multi_artist,
-    album, artwork_url, artwork_provider, album_rejected, album_rejected_name, album_locked,
-    artwork_rejected, lyrics, genres_json, year, is_thai, thai_source_url, fetched_at";
+const TRACK_METADATA_COLS: &str = "track_key, isrc, title, artist, multi_artist,
+    album, artwork_url, artwork_provider, album_locked, lyrics,
+    year, is_thai, thai_source_url, fetched_at";
 
 fn track_metadata_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackMetadataRow> {
     Ok(TrackMetadataRow {
@@ -165,43 +173,39 @@ fn track_metadata_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackMetad
         isrc: r.get(1)?,
         title: r.get(2)?,
         artist: r.get(3)?,
-        artists_json: r.get(4)?,
-        multi_artist: r.get::<_, i64>(5)? != 0,
-        album: r.get(6)?,
-        artwork_url: r.get(7)?,
-        artwork_provider: r.get(8)?,
-        album_rejected: r.get::<_, i64>(9)? != 0,
-        album_rejected_name: r.get(10)?,
-        album_locked: r.get::<_, i64>(11)? != 0,
-        artwork_rejected: r.get::<_, i64>(12)? != 0,
-        lyrics: r.get(13)?,
-        genres_json: r.get(14)?,
-        year: r.get(15)?,
-        is_thai: r.get::<_, i64>(16)? != 0,
-        thai_source_url: r.get(17)?,
-        fetched_at: r.get(18)?,
+        multi_artist: r.get::<_, i64>(4)? != 0,
+        album: r.get(5)?,
+        artwork_url: r.get(6)?,
+        artwork_provider: r.get(7)?,
+        album_locked: r.get::<_, i64>(8)? != 0,
+        lyrics: r.get(9)?,
+        year: r.get(10)?,
+        is_thai: r.get::<_, i64>(11)? != 0,
+        thai_source_url: r.get(12)?,
+        fetched_at: r.get(13)?,
+        // filled from joins in get/list
+        artists_json: "[]".into(),
+        genres_json: "[]".into(),
+        album_rejected: false,
+        album_rejected_name: None,
+        album_rejected_names_json: "[]".into(),
+        artwork_rejected: false,
+        artwork_rejected_urls_json: "[]".into(),
     })
 }
 
-pub fn get_track_metadata(
-    conn: &Connection,
-    track_key: &str,
-) -> Result<Option<TrackMetadataRow>, DbError> {
-    let sql = format!("SELECT {TRACK_METADATA_COLS} FROM track_metadata WHERE track_key = ?1");
-    let mut row = conn
-        .query_row(&sql, params![track_key], track_metadata_from_row)
-        .optional()?;
-    if let Some(m) = row.as_mut() {
-        m.artists_json = join_names_json(conn, "track_artists", track_key)?;
-        m.genres_json = join_names_json(conn, "track_genres", track_key)?;
-    }
-    Ok(row)
+fn join_names_json(conn: &Connection, table: &str, track_key: &str) -> Result<String, DbError> {
+    let sql = format!("SELECT name FROM {table} WHERE track_key = ?1 ORDER BY position");
+    let mut stmt = conn.prepare(&sql)?;
+    let names: Vec<String> = stmt
+        .query_map(params![track_key], |r| r.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    Ok(serde_json::to_string(&names).unwrap_or_else(|_| "[]".into()))
 }
 
-/// Rebuild a JSON string array from a position-ordered join table.
-fn join_names_json(conn: &Connection, table: &str, track_key: &str) -> Result<String, DbError> {
-    // table is a static identifier from this module only — not user input.
-    let sql = format!("SELECT name FROM {table} WHERE track_key = ?1 ORDER BY position");
+fn join_reject_json(conn: &Connection, table: &str, col: &str, track_key: &str) -> Result<String, DbError> {
+    // table/col are static identifiers from this module only.
+    let sql = format!("SELECT {col} FROM {table} WHERE track_key = ?1 ORDER BY {col}");
     let mut stmt = conn.prepare(&sql)?;
     let names: Vec<String> = stmt
         .query_map(params![track_key], |r| r.get::<_, String>(0))?
@@ -213,7 +217,6 @@ fn parse_name_list(json: &str) -> Vec<String> {
     serde_json::from_str::<Vec<String>>(json).unwrap_or_default()
 }
 
-/// Replace join-table rows for one track (artists or genres).
 fn replace_name_join(
     conn: &Connection,
     table: &str,
@@ -229,16 +232,36 @@ fn replace_name_join(
             continue;
         }
         conn.execute(
-            &format!(
-                "INSERT INTO {table} (track_key, position, name) VALUES (?1, ?2, ?3)"
-            ),
+            &format!("INSERT INTO {table} (track_key, position, name) VALUES (?1, ?2, ?3)"),
             params![track_key, i as i64, name],
         )?;
     }
     Ok(())
 }
 
-/// Ensure the primary display album exists in the catalog + membership.
+fn replace_reject_join(
+    conn: &Connection,
+    table: &str,
+    col: &str,
+    track_key: &str,
+    values: &[String],
+) -> Result<(), DbError> {
+    conn.execute(
+        &format!("DELETE FROM {table} WHERE track_key = ?1"),
+        params![track_key],
+    )?;
+    for v in values {
+        if v.trim().is_empty() {
+            continue;
+        }
+        conn.execute(
+            &format!("INSERT OR IGNORE INTO {table} (track_key, {col}) VALUES (?1, ?2)"),
+            params![track_key, v],
+        )?;
+    }
+    Ok(())
+}
+
 fn upsert_primary_album(
     conn: &Connection,
     track_key: &str,
@@ -254,7 +277,6 @@ fn upsert_primary_album(
         return Ok(());
     }
     let artist_n = artist.trim();
-    // Same display name under one artist collapses to one album_key.
     let album_key = if artist_n.is_empty() {
         name.to_lowercase()
     } else {
@@ -270,7 +292,6 @@ fn upsert_primary_album(
          ON CONFLICT(track_key, album_key) DO UPDATE SET is_primary = 1",
         params![track_key, album_key],
     )?;
-    // Only one primary per track.
     conn.execute(
         "UPDATE track_albums SET is_primary = 0
          WHERE track_key = ?1 AND album_key != ?2 AND is_primary = 1",
@@ -279,17 +300,66 @@ fn upsert_primary_album(
     Ok(())
 }
 
-/// Upsert one metadata row (FTS + artist/genre/album joins; JSON list cols unused).
+fn hydrate_joins(conn: &Connection, m: &mut TrackMetadataRow) -> Result<(), DbError> {
+    m.artists_json = join_names_json(conn, "track_artists", &m.track_key)?;
+    m.genres_json = join_names_json(conn, "track_genres", &m.track_key)?;
+    m.album_rejected_names_json = join_reject_json(
+        conn,
+        "track_album_rejects",
+        "name",
+        &m.track_key,
+    )?;
+    m.artwork_rejected_urls_json = join_reject_json(
+        conn,
+        "track_artwork_rejects",
+        "url",
+        &m.track_key,
+    )?;
+    let names = parse_name_list(&m.album_rejected_names_json);
+    m.album_rejected = !names.is_empty();
+    m.album_rejected_name = names.last().cloned();
+    m.artwork_rejected = !parse_name_list(&m.artwork_rejected_urls_json).is_empty();
+    Ok(())
+}
+
+pub fn get_track_metadata(
+    conn: &Connection,
+    track_key: &str,
+) -> Result<Option<TrackMetadataRow>, DbError> {
+    let sql = format!("SELECT {TRACK_METADATA_COLS} FROM track_metadata WHERE track_key = ?1");
+    let mut row = conn
+        .query_row(&sql, params![track_key], track_metadata_from_row)
+        .optional()?;
+    if let Some(m) = row.as_mut() {
+        hydrate_joins(conn, m)?;
+    }
+    Ok(row)
+}
+
+/// Upsert 1:1 scalars + replace artist/genre/album/reject joins.
 pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(), DbError> {
     let artists = parse_name_list(&m.artists_json);
     let genres = parse_name_list(&m.genres_json);
+    let album_bans = {
+        let mut v = parse_name_list(&m.album_rejected_names_json);
+        if let Some(n) = m.album_rejected_name.as_ref().map(|s| s.trim().to_string()) {
+            if !n.is_empty() && !v.iter().any(|x| x.eq_ignore_ascii_case(&n)) {
+                v.push(n);
+            }
+        }
+        if m.album_rejected && v.is_empty() {
+            // legacy boolean without name — nothing to ban
+        }
+        v
+    };
+    let art_bans = parse_name_list(&m.artwork_rejected_urls_json);
+
     conn.execute(
         "INSERT INTO track_metadata (
-            track_key, isrc, title, artist, artists_json, multi_artist,
-            album, artwork_url, artwork_provider, album_rejected, album_rejected_name,
-            album_locked, artwork_rejected, lyrics, genres_json, year,
-            is_thai, thai_source_url, fetched_at
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
+            track_key, isrc, title, artist, multi_artist,
+            album, artwork_url, artwork_provider, album_locked, lyrics,
+            year, is_thai, thai_source_url, fetched_at
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
          ON CONFLICT(track_key) DO UPDATE SET
             isrc = excluded.isrc,
             title = excluded.title,
@@ -298,10 +368,7 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
             album = excluded.album,
             artwork_url = excluded.artwork_url,
             artwork_provider = excluded.artwork_provider,
-            album_rejected = excluded.album_rejected,
-            album_rejected_name = excluded.album_rejected_name,
             album_locked = excluded.album_locked,
-            artwork_rejected = excluded.artwork_rejected,
             lyrics = excluded.lyrics,
             year = excluded.year,
             is_thai = excluded.is_thai,
@@ -312,17 +379,12 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
             m.isrc,
             m.title,
             m.artist,
-            "[]", // normalized away — see track_artists
             m.multi_artist as i64,
             m.album,
             m.artwork_url,
             m.artwork_provider,
-            m.album_rejected as i64,
-            m.album_rejected_name,
             m.album_locked as i64,
-            m.artwork_rejected as i64,
             m.lyrics,
-            "[]", // normalized away — see track_genres
             m.year,
             m.is_thai as i64,
             m.thai_source_url,
@@ -331,42 +393,16 @@ pub fn put_track_metadata(conn: &Connection, m: &TrackMetadataRow) -> Result<(),
     )?;
     replace_name_join(conn, "track_artists", &m.track_key, &artists)?;
     replace_name_join(conn, "track_genres", &m.track_key, &genres)?;
+    replace_reject_join(conn, "track_album_rejects", "name", &m.track_key, &album_bans)?;
+    replace_reject_join(conn, "track_artwork_rejects", "url", &m.track_key, &art_bans)?;
     upsert_primary_album(conn, &m.track_key, &m.album, &m.artist)?;
     Ok(())
 }
 
-/// Split legacy artists_json/genres_json columns into join tables (one-shot).
-/// Idempotent: only rows that still carry non-empty list JSON.
-pub fn split_metadata_json_lists(conn: &Connection) -> Result<usize, DbError> {
-    let mut stmt = conn.prepare(
-        "SELECT track_key, artists_json, genres_json, album, artist
-         FROM track_metadata
-         WHERE artists_json NOT IN ('[]', '')
-            OR genres_json NOT IN ('[]', '')",
-    )?;
-    let rows: Vec<(String, String, String, String, String)> = stmt
-        .query_map([], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-        })?
-        .collect::<Result<_, _>>()?;
-    let mut n = 0;
-    for (key, artists_json, genres_json, album, artist) in rows {
-        if artists_json != "[]" && !artists_json.is_empty() {
-            replace_name_join(conn, "track_artists", &key, &parse_name_list(&artists_json))?;
-        }
-        if genres_json != "[]" && !genres_json.is_empty() {
-            replace_name_join(conn, "track_genres", &key, &parse_name_list(&genres_json))?;
-        }
-        if !album.trim().is_empty() {
-            upsert_primary_album(conn, &key, &album, &artist)?;
-        }
-        conn.execute(
-            "UPDATE track_metadata SET artists_json = '[]', genres_json = '[]' WHERE track_key = ?1",
-            params![key],
-        )?;
-        n += 1;
-    }
-    Ok(n)
+/// No-op kept for migrate_to_latest callers — legacy JSON list columns are
+/// gone from the schema; joins are written only via put_track_metadata.
+pub fn split_metadata_json_lists(_conn: &Connection) -> Result<usize, DbError> {
+    Ok(0)
 }
 
 pub fn delete_track_metadata(conn: &Connection, track_key: &str) -> Result<bool, DbError> {
@@ -374,7 +410,7 @@ pub fn delete_track_metadata(conn: &Connection, track_key: &str) -> Result<bool,
     Ok(n > 0)
 }
 
-/// Every metadata row ordered by track key (artists/genres joined in).
+/// Every metadata row ordered by track key (joins hydrated).
 pub fn list_track_metadata(conn: &Connection) -> Result<Vec<TrackMetadataRow>, DbError> {
     let sql = format!("SELECT {TRACK_METADATA_COLS} FROM track_metadata ORDER BY track_key");
     let mut stmt = conn.prepare(&sql)?;
@@ -382,8 +418,7 @@ pub fn list_track_metadata(conn: &Connection) -> Result<Vec<TrackMetadataRow>, D
     let mut out = Vec::new();
     for row in rows {
         let mut m = row?;
-        m.artists_json = join_names_json(conn, "track_artists", &m.track_key)?;
-        m.genres_json = join_names_json(conn, "track_genres", &m.track_key)?;
+        hydrate_joins(conn, &mut m)?;
         out.push(m);
     }
     Ok(out)
@@ -1200,8 +1235,10 @@ mod tests {
             artwork_provider: Some("coverartarchive".into()),
             album_rejected: false,
             album_rejected_name: None,
+            album_rejected_names_json: "[]".into(),
             album_locked: true,
             artwork_rejected: false,
+            artwork_rejected_urls_json: "[]".into(),
             lyrics: Some("Is this the real life?".into()),
             genres_json: r#"["rock","opera"]"#.into(),
             year: Some(1975),

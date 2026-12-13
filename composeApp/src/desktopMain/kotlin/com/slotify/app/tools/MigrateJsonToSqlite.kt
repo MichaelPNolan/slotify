@@ -191,12 +191,10 @@ fun main(args: Array<String>) {
             c.prepareStatement(
                 """
                 INSERT INTO playlist_tracks (
-                  playlist_id, position, remote_id, remote_uri, remote_name,
-                  remote_artists_json, remote_album, remote_duration_ms, remote_isrc,
-                  remote_track_number, remote_disc_number, remote_explicit,
-                  match_local_id, match_confidence, match_is_manual, mark,
-                  fingerprint_size_bytes, fingerprint_head, fingerprint_tail
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  playlist_id, position, title, artist, album,
+                  duration_ms, isrc, track_number, disc_number, explicit,
+                  local_path, match_confidence, match_is_manual, mark
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """.trimIndent(),
             ).use { psTr ->
                 c.prepareStatement(
@@ -220,35 +218,22 @@ fun main(args: Array<String>) {
                             val r = row.remote
                             psTr.setString(1, pl.id)
                             psTr.setInt(2, pos)
-                            psTr.setString(3, r.id)
-                            psTr.setString(4, r.uri)
-                            psTr.setString(5, r.name)
-                            psTr.setString(6, json.encodeToString(r.artists))
-                            psTr.setString(7, r.albumName)
+                            psTr.setString(3, r.name)
+                            psTr.setString(4, r.artistNames.ifBlank { null })
+                            psTr.setString(5, r.albumName)
                             val rDurationMs = r.durationMs
-                            if (rDurationMs != null) psTr.setLong(8, rDurationMs) else psTr.setNull(8, java.sql.Types.BIGINT)
-                            psTr.setString(9, r.isrc)
+                            if (rDurationMs != null) psTr.setLong(6, rDurationMs) else psTr.setNull(6, java.sql.Types.BIGINT)
+                            psTr.setString(7, r.isrc)
                             val rTrackNumber = r.trackNumber
-                            if (rTrackNumber != null) psTr.setInt(10, rTrackNumber) else psTr.setNull(10, java.sql.Types.INTEGER)
+                            if (rTrackNumber != null) psTr.setInt(8, rTrackNumber) else psTr.setNull(8, java.sql.Types.INTEGER)
                             val rDiscNumber = r.discNumber
-                            if (rDiscNumber != null) psTr.setInt(11, rDiscNumber) else psTr.setNull(11, java.sql.Types.INTEGER)
-                            psTr.setInt(12, if (r.explicit) 1 else 0)
+                            if (rDiscNumber != null) psTr.setInt(9, rDiscNumber) else psTr.setNull(9, java.sql.Types.INTEGER)
+                            psTr.setInt(10, if (r.explicit) 1 else 0)
                             val match = row.match
-                            val localId = match?.local?.filePath?.let { pathToId[it] }
-                            if (localId != null) psTr.setInt(13, localId) else psTr.setNull(13, java.sql.Types.INTEGER)
-                            if (match != null) psTr.setDouble(14, match.confidence) else psTr.setNull(14, java.sql.Types.DOUBLE)
-                            psTr.setInt(15, if (row.match?.isManual == true) 1 else 0)
-                            psTr.setString(16, row.mark?.name)
-                            val fp = row.fingerprint
-                            if (fp != null) {
-                                psTr.setLong(17, fp.sizeBytes)
-                                psTr.setString(18, fp.headHash)
-                                psTr.setString(19, fp.tailHash)
-                            } else {
-                                psTr.setNull(17, java.sql.Types.BIGINT)
-                                psTr.setNull(18, java.sql.Types.VARCHAR)
-                                psTr.setNull(19, java.sql.Types.VARCHAR)
-                            }
+                            psTr.setString(11, match?.local?.filePath)
+                            if (match != null) psTr.setDouble(12, match.confidence) else psTr.setNull(12, java.sql.Types.DOUBLE)
+                            psTr.setInt(13, if (row.match?.isManual == true) 1 else 0)
+                            psTr.setString(14, row.mark?.name)
                             psTr.executeUpdate()
                             trackRowCount++
                         }
@@ -292,10 +277,9 @@ fun main(args: Array<String>) {
             """
             INSERT OR REPLACE INTO track_metadata (
               track_key, isrc, title, artist, multi_artist, album,
-              artwork_url, artwork_provider, album_rejected, album_rejected_name,
-              album_locked, artwork_rejected, lyrics, year,
+              artwork_url, artwork_provider, album_locked, lyrics, year,
               is_thai, thai_source_url, fetched_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """.trimIndent(),
         ).use { psMeta ->
             c.prepareStatement(
@@ -326,16 +310,13 @@ fun main(args: Array<String>) {
                                     psMeta.setString(6, m.album)
                                     psMeta.setString(7, m.artworkUrl)
                                     psMeta.setString(8, m.artworkProvider)
-                                    psMeta.setInt(9, if (m.albumRejected) 1 else 0)
-                                    psMeta.setString(10, m.albumRejectedName)
-                                    psMeta.setInt(11, if (m.albumLocked) 1 else 0)
-                                    psMeta.setInt(12, if (m.artworkRejected) 1 else 0)
-                                    psMeta.setString(13, m.lyrics)
+                                    psMeta.setInt(9, if (m.albumLocked) 1 else 0)
+                                    psMeta.setString(10, m.lyrics)
                                     val year = m.year
-                                    if (year != null) psMeta.setInt(14, year) else psMeta.setNull(14, java.sql.Types.INTEGER)
-                                    psMeta.setInt(15, if (m.isThai) 1 else 0)
-                                    psMeta.setString(16, m.thaiSourceUrl)
-                                    psMeta.setLong(17, m.fetchedAtEpochMs)
+                                    if (year != null) psMeta.setInt(11, year) else psMeta.setNull(11, java.sql.Types.INTEGER)
+                                    psMeta.setInt(12, if (m.isThai) 1 else 0)
+                                    psMeta.setString(13, m.thaiSourceUrl)
+                                    psMeta.setLong(14, m.fetchedAtEpochMs)
                                     psMeta.executeUpdate()
                                     metaCount++
 
@@ -371,6 +352,27 @@ fun main(args: Array<String>) {
                                         psTa.setString(2, albumKey)
                                         psTa.executeUpdate()
                                         albumRows++
+                                    }
+                                    val albumBans = (m.albumRejectedNames + listOfNotNull(m.albumRejectedName))
+                                        .map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                                    for (ban in albumBans) {
+                                        c.prepareStatement(
+                                            "INSERT OR IGNORE INTO track_album_rejects (track_key, name) VALUES (?,?)",
+                                        ).use { psBr ->
+                                            psBr.setString(1, m.trackKey)
+                                            psBr.setString(2, ban)
+                                            psBr.executeUpdate()
+                                        }
+                                    }
+                                    for (url in m.artworkRejectedUrls) {
+                                        if (url.isBlank()) continue
+                                        c.prepareStatement(
+                                            "INSERT OR IGNORE INTO track_artwork_rejects (track_key, url) VALUES (?,?)",
+                                        ).use { psBu ->
+                                            psBu.setString(1, m.trackKey)
+                                            psBu.setString(2, url)
+                                            psBu.executeUpdate()
+                                        }
                                     }
                                 }
                             }
@@ -646,7 +648,7 @@ fun main(args: Array<String>) {
                     }
                 }
                 st.executeQuery(
-                    "SELECT COUNT(*) FROM track_metadata WHERE album_locked=1 OR artwork_rejected=1 OR album_rejected=1",
+                    "SELECT COUNT(*) FROM track_metadata WHERE album_locked=1",
                 ).use { rs ->
                     rs.next()
                     println("  curated flags (lock/reject) = ${rs.getInt(1)}")
