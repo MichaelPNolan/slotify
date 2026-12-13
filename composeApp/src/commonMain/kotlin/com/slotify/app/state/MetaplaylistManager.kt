@@ -394,8 +394,12 @@ class MetaplaylistManager(
 
     fun stopLoudness() {
         loudnessJob?.cancel()
-        loudnessJob = null
+        // Keep the Job reference until `isCompleted` so graceful shutdown can
+        // wait for the current FFmpeg decode (do not null here).
     }
+
+    /** True while the MetaPlay loudness job is running or still cancelling. */
+    fun loudnessDraining(): Boolean = loudnessJob?.let { !it.isCompleted } == true
 
     /** First track for audio-first seed; null when nothing playable. */
     fun firstTrack(

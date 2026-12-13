@@ -1183,8 +1183,11 @@ private val metaplayManager: MetaplaylistManager by lazy {
         scope.launch {
             while (isActive) {
                 delay(1_000)
-                // Keep Radio prep alive even if the job completed/cancelled quietly.
-                if (playback.isRadioModeValue && playback.radioLookaheadActive() != true) {
+                // Keep queue loudness prep alive even if the job completed/cancelled
+                // quietly — Radio **or** an active playlist (linear/shuffle).
+                if ((playback.isRadioModeValue || playback.activePlaylistIdValue != null) &&
+                    playback.radioLookaheadActive() != true
+                ) {
                     playback.kickRadioLookaheadPublic()
                 }
                 val snap = player.snapshot.value
@@ -2682,13 +2685,16 @@ private val metaplayManager: MetaplaylistManager by lazy {
 
     private fun activeBackgroundJobCount(): Int {
         var n = 0
+        // !isCompleted: after cancel() isActive flips false while FFmpeg/enrich
+        // may still be finishing the current item — shutdown must wait on those.
         if (trackPanel.metadataBatchActive()) n++
         if (youtubeFetch.batchRunning.value) n++
         if (trackCuration.albumSearchActive()) n++
         if (browseArt.artistLookupActive()) n++
-        if (loudnessJob?.isActive == true) n++
-        if (waveformJob?.isActive == true) n++
+        if (loudnessJob?.let { !it.isCompleted } == true) n++
+        if (waveformJob?.let { !it.isCompleted } == true) n++
         if (playback.backgroundAnalysisActive()) n++
+        if (metaplayManager.loudnessDraining()) n++
         return n
     }
 

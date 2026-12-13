@@ -53,14 +53,17 @@ class TrackPanelService(
     val metadataBatchStatus: StateFlow<String?> = _metadataBatchStatus.asStateFlow()
     private var metadataBatchJob: Job? = null
 
-    /** True while a playlist/member metadata batch is in flight. */
-    fun metadataBatchActive(): Boolean = metadataBatchJob?.isActive == true
+    /** True while a metadata batch is running or still cancelling (`!isCompleted`). */
+    fun metadataBatchActive(): Boolean = metadataBatchJob?.let { !it.isCompleted } == true
 
     /** Cooperative stop for graceful shutdown (cancels after current item). */
     fun stopMetadataBatch() {
         metadataBatchJob?.cancel()
         _metadataBatchStatus.value = null
     }
+
+    /** Job still winding down after cancel — shutdown waits on this. */
+    fun metadataBatchJobOrNull(): Job? = metadataBatchJob?.takeIf { !it.isCompleted }
 
     /** Same key TrackInfoPanel uses for a library file (file tags → synthetic remote). */
     fun panelTrackKey(track: LocalTrack): String = Matcher.trackKey(panelRow(track).remote)

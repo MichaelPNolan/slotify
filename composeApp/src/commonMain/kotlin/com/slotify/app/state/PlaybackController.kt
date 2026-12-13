@@ -740,20 +740,23 @@ class PlaybackController(
     }
 
     /**
-     * Radio prep worker: keep filling the next [RADIO_LOOKAHEAD] tracks with
-     * loudness (then light metadata). Stays alive for the whole Radio session.
+     * Queue loudness prep worker: keep filling the next [RADIO_LOOKAHEAD] tracks
+     * with loudness (then light metadata). Runs for **Radio** and for an
+     * **active playlist** (linear/shuffle) — same window policy.
      *
      * Policy: one bad file → count and **move to the next file immediately**;
      * after [RADIO_MAX_PATH_FAILS] hard-skip that path only. Never abort the
      * window; the watchdog restarts this job if it dies or stalls.
      */
     private fun kickRadioLookahead() {
-        if (!_isRadioMode.value || !supportsLoudnessBalance()) return
+        val playlistActive = _activePlaylistId.value != null
+        if (!_isRadioMode.value && !playlistActive) return
+        if (!supportsLoudnessBalance()) return
         if (radioLookaheadJob?.isActive == true) return
-        // IO: FFmpeg decode + loudness.json persist must never share Main
+        // IO: FFmpeg decode + loudness persist must never share Main
         // (or starve Default while the player/UI need CPU).
         radioLookaheadJob = scope.launch(Dispatchers.IO) {
-            while (isActive && _isRadioMode.value) {
+            while (isActive && (_isRadioMode.value || _activePlaylistId.value != null)) {
                 try {
                     // Upcoming only — never analyse the playing track first
                     // (play must not wait on ffmpeg). Each next song has a full
@@ -777,27 +780,32 @@ class PlaybackController(
                         return radioProgressLabel(n, windowPaths.size)
                     }
 
+                    // Status line only for Radio (VolumeControl gates on isRadio);
+                    // playlist play analyses silently — chips appear via revision.
+                    fun setStatus(s: String?) {
+                        if (_isRadioMode.value) _radioLoudnessStatus.value = s
+                    }
+
                     if (todo.isEmpty()) {
                         // Empty window = queue not filled yet — not “0/0 ready”.
                         if (windowPaths.isEmpty()) {
-                            _radioLoudnessStatus.value = "Radio · preparing Up Next…"
+                            setStatus("Radio · preparing Up Next…")
                             delay(250L)
                             continue
                         }
-                        _radioLoudnessStatus.value = "Radio loudness ready · ${progress()}"
+                        setStatus("Radio loudness ready · ${progress()}")
                         delay(RADIO_LOOKAHEAD_IDLE_MS)
                         continue
                     }
 
                     var progressed = false
                     for (path in todo) {
-                        if (!_isRadioMode.value || !isActive) break
+                        if ((!_isRadioMode.value && _activePlaylistId.value == null) || !isActive) break
                         if (path in radioSkipPaths) continue
                         if (host.loudnessStore.track(path) != null) continue
 
                         val name = path.substringAfterLast('/')
-                        _radioLoudnessStatus.value =
-                            "Analysing loudness · $name · ${progress()}"
+                        setStatus("Analysing loudness · $name · ${progress()}")
 
                         // Direct call (same path that produced chips before).
                         val r = runCatching { analyseFileLoudness(path) }.getOrNull()
@@ -805,8 +813,7 @@ class PlaybackController(
                             // Fail → next track now; hard-skip only after N tries.
                             if (radioNotePathFailure(radioPathFails, path)) {
                                 radioSkipPaths += path
-                                _radioLoudnessStatus.value =
-                                    "Skipped $name · ${progress()}"
+                                setStatus("Skipped $name · ${progress()}")
                             }
                             continue
                         }
@@ -833,14 +840,13 @@ class PlaybackController(
                         delay(LOUDNESS_ANALYSE_GAP_MS)
                     }
 
-                    if (!_isRadioMode.value) break
+                    if (!_isRadioMode.value && _activePlaylistId.value == null) break
 
                     // Loudness window full → fill one missing metadata row per idle tick.
                     if (!progressed && todo.all { host.loudnessStore.track(it) != null || it in radioSkipPaths }) {
                         val metaTarget = windowPaths.firstOrNull { p -> pathNeedsRadioMeta(p) }
-                        if (metaTarget != null) {
-                            _radioLoudnessStatus.value =
-                                "Radio metadata · ${metaTarget.substringAfterLast('/')} · ${progress()}"
+                        if (metaTarget != null && _isRadioMode.value) {
+                            setStatus("Radio metadata · ${metaTarget.substringAfterLast('/')} · ${progress()}")
                             fetchRadioMeta(metaTarget)
                         }
                     }
@@ -925,15 +931,24 @@ class PlaybackController(
         }
     }
 
-    /** True while list loudness backfill or radio lookahead is running. */
+    /**
+     * True while list loudness backfill or queue lookahead is running **or
+     * cancelling** — after `cancel()`, `isActive` is false immediately but the
+     * job may still be finishing the current FFmpeg decode (`!isCompleted`).
+     */
     fun backgroundAnalysisActive(): Boolean =
-        ensureLoudnessJob?.isActive == true || radioLookaheadJob?.isActive == true
+        ensureLoudnessJob?.let { !it.isCompleted } == true ||
+            radioLookaheadJob?.let { !it.isCompleted } == true
 
     /** Cooperative stop for graceful shutdown. */
     fun stopBackgroundAnalysis() {
         ensureLoudnessJob?.cancel()
         radioLookaheadJob?.cancel()
     }
+
+    /** Jobs that may still be winding down after cancel (for shutdown wait). */
+    fun backgroundAnalysisJobs(): List<Job> =
+        listOfNotNull(ensureLoudnessJob, radioLookaheadJob).filter { !it.isCompleted }
 
     /** Play the local library starting at [fromIndex] (search-filtered view passes its own index).
      *  [enableRadio=false] plays a non-Radio queue (album-as-playlist) without lookahead. */

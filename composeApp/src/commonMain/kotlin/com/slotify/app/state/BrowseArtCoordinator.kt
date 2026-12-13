@@ -71,8 +71,8 @@ class BrowseArtCoordinator(
     /** Bumped when a new explicit lookup replaces an in-flight one. */
     private var artistLookupGen = 0
 
-    /** True while an artist photo/bio lookup is in flight. */
-    fun artistLookupActive(): Boolean = artistLookupJob?.isActive == true
+    /** True while an artist photo/bio lookup is running or still cancelling. */
+    fun artistLookupActive(): Boolean = artistLookupJob?.let { !it.isCompleted } == true
 
     /** Cooperative stop for graceful shutdown. */
     fun stopArtistLookup() {
