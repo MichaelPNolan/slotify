@@ -35,11 +35,14 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -239,15 +242,17 @@ fun LibraryScreen(state: AppCoordinator) {
         browseReady = true
     }
 
-    // Immediate pass when the library set changes (first paint after scan/load).
-    LaunchedEffect(base, browseArtRev) {
+    // First paint only when the library *set* changes (scan/load).
+    LaunchedEffect(base) {
         rebuildBrowse()
     }
-    // Later JSON edits: settle first so a seed/enrich batch bump doesn’t
-    // restart this mid-flight (that left Artists empty for tens of seconds).
-    LaunchedEffect(metaRev) {
-        if (scanActive || !browseReady) return@LaunchedEffect
-        delay(400)
+    // Metadata + browse-art edits: ONE debounced rebuild. Album find bumps
+    // both putMeta and ensureAlbumArt — dual immediate rebuilds froze the
+    // artist/album view (N+1 SQL per track × twice).
+    LaunchedEffect(browseArtRev, metaRev) {
+        if (!browseReady) return@LaunchedEffect
+        if (scanActive) return@LaunchedEffect
+        delay(500)
         if (scanActive) return@LaunchedEffect
         rebuildBrowse()
     }
@@ -598,20 +603,28 @@ fun LibraryScreen(state: AppCoordinator) {
                             }
                             var showSetAlbum by remember { mutableStateOf(false) }
                             var showAlbumMeta by remember { mutableStateOf(false) }
-                            LaunchedEffect(artist, albumName, browseArtRev, metaRev) {
-                                state.ensureAlbumArt(artist, albumName, all)
-                                state.ensureLibraryTracksMeta(all)
-                                state.ensureArtistLookup(artist)
-                                // Fill loudness chips for this album (skip-if-analysed).
-                                state.ensureLoudnessForTracks(all)
+                            // Debounce: only after the album view is stable, and
+                            // never re-key on browseArtRev (that restarted every
+                            // auto-fetch on the Main thread when any lookup landed).
+                            // Loudness is playback-only (dynamic balance / Up Next) —
+                            // never analyse FFmpeg from the album/metadata view (ANR).
+                            LaunchedEffect(artist, albumName, metaRev) {
+                                delay(400)
+                                withContext(Dispatchers.IO) {
+                                    state.ensureAlbumArt(artist, albumName, all)
+                                    state.ensureLibraryTracksMeta(all)
+                                    state.ensureArtistLookup(artist)
+                                }
                             }
                             Column(Modifier.fillMaxSize()) {
+                                // Track info open → one-line header so panel + list share space.
                                 AlbumHeader(
                                     artist = artist,
                                     album = albumName,
                                     artUrl = artUrl,
                                     artistPhotoUrl = artistPhoto,
                                     artistBio = artistBio,
+                                    compact = infoTrack != null,
                                     onBackToArtist = {
                                         query = ""
                                         selectedAlbum = null
@@ -686,7 +699,10 @@ fun LibraryScreen(state: AppCoordinator) {
                             // Key only on artist — keying browseArtRev restarted this
                             // after every fetch and wiped the status line immediately.
                             LaunchedEffect(artistName) {
-                                state.ensureArtistLookup(artistName)
+                                delay(300)
+                                withContext(Dispatchers.IO) {
+                                    state.ensureArtistLookup(artistName)
+                                }
                             }
                             val albums = remember(group, query) {
                                 if (query.isBlank()) group.albums
@@ -2116,8 +2132,14 @@ private fun ArtistList(
         ) {
             items(artists, key = { it.name }) { artist ->
                 val artUrl = state.artistPhotoUrl(artist.name)
-                LaunchedEffect(artist.name, browseArtRev) {
-                    state.ensureArtistPhoto(artist.name)
+                // Scroll debounce: only artists that stay composed fire a lookup.
+                // Do NOT key on browseArtRev — one finished fetch used to restart
+                // every visible row’s network pull on Main.
+                LaunchedEffect(artist.name) {
+                    delay(500)
+                    withContext(Dispatchers.IO) {
+                        state.ensureArtistPhoto(artist.name)
+                    }
                 }
                 Row(
                     modifier = Modifier
@@ -2181,109 +2203,170 @@ private fun ArtistHeader(
     onFindPhoto: () -> Unit = onLookup,
     onPickLibraryPhoto: () -> Unit = {},
     onRename: () -> Unit = {},
-    /** Clear a wrong bio (full-bio dialog only — no extra header button). */
+    /** Clear a wrong bio — always available from the ⋮ menu (and full-bio dialog). */
     onRejectBio: () -> Unit = {},
 ) {
     var showFullBio by remember(name, bio) { mutableStateOf(false) }
-    // More room for bio text; smaller photo so the text column isn’t squeezed.
-    // Status (source / Last.fm Pro hints) only while looking up — not while reading.
+    var menuOpen by remember(name) { mutableStateOf(false) }
     val bioPresent = !bio.isNullOrBlank()
-    Row(
+    val photoPresent = artUrl != null
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .height(240.dp)
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.Top,
     ) {
-        BrowseArtImage(
-            url = artUrl,
-            contentDescription = "Photo of $name",
-            placeholder = BrowseArtPlaceholder.Artist,
-            modifier = Modifier.size(128.dp),
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            // Photo + actions stacked on the left (under the picture).
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                BrowseArtImage(
+                    url = artUrl,
+                    contentDescription = "Photo of $name",
+                    placeholder = BrowseArtPlaceholder.Artist,
+                    modifier = Modifier.size(128.dp),
+                )
+                Box {
+                    IconButton(
+                        onClick = { menuOpen = true },
+                        enabled = !lookingUp,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Artist actions",
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        when {
+                            lookingUp -> DropdownMenuItem(
+                                text = { Text("Looking up…") },
+                                onClick = { menuOpen = false },
+                                enabled = false,
+                            )
+                            !photoPresent && !bioPresent -> DropdownMenuItem(
+                                text = { Text("Look up artist info") },
+                                onClick = {
+                                    menuOpen = false
+                                    onLookup()
+                                },
+                            )
+                            !photoPresent -> {
+                                DropdownMenuItem(
+                                    text = { Text("Find photo") },
+                                    onClick = {
+                                        menuOpen = false
+                                        onFindPhoto()
+                                    },
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Find other bio") },
+                                    onClick = {
+                                        menuOpen = false
+                                        onLookup()
+                                    },
+                                )
+                            }
+                            !bioPresent -> DropdownMenuItem(
+                                text = { Text("Find bio") },
+                                onClick = {
+                                    menuOpen = false
+                                    onLookup()
+                                },
+                            )
+                            else -> DropdownMenuItem(
+                                text = { Text("Find other bio") },
+                                onClick = {
+                                    menuOpen = false
+                                    onLookup()
+                                },
+                            )
+                        }
+                        if (photoPresent) {
+                            DropdownMenuItem(
+                                text = { Text("Find photo") },
+                                onClick = {
+                                    menuOpen = false
+                                    onFindPhoto()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(if (photoPresent) "Change photo…" else "From library…")
+                            },
+                            onClick = {
+                                menuOpen = false
+                                onPickLibraryPhoto()
+                            },
+                        )
+                        if (bioPresent) {
+                            DropdownMenuItem(
+                                text = { Text("Reject bio") },
+                                onClick = {
+                                    menuOpen = false
+                                    onRejectBio()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text("Rename artist") },
+                            onClick = {
+                                menuOpen = false
+                                onRename()
+                            },
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     name,
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
                 )
-                // Explicit label + icon — icon-only was easy to miss / hit-test thin.
-                TextButton(onClick = onRename) {
-                    Icon(
-                        Icons.Default.Edit,
-                        contentDescription = "Rename artist",
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("Rename", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            Text(
-                text = "$trackCount track(s) · $albumCount album(s)",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            // Progress + outcome line — keep visible after Find other bio so the
-            // click has an obvious response (was only shown while lookingUp,
-            // so a same-source result looked like a dead button).
-            if (status != null) {
                 Text(
-                    text = status,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                when {
-                    lookingUp -> TextButton(onClick = {}, enabled = false) {
-                        Text("Looking up…", style = MaterialTheme.typography.labelMedium)
-                    }
-                    artUrl == null && !bioPresent -> TextButton(onClick = onLookup) {
-                        Text("Look up artist info", style = MaterialTheme.typography.labelMedium)
-                    }
-                    artUrl == null && bioPresent -> {
-                        TextButton(onClick = onFindPhoto) {
-                            Text("Find photo", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(onClick = onLookup) {
-                            Text("Find other bio", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    artUrl != null && !bioPresent -> TextButton(onClick = onLookup) {
-                        Text("Find bio", style = MaterialTheme.typography.labelMedium)
-                    }
-                    else -> TextButton(onClick = onLookup) {
-                        Text("Find other bio", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (artUrl == null && bioPresent) {
-                    TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
-                        Text("From library…", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                if (artUrl != null) {
-                    TextButton(onClick = onPickLibraryPhoto, enabled = !lookingUp) {
-                        Text("Change photo…", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-            if (bioPresent) {
-                Text(
-                    text = bio,
+                    text = "$trackCount track(s) · $albumCount album(s)",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 8,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .clickable { showFullBio = true },
                 )
+                // Progress + outcome line — keep visible after Find other bio so the
+                // click has an obvious response (was only shown while lookingUp,
+                // so a same-source result looked like a dead button).
+                if (status != null) {
+                    Text(
+                        text = status,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (bioPresent) {
+                    Text(
+                        text = bio,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 10,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(top = 4.dp)
+                            .clickable { showFullBio = true },
+                    )
+                } else if (!lookingUp) {
+                    Text(
+                        text = "No bio yet — use ⋮ for lookup options",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    )
+                }
             }
         }
     }
@@ -2304,7 +2387,6 @@ private fun ArtistHeader(
                     )
                 }
             },
-            // Extra actions live here so the header stays one row of buttons.
             confirmButton = {
                 TextButton(onClick = { showFullBio = false }) { Text("Close") }
             },
@@ -2420,8 +2502,12 @@ private fun AlbumList(
         ) {
             items(albums, key = { it.name }) { album ->
                 val artUrl = state.albumArtUrl(artist, album.name)
-                LaunchedEffect(artist, album.name, browseArtRev) {
-                    state.ensureAlbumArt(artist, album.name, album.tracks)
+                // Same scroll debounce as artists — no browseArtRev re-fire.
+                LaunchedEffect(artist, album.name) {
+                    delay(500)
+                    withContext(Dispatchers.IO) {
+                        state.ensureAlbumArt(artist, album.name, album.tracks)
+                    }
                 }
                 Row(
                     modifier = Modifier
@@ -2481,8 +2567,67 @@ private fun AlbumHeader(
     setAlbumEnabled: Boolean = false,
     onSetAlbum: () -> Unit = {},
     onAlbumMeta: () -> Unit = {},
+    /** True while TrackInfoPanel is open — single-line bar only (no bio/cover band). */
+    compact: Boolean = false,
 ) {
-    // 200dp band: left = album identity; right half = artist photo + bio.
+    if (compact) {
+        // One line: back · small cover · album — artist. No bio/photo/Set Album.
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(
+                onClick = onBackToArtist,
+                modifier = Modifier.size(36.dp),
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back to artist",
+                )
+            }
+            BrowseArtImage(
+                url = artUrl,
+                contentDescription = null,
+                placeholder = BrowseArtPlaceholder.Album,
+                modifier = Modifier.size(32.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = album,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = artist,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(start = 8.dp)
+                    .clickable(onClick = onBackToArtist),
+            )
+            IconButton(
+                onClick = onAlbumMeta,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    Icons.Default.Info,
+                    contentDescription = "Album notes and credits",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+        return
+    }
+
+    // Full band (no info panel): left = album identity; right = artist photo + bio.
     Row(
         modifier = Modifier
             .fillMaxWidth()

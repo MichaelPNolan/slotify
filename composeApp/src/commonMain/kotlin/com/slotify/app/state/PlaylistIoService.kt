@@ -18,7 +18,6 @@ import com.slotify.app.data.readExternalTextOrNull
 import com.slotify.app.metadata.MetadataStore
 import com.slotify.app.metadata.TrackMetadataWriter
 import com.slotify.app.metadata.canonicalTrackKey
-import com.slotify.app.metadata.readDirectorySidecar
 import com.slotify.app.metadata.readArtworkCache
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.AppPlaylist
@@ -470,24 +469,17 @@ class PlaylistIoService(
             val key = Matcher.trackKey(row.remote)
             val path = row.match?.local?.filePath
             // Prefer the durable path row; fall back to bootstrap remote key.
+            // SQL + .cover.jpg only — never read directory sidecars for zip export.
             val meta = path?.let { metadataStore.get(canonicalTrackKey(it)) }
                 ?: metadataStore.get(key)
             val fpEntry = path?.let { runCatching { fingerprintsStore.entry(it) }.getOrNull() }
             val fingerprint = row.fingerprint ?: fpEntry?.fingerprint
             val loudness = path?.let { runCatching { loudnessStore.track(it) }.getOrNull() }
-            val sidecarSong = path?.let { p ->
-                val file = java.io.File(p)
-                file.parentFile?.let { dir ->
-                    runCatching { readDirectorySidecar(dir)?.songs?.get(file.name) }.getOrNull()
-                }
-            }
             val coverB64 = path?.let { p ->
                 runCatching { readArtworkCache(p) }.getOrNull()?.takeIf { it.isNotEmpty() }
                     ?.let { bytes -> java.util.Base64.getEncoder().encodeToString(bytes) }
             }
-            if (meta == null && fingerprint == null && loudness == null &&
-                sidecarSong == null && coverB64 == null
-            ) {
+            if (meta == null && fingerprint == null && loudness == null && coverB64 == null) {
                 return@forEach
             }
             extras[key] = PlaylistTrackExtra(
@@ -497,7 +489,7 @@ class PlaylistIoService(
                 fingerprint = fingerprint,
                 tags = fpEntry?.tags,
                 loudness = loudness,
-                sidecarSong = sidecarSong,
+                sidecarSong = null,
                 coverJpegBase64 = coverB64,
             )
         }

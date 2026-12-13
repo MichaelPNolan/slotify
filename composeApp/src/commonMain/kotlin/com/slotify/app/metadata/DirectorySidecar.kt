@@ -13,6 +13,29 @@ const val DIRECTORY_SIDECAR_FILE = "slotify-metadata.json"
 const val DIRECTORY_SIDECAR_FORMAT_USER_FLAGS = 2
 
 /**
+ * Max base64 characters kept per song in a sidecar (~192KB binary).
+ * Larger covers live in `.cover.jpg` / cache only — embedding them made
+ * folder sidecars 20MB+ and OOM'd Android’s 256MB heap on encode/decode.
+ */
+const val MAX_SIDECAR_ART_BASE64_CHARS = 262_144
+
+/** Drop oversized embedded art; keep [SidecarSong.artworkUrl] for re-download. */
+fun SidecarSong.cappedArt(): SidecarSong {
+    val b64 = artworkJpegBase64 ?: return this
+    if (b64.length <= MAX_SIDECAR_ART_BASE64_CHARS) return this
+    return copy(artworkJpegBase64 = null)
+}
+
+/** Cap every song’s embedded art (used before encoding a full directory doc). */
+fun DirectorySidecar.cappedArt(): DirectorySidecar {
+    val needsCap = songs.values.any {
+        (it.artworkJpegBase64?.length ?: 0) > MAX_SIDECAR_ART_BASE64_CHARS
+    }
+    if (!needsCap) return this
+    return copy(songs = songs.mapValues { it.value.cappedArt() })
+}
+
+/**
  * Per-song entry in a directory sidecar — metadata + fetched artwork for
  * songs in collections Slotify does not own (non-destructive: their audio
  * files are never written to).
@@ -99,13 +122,14 @@ fun putDirectorySidecarSong(dir: File, fileName: String, song: SidecarSong): Dir
  * Used to build the full next document for the T14 outbox payload.
  */
 fun nextDirectorySidecar(dir: File, fileName: String, song: SidecarSong): DirectorySidecar {
-    val current = readDirectorySidecar(dir) ?: DirectorySidecar()
-    return current.copy(
+    val current = readDirectorySidecar(dir)?.cappedArt() ?: DirectorySidecar()
+    val next = current.copy(
         formatVersion = maxOf(current.formatVersion, DIRECTORY_SIDECAR_FORMAT_USER_FLAGS),
-        songs = current.songs + (fileName to song),
+        songs = current.songs + (fileName to song.cappedArt()),
         updatedAtEpochMs = song.fetchedAtEpochMs.takeIf { it > 0 }
             ?: current.updatedAtEpochMs,
     )
+    return next.cappedArt()
 }
 
 /** SHA-256 hex of [payload] — outbox `content_hash` (T15 no-op skip). */
@@ -193,7 +217,9 @@ fun trackMetadataToSidecarSong(meta: TrackMetadata, previous: SidecarSong? = nul
         genres = meta.genres.ifEmpty { previous?.genres ?: emptyList() },
         lyrics = meta.lyrics ?: previous?.lyrics,
         artworkUrl = meta.artworkUrl ?: previous?.artworkUrl,
-        artworkJpegBase64 = previous?.artworkJpegBase64,
+        artworkJpegBase64 = previous?.artworkJpegBase64?.takeIf {
+            it.length <= MAX_SIDECAR_ART_BASE64_CHARS
+        },
         fetchedAtEpochMs = meta.fetchedAtEpochMs.takeIf { it > 0 }
             ?: (previous?.fetchedAtEpochMs ?: 0L),
         albumLocked = meta.albumLocked,

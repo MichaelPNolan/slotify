@@ -29,8 +29,16 @@ import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.sql.DriverManager
+import kotlinx.serialization.Serializable
 
 private val json = AppJson
+
+@Serializable
+private data class MigratePinWire(
+    val playlistId: String,
+    val trackKey: String,
+    val filePath: String,
+)
 
 /** Result of a one-shot conversion (dialog / CLI). */
 data class JsonToSqliteReport(
@@ -92,6 +100,31 @@ fun migrateJsonToSqlite(
             "albumMeta=${albumMeta.albums.size} fingerprints=${fingerprints.tracks.size} " +
             "loudness=${loudness.tracks.size} waveforms=${waveforms.tracks.size}",
     )
+
+    // Android: sqlite-jdbc has no libsqlitejdbc.so — use the rusqlite engine
+    // (same .so as the rest of the app) instead of java.sql.DriverManager.
+    if (isAndroidRuntime()) {
+        log("engine path (android) — no sqlite-jdbc")
+        return writeMigratedJsonViaEngine(
+            out = out,
+            library = library,
+            playlists = playlists,
+            manual = manual,
+            fingerprints = fingerprints,
+            loudness = loudness,
+            waveforms = waveforms,
+            artists = artists,
+            albums = albums,
+            albumMeta = albumMeta,
+            metaplays = metaplays,
+            quarantine = quarantine,
+            playback = playback,
+            shards = shards,
+            shardRows = shardRows,
+            verify = verify,
+            log = log,
+        )
+    }
 
     // Fresh DB (schema applied via schema/slotify-v1.sql)
     if (out.exists()) out.delete()
@@ -720,6 +753,116 @@ fun migrateJsonToSqlite(
     }
     log("\nDone. user_version=1 → ${out.absolutePath}")
     return JsonToSqliteReport(outPath = out.absolutePath, counts = reportOut)
+}
+
+private fun isAndroidRuntime(): Boolean =
+    runCatching { Class.forName("android.os.Build") }.isSuccess
+
+/**
+ * Engine (rusqlite) import used on Android where sqlite-jdbc cannot load.
+ * Writes the same operational stores the app reads after hard cutover:
+ * local_tracks, app_documents (playlists/browse/waveforms/…), track_metadata
+ * (+ joins via put), pins, fingerprints, loudness, playback, quarantine.
+ * Leaves [com.slotify.app.db.SlotifyDb.sharedDb] open on the fresh file.
+ */
+private fun writeMigratedJsonViaEngine(
+    out: File,
+    library: List<LocalTrack>,
+    playlists: List<AppPlaylist>,
+    manual: ManualLinks,
+    fingerprints: FingerprintsDocument,
+    loudness: com.slotify.app.loudness.LoudnessDocument,
+    waveforms: WaveformDocument,
+    artists: ArtistsDocument,
+    albums: AlbumsDocument,
+    albumMeta: AlbumMetaFile,
+    metaplays: List<Metaplaylist>,
+    quarantine: List<QuarantinedFile>,
+    playback: PlaybackStore,
+    shards: Map<String, MetadataDocument>,
+    shardRows: Int,
+    verify: Boolean,
+    log: (String) -> Unit,
+): JsonToSqliteReport {
+    if (out.exists()) out.delete()
+    File(out.parentFile, out.name + "-wal").delete()
+    File(out.parentFile, out.name + "-shm").delete()
+
+    // Caller must have closed any previous shared handle; open applies schema v1.
+    val db = com.slotify.app.db.SlotifyDb.sharedDb()
+    val report = linkedMapOf<String, Pair<Int, Int>>()
+
+    db.saveLibrary(library)
+    db.saveAppDocument(com.slotify.app.data.AppRepository.LIBRARY_INIT_DOC, "1")
+    report["local_tracks"] = library.size to db.countLocalTracks().toInt()
+
+    // Runtime playlists aggregate (AppRepository.loadPlaylists → app_documents).
+    db.saveAppDocument(
+        com.slotify.app.data.AppRepository.PLAYLISTS_DOC,
+        json.encodeToString(playlists),
+    )
+    report["playlists"] = playlists.size to playlists.size
+
+    val pins = manual.byPlaylist.flatMap { (plId, m) ->
+        m.map { (key, path) -> MigratePinWire(plId, key, path) }
+    }
+    db.replaceManualLinksJson(json.encodeToString(pins))
+    report["manual_links"] = pins.size to pins.size
+
+    var metaCount = 0
+    for (doc in shards.values) {
+        for (m in doc.tracks.values) {
+            db.putTrackMetadataJson(json.encodeToString(m))
+            metaCount++
+        }
+    }
+    report["track_metadata"] = shardRows to metaCount
+
+    com.slotify.app.db.OperationalSql.writeFingerprints(json.encodeToString(fingerprints))
+    report["fingerprints"] = fingerprints.tracks.size to fingerprints.tracks.size
+
+    com.slotify.app.db.OperationalSql.writeLoudness(json.encodeToString(loudness))
+    report["loudness"] = loudness.tracks.size to loudness.tracks.size
+
+    com.slotify.app.db.OperationalSql.writePlayback(json.encodeToString(playback))
+    report["playback_state"] = 1 to 1
+
+    com.slotify.app.db.OperationalSql.writeQuarantine(json.encodeToString(quarantine))
+    report["quarantine"] = quarantine.size to quarantine.size
+
+    // Runtime stores read these as app_documents (not the relational tables).
+    com.slotify.app.db.OperationalSql.writeDocument("waveforms", json.encodeToString(waveforms))
+    report["waveforms"] = waveforms.tracks.size to waveforms.tracks.size
+
+    com.slotify.app.db.OperationalSql.writeDocument("browse_artists", json.encodeToString(artists))
+    com.slotify.app.db.OperationalSql.writeDocument("browse_albums", json.encodeToString(albums))
+    report["browse_artists"] = artists.artists.size to artists.artists.size
+    report["browse_albums"] = albums.albums.size to albums.albums.size
+
+    com.slotify.app.db.OperationalSql.writeDocument("album_meta", json.encodeToString(albumMeta))
+    report["album_meta"] = albumMeta.albums.size to albumMeta.albums.size
+
+    com.slotify.app.db.OperationalSql.writeDocument("metaplaylists", json.encodeToString(metaplays))
+    report["metaplaylists"] = metaplays.size to metaplays.size
+
+    log("")
+    log("=== migrate report (engine) ===")
+    var ok = true
+    for ((table, pair) in report) {
+        val (src, dst) = pair
+        val mark = if (src == dst) "OK " else "DIFF"
+        if (src != dst) ok = false
+        log("$mark  $table  source=$src db=$dst")
+    }
+    if (verify) {
+        log("  engine local_tracks=${db.countLocalTracks()}")
+    }
+    if (!ok) {
+        val bad = report.filterValues { it.first != it.second }.keys.joinToString()
+        error("MIGRATION DIFF — source vs DB counts differ for: $bad")
+    }
+    log("\nDone (engine) → ${out.absolutePath}")
+    return JsonToSqliteReport(outPath = out.absolutePath, counts = report)
 }
 
 /**

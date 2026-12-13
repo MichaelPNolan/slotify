@@ -153,10 +153,12 @@ class TrackPanelService(
      * [putMetaForRow] (shard + portable sidecar, same timestamp).
      */
     fun ensureArtistListParsed(row: ResolvedPlaylistTrack) {
-        val meta = host.getMetaForRow(row) ?: return
-        val updated = meta.parsedForArtistList() ?: return
-        // Dual-store write (shard + sidecar) — IO, not the composition thread.
-        scope.launch(Dispatchers.IO) { host.putMetaForRow(row, updated) }
+        // SQL read off Main — Android panel open used to hitch here.
+        scope.launch(Dispatchers.IO) {
+            val meta = host.getMetaForRow(row) ?: return@launch
+            val updated = meta.parsedForArtistList() ?: return@launch
+            host.putMetaForRow(row, updated)
+        }
     }
 
     /**
@@ -226,12 +228,20 @@ class TrackPanelService(
 
     /**
      * Browse rows with the canonical artist/album applied for grouping.
-     * Read-only — pair with [seedCanonicalArtistsAsync] from a launched effect.
      * Reads **only** [canonicalTrackKey] (one durable row per file).
+     *
+     * Bulk-loads album names once instead of N× `get()` — album-found
+     * refresh used to issue thousands of FFI round-trips on the phone.
      */
     fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> {
         if (tracks.isEmpty()) return tracks
         val remoteByPath = remoteArtistIndex()
+        val albumByKey = HashMap<String, String>(tracks.size)
+        for (m in host.metadataStore.allEntries()) {
+            if (!m.trackKey.startsWith("lib:")) continue
+            if (m.album.isBlank() || m.album.equals("Unknown album", true)) continue
+            albumByKey[m.trackKey] = m.album
+        }
         return tracks.map { t ->
             val artist = storedArtist(t)
                 ?: remoteByPath[t.filePath]
@@ -239,10 +249,8 @@ class TrackPanelService(
                 ?: usableArtist(t.artist)
                 ?: usableArtist(t.displayArtist.takeIf { it != "Unknown artist" })
                 ?: t.displayArtist
-            val meta = host.metadataStore.get(canonicalTrackKey(t.filePath))
-            val album = meta?.album?.takeIf {
-                it.isNotBlank() && !it.equals("Unknown album", true)
-            } ?: t.album?.takeIf { it.isNotBlank() && !it.equals("Unknown album", true) }
+            val album = albumByKey[canonicalTrackKey(t.filePath)]
+                ?: t.album?.takeIf { it.isNotBlank() && !it.equals("Unknown album", true) }
             t.copy(
                 artist = artist,
                 album = album,

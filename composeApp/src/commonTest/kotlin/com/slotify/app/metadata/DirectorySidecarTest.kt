@@ -12,6 +12,21 @@ class DirectorySidecarTest {
         File.createTempFile("sidecar", "").also { it.delete(); it.mkdirs() }
 
     @Test
+    fun oversizedEmbeddedArtIsCappedOnWrite() {
+        val huge = "A".repeat(MAX_SIDECAR_ART_BASE64_CHARS + 1)
+        val song = SidecarSong(title = "T", artworkUrl = "http://x/y.jpg", artworkJpegBase64 = huge)
+        val capped = song.cappedArt()
+        assertNull(capped.artworkJpegBase64)
+        assertEquals("http://x/y.jpg", capped.artworkUrl)
+
+        val doc = DirectorySidecar(songs = mapOf("a.mp3" to song)).cappedArt()
+        assertNull(doc.songs["a.mp3"]!!.artworkJpegBase64)
+
+        val small = SidecarSong(artworkJpegBase64 = "AAAA")
+        assertEquals("AAAA", small.cappedArt().artworkJpegBase64)
+    }
+
+    @Test
     fun absentSidecarReadsNull() {
         val dir = tempDir()
         try {

@@ -5,9 +5,7 @@ import com.slotify.app.library.isAppleDoublePath
 import com.slotify.app.library.fileIdentity
 import com.slotify.app.metadata.MetadataStore
 import com.slotify.app.metadata.canonicalTrackKey
-import com.slotify.app.metadata.importDirectorySidecar
-import com.slotify.app.metadata.importSidecarSong
-import com.slotify.app.metadata.readDirectorySidecar
+import com.slotify.app.data.resolveSymlinkTarget
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.data.FingerprintsStore
 import java.io.File
@@ -209,38 +207,17 @@ class LibraryScanService(
 
     companion object {
         /**
-         * Default sidecar-import body used by AppCoordinator Host — kept here so the
-         * batch/throttle rules live with the scan slice, not in AppCoordinator.
+         * Sidecar import **removed** from scan (SQL-only runtime).
+         * Sidecars are write-through recovery copies — never a read source
+         * on scan/UI/play. Kept as a no-op so Host wiring stays stable.
+         * Recovery import lives with T16 only.
          */
         fun importSidecarsImpl(
             metadataStore: MetadataStore,
             tracks: List<LocalTrack>,
             progress: (String) -> Unit,
         ) {
-            val total = tracks.size
-            progress("Importing metadata 0/$total…")
-            metadataStore.beginBatch()
-            try {
-                tracks.map { resolveSymlinkTarget(it.filePath) }
-                    .map { File(it).parentFile }
-                    .filterNotNull()
-                    .distinctBy { it.absolutePath }
-                    .forEach { dir -> metadataStore.importDirectorySidecar(dir) }
-                tracks.forEachIndexed { i, t ->
-                    if (i % 25 == 0 || i == tracks.lastIndex) {
-                        progress("Importing metadata ${i + 1}/$total…")
-                    }
-                    val key = canonicalTrackKey(t.filePath)
-                    val resolved = resolveSymlinkTarget(t.filePath)
-                    val song = readDirectorySidecar(File(resolved).parentFile)
-                        ?.songs?.get(File(resolved).name) ?: return@forEachIndexed
-                    if (metadataStore.get(key) == null) {
-                        metadataStore.importSidecarSong(key, song)
-                    }
-                }
-            } finally {
-                metadataStore.endBatch()
-            }
+            // Intentionally empty — do not read directory sidecars here.
         }
 
         fun fingerprintAllImpl(

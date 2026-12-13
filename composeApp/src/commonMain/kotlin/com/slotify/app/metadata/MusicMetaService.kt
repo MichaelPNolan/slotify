@@ -660,6 +660,8 @@ class MusicMetaService(
         forceRefresh: Boolean = false,
         skipBioSources: Set<String> = emptySet(),
         skipPhotoSources: Set<String> = emptySet(),
+        /** User button vs auto-fetch — Wikipedia shared limiter priority lane. */
+        priority: MetadataPriority = MetadataPriority.Background,
         onProgress: (String) -> Unit = {},
     ): ArtistLookup = try {
         val trimmed = name.trim()
@@ -700,7 +702,7 @@ class MusicMetaService(
                     }
                 }
                 "wikipedia" -> {
-                    val wiki = browse.wikipediaPage(trimmed)
+                    val wiki = browse.wikipediaPage(trimmed, priority)
                     wiki?.bio?.takeIf { it.isNotBlank() }?.let {
                         bio = it
                         bioSource = "wikipedia"
@@ -732,7 +734,7 @@ class MusicMetaService(
                     }
                 }
                 "wikipedia" -> {
-                    browse.wikipediaPage(trimmed)?.photo?.takeIf { it.isNotBlank() }?.let {
+                    browse.wikipediaPage(trimmed, priority)?.photo?.takeIf { it.isNotBlank() }?.let {
                         photo = it
                         photoSource = "wikipedia"
                     }

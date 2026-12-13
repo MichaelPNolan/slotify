@@ -1,3 +1,7 @@
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipFile
+
 plugins {
     alias(libs.plugins.android.application)
 }
@@ -49,6 +53,18 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // Desktop/other-OS JNA natives from the commonMain JAR — not used on Android.
+            // Keep JNA *classes*; only drop foreign .so/.dll/.jnilib payloads.
+            excludes += listOf(
+                "com/sun/jna/aix-*/**",
+                "com/sun/jna/darwin-*/**",
+                "com/sun/jna/win32-*/**",
+                "com/sun/jna/linux-*/**",
+                "com/sun/jna/freebsd-*/**",
+                "com/sun/jna/openbsd-*/**",
+                "com/sun/jna/sunos-*/**",
+                "com/sun/jna/dragonflybsd-*/**",
+            )
         }
         jniLibs {
             // Chaquopy / ffmpeg-kit need .so extracted from the APK.
@@ -59,6 +75,67 @@ android {
 
 dependencies {
     implementation(project(":composeApp"))
+    // Classes come from composeApp’s jna JAR (commonMain). Natives are taken
+    // from the official AAR *file only* (not on the runtime classpath) to avoid
+    // duplicate com.sun.jna.* classes (JAR vs AAR classes.jar).
+}
+
+// ── Official JNA AAR → jniLibs (Gradle-resolved, ABI folders, no manual .so) ──
+val jnaAndroidNatives = configurations.create("jnaAndroidNatives") {
+    isTransitive = false
+}
+dependencies {
+    jnaAndroidNatives("net.java.dev.jna:jna:${libs.versions.jna.get()}@aar")
+}
+
+val syncJnaAndroidNatives = tasks.register("syncJnaAndroidNatives") {
+    group = "build"
+    description = "Extract official jna AAR jni/<abi>/libjnidispatch.so into jniLibs"
+    val aarFiles = jnaAndroidNatives.incoming.files
+    // Stage under build/ so we do not collide with slotifyFfiCopyAndroid’s
+    // outputs on src/main/jniLibs (Gradle overlapping-output errors).
+    val staging = layout.buildDirectory.dir("jna-android-natives")
+    val destDir = layout.projectDirectory.dir("src/main/jniLibs")
+    inputs.files(aarFiles)
+    outputs.dir(staging)
+    doLast {
+        val aar = aarFiles.singleFile
+        val stage = staging.get().asFile
+        stage.deleteRecursively()
+        project.copy {
+            from(project.zipTree(aar))
+            // Only ABIs we ship (matches abiFilters). AAR also has armeabi/mips/…
+            include("jni/arm64-v8a/**/*.so")
+            include("jni/x86_64/**/*.so")
+            into(stage)
+            includeEmptyDirs = false
+            eachFile {
+                // jni/arm64-v8a/libjnidispatch.so → arm64-v8a/libjnidispatch.so
+                val segs = relativePath.segments.drop(1)
+                relativePath = org.gradle.api.file.RelativePath(true, *segs.toTypedArray())
+            }
+        }
+        project.copy {
+            from(stage)
+            into(destDir)
+            include("**/*.so")
+        }
+        val so = destDir.asFile.walkTopDown().filter { it.name == "libjnidispatch.so" }.toList()
+        require(so.size >= 2) {
+            "jna AAR sync failed — expected 2 libjnidispatch.so under jniLibs, got ${so.size}: $so"
+        }
+        println("syncJnaAndroidNatives: ${so.joinToString { it.relativeTo(destDir.asFile).path }}")
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" || it.name == "slotifyApk" }.configureEach {
+    dependsOn(slotifyFfiCopyAndroid)
+    dependsOn(syncJnaAndroidNatives)
+}
+// AGP reads jniLibs/ here — declare the dependency explicitly (Gradle 9 validation).
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(slotifyFfiCopyAndroid)
+    dependsOn(syncJnaAndroidNatives)
 }
 
 // ── T8: cross-compile slotify-ffi → jniLibs/{arm64-v8a,x86_64}/libslotify_engine.so ──
@@ -122,4 +199,63 @@ tasks.register("slotifyApk") {
         apk.copyTo(out, overwrite = true)
         println("slotify.apk → ${out.absolutePath} (${out.length()} bytes)")
     }
+}
+
+// ── Build-time check: JNA + engine natives present, correct ELF arch, 16 KB ──
+// Fails packageDebug if a required .so is missing, wrong machine, or not 16 KB-aligned.
+val verifyAndroidNatives = tasks.register("verifyAndroidNatives") {
+    group = "verification"
+    description = "Assert libjnidispatch + libslotify_engine per ABI (ELF + 16KB PT_LOAD)"
+    val apkProvider = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk")
+    inputs.file(apkProvider)
+    doLast {
+        val apk = apkProvider.get().asFile
+        require(apk.isFile) { "APK missing: ${apk.absolutePath}" }
+        val required = mapOf(
+            "lib/arm64-v8a/libjnidispatch.so" to 0xb7,      // EM_AARCH64
+            "lib/arm64-v8a/libslotify_engine.so" to 0xb7,
+            "lib/x86_64/libjnidispatch.so" to 0x3e,         // EM_X86_64
+            "lib/x86_64/libslotify_engine.so" to 0x3e,
+        )
+        ZipFile(apk).use { zip ->
+            val entries = zip.entries().asSequence().map { it.name }.toSet()
+            for ((path, expectMachine) in required) {
+                check(path in entries) { "APK missing native: $path" }
+                val data = zip.getInputStream(zip.getEntry(path)).readBytes()
+                check(data.size > 64 && data[0] == 0x7f.toByte() && data[1] == 'E'.code.toByte()) {
+                    "$path is not ELF"
+                }
+                val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+                val machine = buf.getShort(18).toInt() and 0xffff
+                check(machine == expectMachine) {
+                    "$path ELF e_machine=0x${machine.toString(16)} expected 0x${expectMachine.toString(16)}"
+                }
+                val phoff = buf.getLong(32).toInt()
+                val phentsize = buf.getShort(54).toInt() and 0xffff
+                val phnum = buf.getShort(56).toInt() and 0xffff
+                var maxAlign = 0L
+                for (i in 0 until phnum) {
+                    val off = phoff + i * phentsize
+                    if (off + 56 > data.size) break
+                    val pType = buf.getInt(off)
+                    if (pType == 1) { // PT_LOAD
+                        val pAlign = buf.getLong(off + 48)
+                        if (pAlign > maxAlign) maxAlign = pAlign
+                    }
+                }
+                check(maxAlign >= 16384L) {
+                    "$path PT_LOAD align=$maxAlign (< 16KB) — Android 16KB page-size incompatible"
+                }
+            }
+            val flat = entries.filter {
+                it == "lib/libjnidispatch.so" || it.startsWith("lib/jnidispatch")
+            }
+            check(flat.isEmpty()) { "conflicting flat jnidispatch entries: $flat" }
+        }
+        println("verifyAndroidNatives: OK (${required.size} natives, ELF + 16KB)")
+    }
+}
+
+tasks.matching { it.name == "packageDebug" || it.name == "assembleDebug" }.configureEach {
+    finalizedBy(verifyAndroidNatives)
 }

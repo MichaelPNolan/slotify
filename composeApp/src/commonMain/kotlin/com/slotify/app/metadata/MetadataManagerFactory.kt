@@ -54,6 +54,7 @@ fun createMetadataManager(
         ),
     )
     manager.register(CoverArtArchiveMetadataProvider(http))
+    // Default limiter = WikipediaHostLimiter (shared with ArtistBrowseClients).
     manager.register(WikipediaMetadataProvider(http))
     manager.register(WikidataMetadataProvider(http))
     return manager
@@ -69,12 +70,16 @@ class ArtistBrowseClients(
         maxRetries = 1,
     )
     private val lastFm = LastFmMetadataProvider({ keys().lastfmApiKey }, http)
+    // Shared WikipediaHostLimiter — same queue as MetadataManager’s Wikipedia.
     private val wikipedia = WikipediaMetadataProvider(http)
     private val wikidata = WikidataMetadataProvider(http)
     private val deezer = DeezerMetadataProvider(http)
 
     suspend fun lastFmArtist(name: String): Pair<String?, String?>? = lastFm.fetchArtist(name)
-    suspend fun wikipediaPage(name: String): ArtistWikiPage? = wikipedia.fetchArtistPage(name)
+    suspend fun wikipediaPage(
+        name: String,
+        priority: MetadataPriority = MetadataPriority.Background,
+    ): ArtistWikiPage? = wikipedia.fetchArtistPage(name, priority)
     suspend fun wikidataPhoto(name: String): String? = wikidata.fetchArtistPhoto(name)
     suspend fun deezerPhoto(name: String): String? = deezer.fetchArtistPhoto(name)
 }

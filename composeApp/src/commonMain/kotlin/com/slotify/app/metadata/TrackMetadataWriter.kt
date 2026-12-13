@@ -128,10 +128,11 @@ class TrackMetadataWriter(
         val resolved = resolveSymlinkTarget(audioPath)
         val file = java.io.File(resolved)
         val dir = file.parentFile ?: return null
-        val previous = readDirectorySidecar(dir)?.songs?.get(file.name)
+        val previous = readDirectorySidecar(dir)?.cappedArt()?.songs?.get(file.name)
         // Precedence already applied in write() — project track_metadata only.
         val song = trackMetadataToSidecarSong(meta, previous)
             .copy(fetchedAtEpochMs = meta.fetchedAtEpochMs)
+            .cappedArt()
         val next = nextDirectorySidecar(dir, file.name, song)
         val payload = AppJson.encodeToString(DirectorySidecar.serializer(), next)
         return SidecarPlan(

@@ -9,7 +9,6 @@ import com.slotify.app.metadata.artworkProviderOf
 import com.slotify.app.metadata.canonicalTrackKey
 import com.slotify.app.metadata.isUsableAlbumArtUrl
 import com.slotify.app.metadata.isUsableArtistPhotoUrl
-import com.slotify.app.metadata.readDirectorySidecar
 import com.slotify.app.metadata.resolveSongArtwork
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.ui.importLocalBrowseArt
@@ -99,14 +98,8 @@ class BrowseArtCoordinator(
             com.slotify.app.data.resolveSymlinkTarget(track.filePath)
         }.getOrDefault(track.filePath).ifBlank { track.filePath }
 
-        // Explicit per-song sidecar remote URL (external collections).
-        runCatching {
-            val f = java.io.File(path)
-            val dir = f.parentFile ?: return@runCatching null
-            readDirectorySidecar(dir)?.songs?.get(f.name)?.artworkUrl
-        }.getOrNull()?.takeIf { it.isNotBlank() }?.let { out.add(it) }
-
         // Provider URLs already stored for this file (canonical path key).
+        // Sidecar remote URL is recovery-only — SQL artworkUrl is the source.
         metadataStore.get(canonicalTrackKey(track.filePath))?.artworkUrl
             ?.takeIf { it.isNotBlank() }
             ?.let { out.add(it) }
@@ -228,6 +221,12 @@ class BrowseArtCoordinator(
         val cycleLabel = if (cycleBio && needBio) " · other bio source" else ""
         _lookupStatus.value =
             "Looking up “$name” · Last.fm · Wikipedia · Wikidata · Deezer$cycleLabel…"
+        // UI buttons (force/cycle) jump the shared Wikipedia lane; auto stays Background.
+        val priority = if (explicit) {
+            com.slotify.app.metadata.MetadataPriority.User
+        } else {
+            com.slotify.app.metadata.MetadataPriority.Background
+        }
 
         artistLookupJob = scope.launch {
             try {
@@ -235,6 +234,7 @@ class BrowseArtCoordinator(
                     name,
                     forceRefresh = force,
                     skipBioSources = skipBioFirstPass,
+                    priority = priority,
                     onProgress = { step ->
                         if (gen == artistLookupGen) {
                             _lookupStatus.value = "Looking up “$name” · $step…"
@@ -254,6 +254,7 @@ class BrowseArtCoordinator(
                         forceRefresh = true,
                         skipBioSources = emptySet(),
                         skipPhotoSources = emptySet(), // photo already handled on pass 1 if any
+                        priority = priority,
                         onProgress = { step ->
                             if (gen == artistLookupGen) {
                                 _lookupStatus.value = "Looking up “$name” · $step…"
@@ -335,7 +336,7 @@ class BrowseArtCoordinator(
                     cycleBio && lookup.bio != null && prev.bio != lookup.bio ->
                         "Bio via $bioVia (replaced previous)"
                     cycleBio && lookup.bio != null ->
-                        "Bio via $bioVia (same source — try Reject bio then Find other)"
+                        "Bio via $bioVia (same source — use ⋮ Reject bio, then Find other bio)"
                     hasPhoto && !stored.bio.isNullOrBlank() ->
                         "Photo via $photoVia · bio via $bioVia"
                     hasPhoto && stored.bioTriedSources.isNotEmpty() && nextBio != null ->

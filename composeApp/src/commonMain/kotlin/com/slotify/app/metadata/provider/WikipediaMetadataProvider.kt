@@ -3,9 +3,11 @@ package com.slotify.app.metadata.provider
 import com.slotify.app.metadata.MetadataFetchQuery
 import com.slotify.app.metadata.MetadataHttpResult
 import com.slotify.app.metadata.MetadataHttpClient
+import com.slotify.app.metadata.MetadataPriority
 import com.slotify.app.metadata.MetadataProvider
 import com.slotify.app.metadata.MetadataRateLimiter
 import com.slotify.app.metadata.ProviderFetch
+import com.slotify.app.metadata.WikipediaHostLimiter
 import com.slotify.app.metadata.encodeQueryValue
 import org.json.JSONObject
 
@@ -17,10 +19,13 @@ import org.json.JSONObject
  * 2. Action API **list=search** — free-text title when the artist name ≠ article title.
  * 3. REST **page/media-list** — lead image when summary has none (infobox photo).
  * Not an HTML scrape — structured APIs only.
+ *
+ * All instances share [WikipediaHostLimiter] so artist browse and track enrich
+ * cannot open independent queues against the same host.
  */
 class WikipediaMetadataProvider(
     private val http: MetadataHttpClient,
-    private val limiter: MetadataRateLimiter = MetadataRateLimiter(100),
+    private val limiter: MetadataRateLimiter = WikipediaHostLimiter,
 ) : MetadataProvider {
     override val id: String = "wikipedia"
 
@@ -33,7 +38,10 @@ class WikipediaMetadataProvider(
     }
 
     /** Bio extract only (legacy callers). */
-    suspend fun fetchArtistBio(name: String): String? = fetchArtistPage(name)?.bio
+    suspend fun fetchArtistBio(
+        name: String,
+        priority: MetadataPriority = MetadataPriority.Background,
+    ): String? = fetchArtistPage(name, priority)?.bio
 
     /**
      * Article extract + lead image. Candidate order:
@@ -44,12 +52,16 @@ class WikipediaMetadataProvider(
      *    the plain search still looks non-music
      *
      * Photo: summary image, else media-list lead (or first photo).
+     * [priority] = User for UI buttons (Find other bio / Find photo).
      */
-    suspend fun fetchArtistPage(name: String): ArtistWikiPage? {
+    suspend fun fetchArtistPage(
+        name: String,
+        priority: MetadataPriority = MetadataPriority.Background,
+    ): ArtistWikiPage? {
         val n = name.trim()
         if (n.isEmpty()) return null
 
-        val exact = fetchSummary(n)
+        val exact = fetchSummary(n, priority)
         var bestScore = Double.NEGATIVE_INFINITY
         var best: ArtistWikiPage? = null
         exact?.let { page ->
@@ -59,30 +71,32 @@ class WikipediaMetadataProvider(
         }
 
         // Plain search: rank hits by title+snippet before spending summaries.
-        val plainHits = searchHits(n)
+        val plainHits = searchHits(n, priority)
         best = pickBetterSummaryCandidate(
             query = n,
             hits = plainHits,
             bestScore = bestScore,
             bestPage = best,
+            priority = priority,
         )?.let { (score, page) ->
             bestScore = score
             page
         } ?: best
 
         // Weak music score **or** no exact primary-name hit yet → keep hunting
-        // with music-biased queries (`"<name>" band`, `"<name>" singer`, …)
+        // with music-biased queries (`"<name>" band`, `"<name>" singer"`, …)
         // so a same-name longer title does not block the real article.
         val haveExactPrimary = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
         if (!isMusicPageScoreAcceptable(bestScore) || !haveExactPrimary) {
             for (suffix in MUSIC_SEARCH_SUFFIXES) {
-                val hits = searchHits("$n $suffix")
+                val hits = searchHits("$n $suffix", priority)
                 if (hits.isEmpty()) continue
                 val picked = pickBetterSummaryCandidate(
                     query = n,
                     hits = hits,
                     bestScore = bestScore,
                     bestPage = best,
+                    priority = priority,
                 ) ?: continue
                 bestScore = picked.first
                 best = picked.second
@@ -96,7 +110,8 @@ class WikipediaMetadataProvider(
         var photo = summary?.photo
         val title = summary?.title ?: exact?.title ?: n
         if (photo.isNullOrBlank()) {
-            photo = fetchLeadPhoto(title) ?: if (title != n) fetchLeadPhoto(n) else null
+            photo = fetchLeadPhoto(title, priority)
+                ?: if (title != n) fetchLeadPhoto(n, priority) else null
         }
         val bio = summary?.bio
         if (bio.isNullOrBlank() && photo.isNullOrBlank()) return null
@@ -112,6 +127,7 @@ class WikipediaMetadataProvider(
         hits: List<WikipediaSearchHit>,
         bestScore: Double,
         bestPage: ArtistWikiPage?,
+        priority: MetadataPriority,
     ): Pair<Double, ArtistWikiPage>? {
         val ranked = hits
             .filter { !it.title.contains("(disambiguation)", ignoreCase = true) }
@@ -126,7 +142,7 @@ class WikipediaMetadataProvider(
             // Skip fetching titles that cannot beat current best on snippet alone
             // unless we have no acceptable page yet.
             if (bestPage != null && pre + SUMMARY_FETCH_SLACK < bestScore) continue
-            val page = fetchSummary(hit.title) ?: continue
+            val page = fetchSummary(hit.title, priority) ?: continue
             val score = musicRelevanceScore(page.title ?: hit.title, page.bio, query)
             if (score > localBestScore) {
                 localBestScore = score
@@ -138,9 +154,12 @@ class WikipediaMetadataProvider(
     }
 
     /** REST summary for one exact title (null when missing / no extract+image). */
-    private suspend fun fetchSummary(title: String): ArtistWikiPage? {
+    private suspend fun fetchSummary(
+        title: String,
+        priority: MetadataPriority,
+    ): ArtistWikiPage? {
         val url = "$BASE/api/rest_v1/page/summary/${encodePath(title)}"
-        val body = limiter.execute {
+        val body = limiter.execute(priority) {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
         val text = (body as? MetadataHttpResult.Ok)?.body ?: return null
@@ -160,17 +179,23 @@ class WikipediaMetadataProvider(
      * Best English article title for free-text when the exact name 404s.
      * Scores music relevance; skips disambiguation pages.
      */
-    suspend fun searchPageTitle(query: String): String? =
-        searchHits(query)
+    suspend fun searchPageTitle(
+        query: String,
+        priority: MetadataPriority = MetadataPriority.Background,
+    ): String? =
+        searchHits(query, priority)
             .filter { !it.title.contains("(disambiguation)", ignoreCase = true) }
             .maxByOrNull { musicRelevanceScore(it.title, it.snippet, query) }
             ?.title
 
     /** Action API `list=search` rows (title + snippet HTML). */
-    private suspend fun searchHits(query: String): List<WikipediaSearchHit> {
+    private suspend fun searchHits(
+        query: String,
+        priority: MetadataPriority,
+    ): List<WikipediaSearchHit> {
         val url = "$BASE/w/api.php?action=query&format=json&formatversion=2" +
             "&list=search&srnamespace=0&srlimit=5&srsearch=${encodeQueryValue(query)}"
-        val body = limiter.execute {
+        val body = limiter.execute(priority) {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
         val text = (body as? MetadataHttpResult.Ok)?.body ?: return emptyList()
@@ -192,9 +217,12 @@ class WikipediaMetadataProvider(
      * `leadImage` first, else first article-order photo. Drops SVG/icon/logo
      * and anything whose largest rendering is &lt; 100px. No HTML scrape.
      */
-    suspend fun fetchLeadPhoto(title: String): String? {
+    suspend fun fetchLeadPhoto(
+        title: String,
+        priority: MetadataPriority = MetadataPriority.Background,
+    ): String? {
         val url = "$BASE/api/rest_v1/page/media-list/${encodePath(title)}"
-        val body = limiter.execute {
+        val body = limiter.execute(priority) {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
         val text = (body as? MetadataHttpResult.Ok)?.body ?: return null

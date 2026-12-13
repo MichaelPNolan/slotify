@@ -32,31 +32,22 @@ fun writeArtworkCache(audioPath: String, bytes: ByteArray, overwrite: Boolean = 
 }.getOrDefault(false)
 
 /**
- * Per-song sidecar art for [audioPath] (`slotify-metadata.json` →
- * `artworkJpegBase64`). Explicit override for external collections —
- * wins over anything else when present.
+ * Per-song art for [audioPath] from the **fetched `.cover.jpg` cache only**.
+ * Directory sidecars are recovery copies — never read for display (SQL-only
+ * runtime + file cache). Kept name for call sites; sidecar path removed.
  */
-fun readSidecarSongArt(audioPath: String): ByteArray? = runCatching {
-    val audio = File(audioPath)
-    val dir = audio.parentFile ?: return null
-    val b64 = readDirectorySidecar(dir)?.songs?.get(audio.name)?.artworkJpegBase64
-        ?: return null
-    if (b64.isEmpty()) return null
-    Base64.getDecoder().decode(b64)
-}.getOrNull()
+fun readSidecarSongArt(audioPath: String): ByteArray? = readArtworkCache(audioPath)
 
 /**
- * Display priority for one song: **per-song sidecar** (explicit) →
- * **fetched `.cover.jpg` cache** (curated/album-search art) → **embedded**.
- * Fetched art must beat an older embedded cover — otherwise Find art /
- * album search never shows on the backdrop when the file already has a picture.
- * Never falls back to other files in the directory.
+ * Display priority for one song: **fetched `.cover.jpg` cache** → **embedded**.
+ * Sidecar JSON is not read here (recovery only). Fetched art must beat an
+ * older embedded cover — Find art / album search shows on the backdrop even
+ * when the file already has a picture. Never falls back to other files.
  */
 suspend fun resolveSongArtwork(
     audioPath: String,
     readEmbedded: suspend (String) -> ByteArray?,
 ): ByteArray? =
-    readSidecarSongArt(audioPath)
-        ?: readArtworkCache(audioPath)
+    readArtworkCache(audioPath)
         ?: readEmbedded(audioPath)
 

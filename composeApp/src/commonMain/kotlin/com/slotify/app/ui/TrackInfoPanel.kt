@@ -127,36 +127,37 @@ fun TrackInfoPanel(
         // Parse multi-artist display string → artists list + multiArtist flag
         // (one chance per open; dual-store write when something changes).
         state.ensureArtistListParsed(row)
-        // 1) Read app-managed JSON (shards / sidecar) — not the network.
+        // Disk/network work off Main — Android freezes if SQL/HTTP run here.
         diskStatus = DiskStatus.Loading
         fetching = false
         failed = false
-        val existing = state.getMetaForTrack(row)
+        val existing = withContext(Dispatchers.IO) { state.getMetaForTrack(row) }
         if (existing != null) {
             diskStatus = DiskStatus.Idle
             // Metadata known — make sure artwork is persisted for the backdrop
             // (earlier sessions fetched metadata before the cache existed).
-            state.ensureArtworkForRow(row)
+            withContext(Dispatchers.IO) { state.ensureArtworkForRow(row) }
             return@LaunchedEffect
         }
         // 2) Miss on disk → internet providers only.
         diskStatus = DiskStatus.Idle
         fetching = true
-        state.enrichRow(row)
+        withContext(Dispatchers.IO) { state.enrichRow(row) }
         fetching = false
-        val now = state.getMetaForTrack(row)
+        val now = withContext(Dispatchers.IO) { state.getMetaForTrack(row) }
         failed = now == null
     }
 
-    // Artwork image: per-song sidecar → metadata URL → embedded → cover.jpg.
-    // Sidecar wins so an Embed-art override always shows here and on the backdrop.
+    // Artwork: .cover.jpg cache → SQL artworkUrl → embedded (never sidecar JSON).
     // All byte work on IO — LaunchedEffect runs on Main (Android freeze if not).
     LaunchedEffect(key, meta?.artworkUrl, metaRevision) {
         val resolved = row.match?.local?.filePath?.let {
             resolveSymlinkTarget(it)
         }
         val bytes = withContext(Dispatchers.IO) {
-            resolved?.let { com.slotify.app.metadata.readSidecarSongArt(it) }
+            resolved?.let { path ->
+                com.slotify.app.metadata.readArtworkCache(path)
+            }
                 ?: meta?.artworkUrl?.let { url ->
                     runCatching {
                         createHttpClient().get(url).body<ByteArray>()

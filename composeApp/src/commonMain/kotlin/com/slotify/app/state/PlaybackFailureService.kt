@@ -7,9 +7,6 @@ import com.slotify.app.match.Matcher
 import com.slotify.app.model.AppPlaylist
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.playback.PlayerEvent
-import com.slotify.app.metadata.DIRECTORY_SIDECAR_FILE
-import com.slotify.app.metadata.putDirectorySidecarSong
-import com.slotify.app.metadata.readDirectorySidecar
 import com.slotify.app.metadata.writeDirectorySidecar
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -299,25 +296,7 @@ class PlaybackFailureService(
                         val destCover = File(dest, cover.name)
                         if (!destCover.exists()) runCatching { cover.renameTo(destCover) }
                     }
-                    val songName = src.name
-                    val srcDir = src.parentFile
-                    if (srcDir != null) {
-                        runCatching {
-                            val song = readDirectorySidecar(srcDir)?.songs?.get(songName)
-                            if (song != null) {
-                                putDirectorySidecarSong(dest, songName, song)
-                                val current = readDirectorySidecar(srcDir)
-                                if (current != null) {
-                                    val next = current.copy(songs = current.songs - songName)
-                                    if (next.songs.isNotEmpty()) {
-                                        writeDirectorySidecar(srcDir, next)
-                                    } else {
-                                        File(srcDir, DIRECTORY_SIDECAR_FILE).delete()
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    // Sidecar is recovery-only — do not read/move slotify-metadata.json here.
                     val ok = runCatching {
                         if (src.renameTo(target)) {
                             true

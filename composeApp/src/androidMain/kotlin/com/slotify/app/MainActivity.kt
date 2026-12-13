@@ -94,6 +94,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // JNA (UniFFI) must find libjnidispatch before any SlotifyDb call.
+        // Official jna AAR packages jni/<abi>/libjnidispatch.so; keep this path
+        // as a fallback when only jniLibs extraction is available.
+        runCatching {
+            val jni = File(applicationInfo.nativeLibraryDir, "libjnidispatch.so")
+            if (jni.isFile) {
+                System.setProperty("jnidispatch.path", jni.absolutePath)
+            }
+        }
         androidBaseDir = filesDir.absolutePath
         androidAppContext = applicationContext
         setClipboardContext(this)

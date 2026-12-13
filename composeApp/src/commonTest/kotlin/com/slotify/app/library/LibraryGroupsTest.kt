@@ -74,6 +74,22 @@ class LibraryGroupsTest {
     }
 
     @Test
+    fun albumCaseVariantsMergeIntoOneGroup() {
+        val groups = groupLibraryByArtist(
+            listOf(
+                track("/1.mp3", "One", "Queen", "A Night at the Opera", 1),
+                track("/2.mp3", "Two", "Queen", "a night at the opera", 2),
+                track("/3.mp3", "Three", "Queen", "A NIGHT AT THE OPERA", 3),
+            ),
+        )
+        val queen = groups.single()
+        assertEquals(1, queen.albums.size, "case variants must be one album: ${queen.albums.map { it.name }}")
+        assertEquals(3, queen.albums.single().trackCount)
+        // Display prefers title-like casing.
+        assertEquals("A Night at the Opera", queen.albums.single().name)
+    }
+
+    @Test
     fun multiArtistTrackFansOutUnderEachCredit() {
         val groups = groupLibraryByArtist(
             listOf(

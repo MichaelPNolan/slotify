@@ -134,7 +134,9 @@ fun refreshOutdatedSidecars(store: MetadataStore): SidecarRefreshStats {
     var songs = 0
     for ((dirPath, list) in byDir) {
         val dir = File(dirPath)
-        val existing = readDirectorySidecar(dir)
+        // Cap oversized embedded art before holding/encoding the full doc
+        // (a 20MB sidecar used to allocate ~64MB and OOM Android’s heap).
+        val existing = readDirectorySidecar(dir)?.cappedArt()
         var next = existing ?: DirectorySidecar()
         for ((fileName, meta) in list) {
             val previous = existing?.songs?.get(fileName)
@@ -146,6 +148,7 @@ fun refreshOutdatedSidecars(store: MetadataStore): SidecarRefreshStats {
                         previous?.fetchedAtEpochMs ?: 0L
                     },
                 )
+                .cappedArt()
             next = next.copy(
                 formatVersion = maxOf(next.formatVersion, DIRECTORY_SIDECAR_FORMAT_USER_FLAGS),
                 songs = next.songs + (fileName to song),
@@ -153,11 +156,17 @@ fun refreshOutdatedSidecars(store: MetadataStore): SidecarRefreshStats {
             )
             songs++
         }
+        next = next.cappedArt()
         val payload = AppJson.encodeToString(DirectorySidecar.serializer(), next)
         val hash = sidecarContentHash(payload)
         val onDisk = File(dir, DIRECTORY_SIDECAR_FILE)
         if (onDisk.isFile) {
-            val diskHash = runCatching { sidecarContentHash(onDisk.readText()) }.getOrNull()
+            // Hash only when the on-disk file is small enough to read safely.
+            val diskHash = if (onDisk.length() <= 4_000_000L) {
+                runCatching { sidecarContentHash(onDisk.readText()) }.getOrNull()
+            } else {
+                null // oversized legacy sidecar — rewrite to capped form
+            }
             if (diskHash == hash) {
                 upToDate++
                 continue

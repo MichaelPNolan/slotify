@@ -53,11 +53,11 @@ fun expandArtistCredits(tracks: List<LocalTrack>): List<LocalTrack> =
  * Group [tracks] by display artist, then by album, for the Library Artist view.
  * Dedupes by [fileIdentity] so a symlink + real path (or a double-scanned
  * path) never produces two rows. Multi-artist credits fan out (track shows
- * under each artist). **Artist keys are case-insensitive** so tags like
- * “A Perfect Circle” and “A perfect circle” merge into one row; the display
- * name prefers the most common spelling (then the one with more capitals).
- * Artists/albums sort A→Z with Unknown last; tracks keep track-number order
- * when present, else title. Pure — no I/O.
+ * under each artist). **Artist and album keys are case-insensitive** so
+ * “A Perfect Circle” / “a perfect circle” and “OK Computer” / “ok computer”
+ * merge into one row; the display name prefers the most common spelling
+ * (then the one with more capitals). Sort A→Z with Unknown last; tracks keep
+ * track-number order when present, else title. Pure — no I/O.
  */
 fun groupLibraryByArtist(tracks: List<LocalTrack>): List<ArtistGroup> {
     val expanded = expandArtistCredits(tracks.distinctBy { it.fileIdentity() })
@@ -67,14 +67,41 @@ fun groupLibraryByArtist(tracks: List<LocalTrack>): List<ArtistGroup> {
         .map { (_, artistTracks) ->
             val displayName = pickArtistDisplayName(artistTracks.map { it.displayArtist })
             val albums = artistTracks
-                .groupBy { it.album?.takeIf { a -> a.isNotBlank() } ?: UNKNOWN_ALBUM }
-                .map { (albumName, albumTracks) ->
-                    AlbumGroup(name = albumName, tracks = albumTracks.sortedWith(trackOrder()))
+                .groupBy {
+                    val raw = it.album?.takeIf { a -> a.isNotBlank() }?.trim()
+                    if (raw == null) UNKNOWN_ALBUM.lowercase() else raw.lowercase()
+                }
+                .map { (_, albumTracks) ->
+                    AlbumGroup(
+                        name = pickAlbumDisplayName(albumTracks.mapNotNull { t ->
+                            t.album?.takeIf { a -> a.isNotBlank() }?.trim()
+                        }),
+                        tracks = albumTracks.sortedWith(trackOrder()),
+                    )
                 }
                 .sortedWith(albumOrder())
             ArtistGroup(name = displayName, tracks = artistTracks, albums = albums)
         }
         .sortedWith(artistOrder())
+}
+
+/**
+ * Display spelling for case-variant album group: prefer title-like casing,
+ * then most frequent spelling, then length. Case variants are one group
+ * (caller groups by lowercase key).
+ */
+fun pickAlbumDisplayName(spellings: List<String>): String {
+    val cleaned = spellings.map { it.trim() }.filter { it.isNotEmpty() }
+    if (cleaned.isEmpty()) return UNKNOWN_ALBUM
+    val counts = cleaned.groupingBy { it }.eachCount()
+    return counts.entries
+        .sortedWith(
+            compareByDescending<Map.Entry<String, Int>> { titleCaseScore(it.key) }
+                .thenByDescending { it.value }
+                .thenByDescending { it.key.length },
+        )
+        .first()
+        .key
 }
 
 /**

@@ -231,6 +231,13 @@ class TrackCurationService(
      * earlier sessions fetched metadata before the cache existed.
      */
     suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) {
+        // SQL + HTTP + sidecar — never on the Android main thread.
+        withContext(Dispatchers.IO) {
+            ensureArtworkForRowIo(row)
+        }
+    }
+
+    private suspend fun ensureArtworkForRowIo(row: ResolvedPlaylistTrack) {
         val key = host.storageKey(row)
         var meta = host.getMeta(row) ?: return
         // Album: a non-blank stored name is what the user (or a prior fetch)
@@ -402,95 +409,60 @@ class TrackCurationService(
 
     /**
      * Reject the fetched artwork for a track (T29): flag no-fetch, erase the
-     * URL, delete the cached image file, clear sidecar art, refresh backdrop.
+     * URL, delete the cached image file, refresh backdrop.
      * Appends the URL to [TrackMetadata.artworkRejectedUrls] (multiple FPs).
-     * The audio file itself is never touched.
+     * Sidecar is not read/written here (recovery only).
      */
     fun rejectArtwork(row: ResolvedPlaylistTrack) {
-        val meta = host.getMeta(row) ?: return
-        val path = row.match?.local?.filePath
-        val rejectedUrl = meta.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
-        val urls = when {
-            rejectedUrl == null -> meta.artworkRejectedUrls
-            else -> (meta.artworkRejectedUrls + rejectedUrl).distinct()
-        }
-        host.putMeta(
-            row,
-            meta.copy(
-                artworkUrl = null,
-                artworkRejected = urls.isNotEmpty(),
-                artworkRejectedUrls = urls,
-                fetchedAtEpochMs = meta.fetchedAtEpochMs,
-            ),
-        )
-        if (path == null) return
-        val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
-        // Delete the cached image beside the file, if present.
-        runCatching { com.slotify.app.metadata.artworkCacheFileFor(resolved).delete() }
-        // Clear artwork from the directory sidecar (external collections).
-        if (!host.isUnderSlotify(path)) {
-            val file = java.io.File(path)
-            file.parentFile?.let { dir ->
-                runCatching {
-                    val existing = com.slotify.app.metadata.readDirectorySidecar(dir)
-                        ?.songs?.get(file.name) ?: return@runCatching
-                    putDirectorySidecarSong(
-                        dir,
-                        file.name,
-                        existing.copy(artworkUrl = null, artworkJpegBase64 = null),
-                    )
-                }
+        scope.launch(Dispatchers.IO) {
+            val meta = host.getMeta(row) ?: return@launch
+            val path = row.match?.local?.filePath
+            val rejectedUrl = meta.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val urls = when {
+                rejectedUrl == null -> meta.artworkRejectedUrls
+                else -> (meta.artworkRejectedUrls + rejectedUrl).distinct()
             }
+            host.putMeta(
+                row,
+                meta.copy(
+                    artworkUrl = null,
+                    artworkRejected = urls.isNotEmpty(),
+                    artworkRejectedUrls = urls,
+                    fetchedAtEpochMs = meta.fetchedAtEpochMs,
+                ),
+            )
+            if (path == null) return@launch
+            val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
+            runCatching { com.slotify.app.metadata.artworkCacheFileFor(resolved).delete() }
+            host.dropCoverArtCache(resolved)
+            refreshCoverArtIfCurrent(resolved)
         }
-        // Drop the decoded backdrop and re-read (embedded art still wins).
-        host.dropCoverArtCache(resolved)
-        refreshCoverArtIfCurrent(resolved)
     }
 
     /**
-     * Apply the current metadata image to this song's file (Slotify folder)
-     * or its **per-song sidecar** (external collection — audio never written).
-     * Sidecar art is the explicit override and wins over embedded/cache on
-     * every later read. Symlinks are refused inside [YoutubeSource.embedArt].
+     * Apply the current metadata image to this song: embed into the file when
+     * under Slotify, otherwise write **`.cover.jpg` only** (audio never written;
+     * sidecar not used for art — recovery only).
      */
     fun forceEmbedArtwork(row: ResolvedPlaylistTrack) {
         scope.launch {
             val path = row.match?.local?.filePath ?: return@launch
             val meta = host.getMeta(row) ?: return@launch
             val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
-            // Prefer the metadata URL (art the user chose) over a possibly
-            // stale sidecar cache left from an earlier image.
             val bytes = meta.artworkUrl?.let { url ->
                 runCatching { artHttpClient.get(url).body<ByteArray>() }.getOrNull()
             } ?: runCatching { com.slotify.app.metadata.readArtworkCache(resolved) }.getOrNull()
-                ?: runCatching { com.slotify.app.metadata.readSidecarSongArt(resolved) }.getOrNull()
             if (bytes == null || bytes.isEmpty()) {
                 emit("No artwork available to write for this song")
                 return@launch
             }
 
             if (!host.isUnderSlotify(path)) {
-                // External collection: store as this song's sidecar art only.
-                val file = java.io.File(path)
-                val dir = file.parentFile
-                if (dir == null) {
-                    emit("Couldn't locate folder for sidecar art")
-                    return@launch
-                }
-                val existing = com.slotify.app.metadata.readDirectorySidecar(dir)?.songs?.get(file.name)
-                com.slotify.app.metadata.putDirectorySidecarSong(
-                    dir,
-                    file.name,
-                    (existing ?: com.slotify.app.metadata.SidecarSong()).copy(
-                        artworkJpegBase64 = java.util.Base64.getEncoder().encodeToString(bytes),
-                        artworkUrl = meta.artworkUrl ?: existing?.artworkUrl,
-                        fetchedAtEpochMs = meta.fetchedAtEpochMs,
-                    ),
-                )
+                // External collection: `.cover.jpg` beside the song only.
                 runCatching { writeArtworkCache(resolved, bytes, overwrite = true) }
                 host.dropCoverArtCache(resolved)
                 refreshCoverArtIfCurrent(resolved)
-                emit("Artwork saved for this song (sidecar — file untouched)")
+                emit("Artwork saved for this song (.cover.jpg — file untouched)")
                 return@launch
             }
 
@@ -515,15 +487,13 @@ class TrackCurationService(
     }
 
     /**
-     * Persist [meta]'s artwork for [row]'s file: sidecar entry for external
-     * collections, mux for own artless files (symlink-safe), cache file beside
-     * any file that still has no image — then refresh the backdrop when this
-     * file is what's playing.
+     * Persist [meta]'s artwork for [row]'s file: **`.cover.jpg` cache** (and
+     * embed for own artless files). Sidecar is not used for art bytes —
+     * recovery only. Refresh backdrop when this file is what's playing.
      */
     private suspend fun persistArtworkForRow(row: ResolvedPlaylistTrack, meta: TrackMetadata) {
         if (meta.artworkRejected) return
         val path = row.match?.local?.filePath ?: return
-        // HTTP download + sidecar/cover writes — IO (Android LaunchedEffect is Main).
         withContext(Dispatchers.IO) {
             persistArtworkForRowIo(path, meta)
         }
@@ -535,59 +505,18 @@ class TrackCurationService(
             host.coverArtReader().readArt(resolved)
         }.getOrNull() != null
 
-        // External collection: metadata sidecar beside the songs (audio untouched).
-        // Always record artworkUrl; also pull bytes into the sidecar so this
-        // song's explicit art wins over whatever is embedded in the file.
-        if (!host.isUnderSlotify(path)) {
-            val file = java.io.File(path)
-            val artUrl = meta.artworkUrl
-            var artBytes: ByteArray? = null
-            if (artUrl != null) {
-                // Download the *current* URL first — preferring existing sidecar
-                // bytes kept the old cover after a re-find/album-art search.
-                artBytes = runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
-                    ?: runCatching { com.slotify.app.metadata.readSidecarSongArt(resolved) }.getOrNull()
-            }
-            file.parentFile?.let { dir ->
-                runCatching {
-                    val existing = readDirectorySidecar(dir)?.songs?.get(file.name)
-                    putDirectorySidecarSong(
-                        dir,
-                        file.name,
-                        trackMetadataToSidecarSong(
-                            meta.copy(artworkUrl = artUrl ?: meta.artworkUrl),
-                            existing,
-                        ).copy(
-                            artworkJpegBase64 = artBytes?.let {
-                                java.util.Base64.getEncoder().encodeToString(it)
-                            } ?: existing?.artworkJpegBase64,
-                        ),
-                    )
-                }
-            }
-            if (artBytes != null) {
-                runCatching { writeArtworkCache(resolved, artBytes, overwrite = true) }
-            }
-            // Drop decoded backdrop bitmap so reload cannot serve the old cover.
-            host.dropCoverArtCache(resolved)
-            refreshCoverArtIfCurrent(resolved)
-            return
-        }
-
-        // Own folder: always materialize the *current* metadata art into
-        // `.cover.jpg` (and mux into artless files). Curated/fetched art must
-        // beat an older embedded cover on the backdrop — skipping when
-        // hasEmbedded left the previous picture as the only source.
         val artUrl = meta.artworkUrl
+        var artBytes: ByteArray? = null
         if (artUrl != null) {
-            val bytes = runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
-                ?: readArtworkCache(resolved)
-            if (bytes != null) {
-                if (!hasEmbedded) {
-                    // Artless file: try mux (skips symlinks, T27).
-                    runCatching { host.embedArt(path, bytes, false) }
-                }
-                runCatching { writeArtworkCache(resolved, bytes, overwrite = true) }
+            artBytes = runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
+                ?: runCatching { com.slotify.app.metadata.readArtworkCache(resolved) }.getOrNull()
+        }
+        if (artBytes != null) {
+            runCatching { writeArtworkCache(resolved, artBytes, overwrite = true) }
+            if (!host.isUnderSlotify(path) && !hasEmbedded) {
+                // External: cache only (audio never written).
+            } else if (!hasEmbedded) {
+                runCatching { host.embedArt(path, artBytes, false) }
             }
         }
         host.dropCoverArtCache(resolved)
@@ -799,11 +728,16 @@ class TrackCurationService(
     fun setMetadataTitle(row: ResolvedPlaylistTrack, title: String) {
         val cleaned = title.trim()
         if (cleaned.isEmpty()) return
-        val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
-        if (cleaned == meta.title) return
-        val next = meta.copy(title = cleaned, fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs())
-        // Shard + sidecar rewrite can be large (base64 art) — never on the UI thread (Android ANR).
-        scope.launch(Dispatchers.IO) { host.putMeta(row, next) }
+        // Read + sidecar write off Main (Android ANR).
+        scope.launch(Dispatchers.IO) {
+            val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
+            if (cleaned == meta.title) return@launch
+            val next = meta.copy(
+                title = cleaned,
+                fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
+            )
+            host.putMeta(row, next)
+        }
     }
 
     /**
@@ -818,11 +752,11 @@ class TrackCurationService(
     fun setMetadataArtist(row: ResolvedPlaylistTrack, artist: String) {
         val cleaned = artist.trim()
         if (cleaned.isEmpty()) return
-        val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
-        if (cleaned == meta.artist) return
-        val next = meta.withArtistField(cleaned)
-            .copy(fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs())
         scope.launch(Dispatchers.IO) {
+            val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
+            if (cleaned == meta.artist) return@launch
+            val next = meta.withArtistField(cleaned)
+                .copy(fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs())
             host.putMeta(row, next)
             // Keep file tags in step with the curated name (desktop + Android).
             val path = row.match?.local?.filePath
@@ -853,15 +787,15 @@ class TrackCurationService(
         albumSearchJob = null
         pendingAlbumSearch = null
         albumSearchTrackKey = null
-        val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
-        // Manual edit keeps an existing lock; a new name starts unlocked
-        // until the user presses Lock album.
-        val next = meta.copy(
-            album = cleaned,
-            albumRejected = false,
-            fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
-        )
         scope.launch(Dispatchers.IO) {
+            val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
+            // Manual edit keeps an existing lock; a new name starts unlocked
+            // until the user presses Lock album.
+            val next = meta.copy(
+                album = cleaned,
+                albumRejected = false,
+                fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
+            )
             host.putMeta(row, next)
             _albumSearchStatus.value = null
         }
@@ -975,10 +909,12 @@ class TrackCurationService(
      * when a key is configured.
      */
     fun setTrackIsThai(row: ResolvedPlaylistTrack, thai: Boolean) {
-        val existing = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
-        if (existing.isThai == thai) return
-        host.putMeta(row, existing.copy(isThai = thai))
-        host.showMessage(if (thai) "Marked as Thai" else "Thai mark cleared")
+        scope.launch(Dispatchers.IO) {
+            val existing = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
+            if (existing.isThai == thai) return@launch
+            host.putMeta(row, existing.copy(isThai = thai))
+            host.showMessage(if (thai) "Marked as Thai" else "Thai mark cleared")
+        }
     }
 
     /** Re-read cover art for [path] when it is the current track (post-fetch). */

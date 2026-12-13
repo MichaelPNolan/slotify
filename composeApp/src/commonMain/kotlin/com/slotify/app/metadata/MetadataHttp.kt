@@ -26,15 +26,46 @@ sealed class MetadataHttpResult<out T> {
 /**
  * Minimum interval between requests to one host. Mutex held across the call so
  * same-host providers stay sequential.
+ *
+ * [MetadataPriority.User] (UI button presses) yields no queue jump past an
+ * in-flight HTTP call, but **blocks new Background work** until the user
+ * request finishes so auto-fetch cannot starve the foreground.
  */
+enum class MetadataPriority {
+    /** Explicit UI action (Find other bio, Find photo, Look up…). */
+    User,
+    /** Auto-fetch, scroll settle, track enrich, album art, etc. */
+    Background,
+}
+
 class MetadataRateLimiter(
     private val intervalMs: Long,
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val mutex = Mutex()
     private var lastRequestTime = 0L
+    private var userPending = 0
 
-    suspend fun <T> execute(block: suspend () -> T): T = mutex.withLock {
+    suspend fun <T> execute(
+        priority: MetadataPriority = MetadataPriority.Background,
+        block: suspend () -> T,
+    ): T {
+        if (priority == MetadataPriority.User) {
+            userPending++
+            try {
+                return runRequest(block)
+            } finally {
+                userPending--
+            }
+        }
+        // Background: wait while any user request is queued or running.
+        while (userPending > 0) {
+            delay(50)
+        }
+        return runRequest(block)
+    }
+
+    private suspend fun <T> runRequest(block: suspend () -> T): T = mutex.withLock {
         val elapsed = clock() - lastRequestTime
         if (elapsed < intervalMs && intervalMs > 0) {
             delay(intervalMs - elapsed)
@@ -46,6 +77,13 @@ class MetadataRateLimiter(
         }
     }
 }
+
+/**
+ * Process-wide Wikipedia host limiter — every [WikipediaMetadataProvider]
+ * instance shares one 100ms spacing so artist browse + track enrich cannot
+ * open two independent queues against en.wikipedia.org.
+ */
+val WikipediaHostLimiter: MetadataRateLimiter = MetadataRateLimiter(100)
 
 /**
  * GET-oriented metadata client (JSON as text). Fail-fast timeouts match the

@@ -23,12 +23,9 @@ import com.slotify.app.data.readPlaylistBackup
 import com.slotify.app.data.sanitizeBackupName
 import com.slotify.app.data.writePlaylistBackupZip
 import com.slotify.app.data.appFingerprintsStore
-import com.slotify.app.metadata.readDirectorySidecar
-import com.slotify.app.metadata.putDirectorySidecarSong
 import com.slotify.app.metadata.writeDirectorySidecar
 import com.slotify.app.metadata.trackMetadataToSidecarSong
 import com.slotify.app.metadata.sidecarSongToTrackMetadata
-import com.slotify.app.metadata.DIRECTORY_SIDECAR_FILE
 import com.slotify.app.metadata.readArtworkCache
 import com.slotify.app.metadata.writeArtworkCache
 import com.slotify.app.metadata.resolveSongArtwork
@@ -149,8 +146,6 @@ import com.slotify.app.metadata.buildSupersedePathIndex
 import com.slotify.app.metadata.canSeedArtistFromTags
 import com.slotify.app.metadata.canonicalTrackKey
 import com.slotify.app.metadata.durableStorageKey
-import com.slotify.app.metadata.importDirectorySidecar
-import com.slotify.app.metadata.importSidecarSong
 import com.slotify.app.metadata.isCanonicalTrackKey
 import com.slotify.app.metadata.parsedForArtistList
 import com.slotify.app.metadata.upgradeSupersededMetadataKeys
@@ -622,28 +617,14 @@ class AppCoordinator(
         browseArt.ensureAlbumArt(artist, album, sampleTracks)
 
     /**
-     * After [player.load]: resolve this track’s sidecar metadata (one shard
-     * read). If missing, enrich just this track — never the whole library file.
+     * After [player.load]: ensure browse art for this track. Metadata comes
+     * from SQL only — never import directory sidecars on the play path.
      */
     private fun kickPlaybackMetadata(entry: QueueEntry) {
         scope.launch {
             val canonical = canonicalTrackKey(entry.path)
-            var hit = metadataStore.get(canonical)
-            if (hit == null) {
-                // Folder sidecar from another Slotify install — user flags first.
-                val resolved = com.slotify.app.data.resolveSymlinkTarget(entry.path)
-                java.io.File(resolved).parentFile?.let { dir ->
-                    runCatching {
-                        val song = readDirectorySidecar(dir)?.songs?.get(java.io.File(resolved).name)
-                        if (song != null) {
-                            metadataStore.importSidecarSong(canonical, song)
-                            hit = metadataStore.get(canonical)
-                        }
-                    }
-                }
-            }
+            val hit = metadataStore.get(canonical)
             if (hit != null) {
-                // Already have sidecar — make sure browse art is persisted.
                 val track = _library.value.find { t ->
                     t.filePath == entry.path ||
                         com.slotify.app.data.resolveSymlinkTarget(t.filePath) == entry.path
@@ -657,7 +638,7 @@ class AppCoordinator(
                 t.filePath == entry.path ||
                     com.slotify.app.data.resolveSymlinkTarget(t.filePath) == entry.path
             } ?: return@launch
-            // Audio is already loading — fetch sidecar for this track only.
+            // SQL miss → network enrich only (no sidecar read).
             ensureLibraryTracksMeta(listOf(track))
         }
     }
@@ -665,20 +646,10 @@ class AppCoordinator(
     /**
      * Fill TrackMetadata for library tracks that have none (info panel +
      * album-art sources). Durable key is [canonicalTrackKey] only.
+     * **SQL + network only** — no directory sidecar import.
      */
     fun ensureLibraryTracksMeta(tracks: List<LocalTrack>) {
-        // Sidecar reads are disk I/O — never on the composition thread (ANR).
         scope.launch(Dispatchers.IO) {
-            // Portable sidecar (another install) first — user locks/rejects win.
-            for (t in tracks) {
-                val key = canonicalTrackKey(t.filePath)
-                val resolved = com.slotify.app.data.resolveSymlinkTarget(t.filePath)
-                val file = java.io.File(resolved)
-                val song = readDirectorySidecar(file.parentFile)?.songs?.get(file.name) ?: continue
-                if (metadataStore.get(key) == null) {
-                    metadataStore.importSidecarSong(key, song)
-                }
-            }
             val missing = tracks.filter { t ->
                 metadataStore.get(canonicalTrackKey(t.filePath)) == null
             }
@@ -2463,7 +2434,8 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 metadataStore.endBatch()
                 upgradeMetadataKeysNow()
                 emit("Converted to database · ${report.counts.size} tables verified")
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // UnsatisfiedLinkError / Errors from native loaders must not kill the process.
                 emit("Conversion failed: ${e.message ?: e::class.simpleName}")
             } finally {
                 _jsonToSqlRunning.value = false
