@@ -90,10 +90,20 @@ fun PlayerBar(state: AppCoordinator) {
 
     // Display-only: reads whatever the info panel already stored. Playback
     // never triggers a fetch (user opens "i" for that).
-    val trackKey = queueView.playing?.trackKey
+    // Lyrics live under the durable `lib:<path>` key — playlist queue entries
+    // still carry the remote/bootstrap trackKey, so resolve via path first.
+    val playingEntry = queueView.playing
+    val trackKey = playingEntry?.path
+        ?.takeIf { it.isNotBlank() }
+        ?.let { com.slotify.app.metadata.canonicalTrackKey(it) }
+        ?: playingEntry?.trackKey
     val lyricLines = remember(trackKey, metaRevision) {
-        trackKey?.let { key -> parseSyncedLyrics(state.metadataFor(key)?.lyrics) }
-            ?: emptyList()
+        trackKey?.let { key ->
+            val lyrics = state.metadataFor(key)?.lyrics
+                // Fallback: queue/bootstrap key (unmatched remote rows).
+                ?: playingEntry?.trackKey?.let { state.metadataFor(it)?.lyrics }
+            parseSyncedLyrics(lyrics)
+        } ?: emptyList()
     }
     val lyricLine = currentLyricLine(lyricLines, position)
 
