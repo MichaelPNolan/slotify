@@ -23,19 +23,24 @@ class AlbumPolicyService(
     )
 
     /**
-     * Reject the stored album name. The rejected title is kept in
-     * [TrackMetadata.albumRejectedName] so a refresh cannot accept the same
-     * name twice. Clears the lock so Search album again can run.
+     * Reject the stored album name. Appends to [TrackMetadata.albumRejectedNames]
+     * (multiple false positives) so later searches skip every banned title.
+     * Clears the lock so Search album again can run.
      */
     fun rejectAlbumName(row: ResolvedPlaylistTrack) {
         host.cancelAlbumSearch()
         val meta = host.getMeta(row) ?: return
         val rejected = meta.album.trim().takeIf { it.isNotEmpty() }
             ?: meta.albumRejectedName
+        val names = when {
+            rejected.isNullOrBlank() -> meta.albumRejectedNames
+            else -> (meta.albumRejectedNames + rejected).distinct()
+        }
         val next = meta.copy(
             album = "",
-            albumRejected = true,
-            albumRejectedName = rejected,
+            albumRejected = names.isNotEmpty(),
+            albumRejectedName = rejected ?: names.lastOrNull(),
+            albumRejectedNames = names,
             albumLocked = false,
             fetchedAtEpochMs = nowEpochMs(),
         )

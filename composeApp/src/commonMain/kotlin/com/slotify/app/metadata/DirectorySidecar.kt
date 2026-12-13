@@ -43,8 +43,12 @@ data class SidecarSong(
     val albumRejected: Boolean = false,
     /** Title the user rejected so a later search cannot accept it twice. */
     val albumRejectedName: String? = null,
+    /** Every album title rejected (false positives) — search skips all of these. */
+    val albumRejectedNames: List<String> = emptyList(),
     /** User rejected fetched artwork — never fetch or cache art again. */
     val artworkRejected: Boolean = false,
+    /** Every artwork URL rejected (false positives). */
+    val artworkRejectedUrls: List<String> = emptyList(),
     val year: Int? = null,
     /** Thai music piece (manual or script-detected) — routes metadata search. */
     val isThai: Boolean = false,
@@ -150,7 +154,9 @@ fun mergeSidecarSongInto(
         albumLocked = stored.albumLocked || song.albumLocked,
         albumRejected = stored.albumRejected || song.albumRejected,
         albumRejectedName = stored.albumRejectedName ?: song.albumRejectedName,
+        albumRejectedNames = (stored.albumRejectedNames + song.albumRejectedNames).distinct(),
         artworkRejected = stored.artworkRejected || song.artworkRejected,
+        artworkRejectedUrls = (stored.artworkRejectedUrls + song.artworkRejectedUrls).distinct(),
         lyrics = stored.lyrics ?: song.lyrics,
         genres = stored.genres.ifEmpty { song.genres },
         year = stored.year ?: song.year,
@@ -179,7 +185,9 @@ fun trackMetadataToSidecarSong(meta: TrackMetadata, previous: SidecarSong? = nul
         albumLocked = meta.albumLocked,
         albumRejected = meta.albumRejected,
         albumRejectedName = meta.albumRejectedName,
+        albumRejectedNames = meta.albumRejectedNames,
         artworkRejected = meta.artworkRejected,
+        artworkRejectedUrls = meta.artworkRejectedUrls,
         year = meta.year ?: previous?.year,
         isThai = meta.isThai,
         thaiSourceUrl = meta.thaiSourceUrl ?: previous?.thaiSourceUrl,
@@ -241,13 +249,17 @@ fun reconcileTrackAndSidecar(
             albumLocked = fromSong.albumLocked || stored.albumLocked,
             albumRejected = fromSong.albumRejected || stored.albumRejected,
             albumRejectedName = fromSong.albumRejectedName ?: stored.albumRejectedName,
+            albumRejectedNames = (fromSong.albumRejectedNames + stored.albumRejectedNames).distinct(),
             artworkRejected = fromSong.artworkRejected || stored.artworkRejected,
+            artworkRejectedUrls = (fromSong.artworkRejectedUrls + stored.artworkRejectedUrls).distinct(),
         )
     }
     val meta = base.copy(
         albumLocked = base.albumLocked || stored.albumLocked || song.albumLocked,
         albumRejected = base.albumRejected || stored.albumRejected || song.albumRejected,
         albumRejectedName = base.albumRejectedName ?: stored.albumRejectedName ?: song.albumRejectedName,
+        albumRejectedNames = (base.albumRejectedNames + stored.albumRejectedNames + song.albumRejectedNames).distinct(),
+        artworkRejectedUrls = (base.artworkRejectedUrls + stored.artworkRejectedUrls + song.artworkRejectedUrls).distinct(),
         artworkRejected = base.artworkRejected || stored.artworkRejected || song.artworkRejected,
         fetchedAtEpochMs = ts,
     )

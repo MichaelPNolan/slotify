@@ -61,8 +61,14 @@ data class TrackMetadata(
     /**
      * The title the user rejected (kept after [albumRejected] clears the
      * display name) so a later search cannot accept the same name twice.
+     * Prefer [albumRejectedNames] when checking bans — multiple FPs are stored there.
      */
     val albumRejectedName: String? = null,
+    /**
+     * Every album title the user has rejected for this track (false positives).
+     * Search must skip **all** of these, not only [albumRejectedName].
+     */
+    val albumRejectedNames: List<String> = emptyList(),
     /**
      * User locked the album name — every automated write (enrich, backfill,
      * discography, tag sync, artwork-refetch album fill) leaves [album] alone.
@@ -71,6 +77,11 @@ data class TrackMetadata(
     val albumLocked: Boolean = false,
     /** User rejected the fetched artwork — never fetch or cache art again. */
     val artworkRejected: Boolean = false,
+    /**
+     * Every artwork URL the user has rejected (false positives). Fetch must
+     * skip **all** of these, not only the cleared [artworkUrl].
+     */
+    val artworkRejectedUrls: List<String> = emptyList(),
     val lyrics: String? = null,
     val genres: List<String> = emptyList(),
     /** Release year (YYYY) when a provider supplied a release date. */
@@ -89,6 +100,20 @@ data class TrackMetadata(
 data class MetadataDocument(
     val tracks: Map<String, TrackMetadata> = emptyMap(),
 )
+
+/** True when [name] is on this track’s album false-positive reject list. */
+fun TrackMetadata.isAlbumBanned(name: String?): Boolean {
+    val t = name?.trim()?.takeIf { it.isNotEmpty() } ?: return false
+    return albumRejectedNames.any { t.equals(it, ignoreCase = true) } ||
+        albumRejectedName?.let { t.equals(it, ignoreCase = true) } == true
+}
+
+/** Every distinct banned album title (legacy single name + full list). */
+fun TrackMetadata.allAlbumBans(): List<String> =
+    (albumRejectedNames + listOfNotNull(albumRejectedName))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
 
 /**
  * Write display [TrackMetadata.artist] and keep [TrackMetadata.artists] in

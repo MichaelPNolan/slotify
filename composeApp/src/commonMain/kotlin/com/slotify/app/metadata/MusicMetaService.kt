@@ -216,12 +216,12 @@ class MusicMetaService(
         onSource: (String) -> Unit = {},
     ): TrackMetadata? = try {
         val existing = store.get(trackKey)
-        val banned = existing?.albumRejectedName?.trim()?.takeIf { it.isNotEmpty() }
+        val banned = existing?.allAlbumBans().orEmpty()
         fun allowed(name: String?): String? {
             val t = name?.trim() ?: return null
             if (t.isEmpty()) return null
             if (isCompilationAlbumName(t)) return null
-            if (banned != null && t.equals(banned, ignoreCase = true)) return null
+            if (banned.any { t.equals(it, ignoreCase = true) }) return null
             return t
         }
         val preferred = allowed(album)
@@ -248,7 +248,7 @@ class MusicMetaService(
                     artist = visibleArtist ?: storedArtist,
                     album = when {
                         base.albumLocked -> base.album
-                        base.albumRejected -> base.album
+                        base.isAlbumBanned(base.album) -> preferred ?: ""
                         preferred != null && base.album.isBlank() -> preferred
                         base.album.isNotBlank() -> base.album
                         else -> base.album
@@ -322,7 +322,9 @@ class MusicMetaService(
         val providerAlbum = allowed(fields.album)
         val storedAlbum = when {
             fresh?.albumLocked == true -> fresh.album
-            fresh?.albumRejected == true -> fresh.album
+            // Banned / blank → take provider or preferred (keep searching).
+            fresh != null && fresh.isAlbumBanned(fresh.album) ->
+                preferred ?: providerAlbum ?: ""
             !fresh?.album.isNullOrBlank() && allowed(fresh.album) != null -> fresh.album
             preferred != null -> preferred
             else -> providerAlbum ?: ""
@@ -367,6 +369,8 @@ class MusicMetaService(
                 },
                 albumRejected = fresh?.albumRejected ?: false,
                 albumRejectedName = fresh?.albumRejectedName,
+                albumRejectedNames = fresh?.albumRejectedNames.orEmpty(),
+                artworkRejectedUrls = fresh?.artworkRejectedUrls.orEmpty(),
                 albumLocked = fresh?.albumLocked ?: false,
                 artworkRejected = fresh?.artworkRejected ?: false,
                 lyrics = newLyrics ?: fresh?.lyrics,
@@ -486,12 +490,17 @@ class MusicMetaService(
                 AlbumBackfillHit(it, artistListOf(existing.artists, artist).firstOrNull() ?: artist)
             }
         }
-        val banned = existing?.albumRejectedName?.trim()?.takeIf { it.isNotEmpty() }
+        val banned = existing?.let { m ->
+            (m.albumRejectedNames + listOfNotNull(m.albumRejectedName))
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        }.orEmpty()
         fun acceptable(name: String?): String? {
             val t = name?.trim() ?: return null
             if (t.isEmpty()) return null
             if (isCompilationAlbumName(t)) return null
-            if (banned != null && t.equals(banned, ignoreCase = true)) return null
+            if (banned.any { t.equals(it, ignoreCase = true) }) return null
             return t
         }
 
@@ -608,12 +617,12 @@ class MusicMetaService(
     internal fun putAlbumUnlessEdited(trackKey: String, albumName: String, isThai: Boolean) {
         val fresh = store.get(trackKey) ?: return
         if (fresh.albumLocked) return
-        if (fresh.albumRejected) return
+        // Reject list = wrong matches to skip — only block *this* name, not all search.
+        if (fresh.isAlbumBanned(albumName)) return
         if (fresh.album.isNotBlank()) return
         store.put(
             fresh.copy(
                 album = albumName,
-                albumRejected = false,
                 isThai = fresh.isThai || isThai,
             ),
         )

@@ -158,12 +158,15 @@ class TrackCurationService(
      * [TrackMetadata.albumLocked] is about *writes*, not this hint.
      */
     private fun queryAlbumContext(row: ResolvedPlaylistTrack, meta: TrackMetadata): String? {
-        if (meta.albumRejected) return null
-        meta.album.trim().takeIf { it.isNotEmpty() }?.let { return it }
+        // Banned names are wrong matches — never use them as the query hint.
+        // Still allow tag/remote fallbacks so search can find a *different* name.
+        meta.album.trim().takeIf { it.isNotEmpty() && !meta.isAlbumBanned(it) }?.let { return it }
         return listOf(albumContextFor(row), row.remote.albumName)
             .filterNotNull()
             .map { it.trim() }
-            .firstOrNull { it.isNotEmpty() && !isCompilationAlbumName(it) }
+            .firstOrNull {
+                it.isNotEmpty() && !isCompilationAlbumName(it) && !meta.isAlbumBanned(it)
+            }
     }
 
     suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
@@ -171,10 +174,10 @@ class TrackCurationService(
         val stored = metadataStore.get(storageKey)
         // Stored name (manual edit / fetch) is the preferred album for the
         // search — not file tags — so Edit album immediately changes queries.
-        // Lock only stops later automated *writes* from replacing it.
+        // Banned names are skipped; lock only stops later automated *writes*.
         val preferredAlbum = stored?.album?.trim()?.takeIf {
-            it.isNotEmpty() && stored.albumRejected != true
-        } ?: albumContextFor(row)
+            it.isNotEmpty() && !stored.isAlbumBanned(it)
+        } ?: albumContextFor(row)?.takeIf { stored == null || !stored.isAlbumBanned(it) }
         val rawTitle = row.remote.name
         val meta = host.musicMeta.enrichTrack(
             trackKey = storageKey,
@@ -232,9 +235,9 @@ class TrackCurationService(
         var meta = host.getMeta(row) ?: return
         // Album: a non-blank stored name is what the user (or a prior fetch)
         // chose — do **not** let file tags overwrite an Edit album. Tags only
-        // fill a blank; then backfill. Reject suppresses both. Lock stops
-        // automated overwrites (backfill already no-ops when locked).
-        if (!meta.albumRejected && !meta.albumLocked) {
+        // fill a blank; then backfill. Banned names are skipped (reject list);
+        // lock stops automated overwrites (backfill already no-ops when locked).
+        if (!meta.albumLocked && (meta.album.isBlank() || meta.isAlbumBanned(meta.album))) {
             val localAlbum = albumContextFor(row)
             if (meta.album.isBlank() && localAlbum != null) {
                 host.putMeta(row, meta.copy(album = localAlbum))
@@ -322,14 +325,14 @@ class TrackCurationService(
                 // Locked / stored (manual or prior) album is never rewritten by an art pass.
                 album = when {
                     fresh.albumLocked -> fresh.album
-                    fresh.albumRejected -> ""
+                    fresh.isAlbumBanned(fresh.album) -> ""
                     fresh.album.isNotBlank() -> fresh.album
                     else -> albumContextFor(row)
-                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(fresh.albumRejectedName, ignoreCase = true) }
+                        ?.takeIf { !isCompilationAlbumName(it) && !fresh.isAlbumBanned(it) }
                         ?: result.albumTitle?.takeIf {
                             it.isNotBlank() &&
                                 !isCompilationAlbumName(it) &&
-                                !it.equals(fresh.albumRejectedName, ignoreCase = true)
+                                !fresh.isAlbumBanned(it)
                         }
                         ?: fresh.album
                 },
@@ -379,14 +382,14 @@ class TrackCurationService(
                 artworkRejected = false,
                 album = when {
                     fresh.albumLocked -> fresh.album
-                    fresh.albumRejected -> ""
+                    fresh.isAlbumBanned(fresh.album) -> ""
                     fresh.album.isNotBlank() -> fresh.album
                     else -> albumContextFor(row)
-                        ?.takeIf { !isCompilationAlbumName(it) && !it.equals(fresh.albumRejectedName, ignoreCase = true) }
+                        ?.takeIf { !isCompilationAlbumName(it) && !fresh.isAlbumBanned(it) }
                         ?: result.albumTitle?.takeIf {
                             it.isNotBlank() &&
                                 !isCompilationAlbumName(it) &&
-                                !it.equals(fresh.albumRejectedName, ignoreCase = true)
+                                !fresh.isAlbumBanned(it)
                         }
                         ?: fresh.album
                 },
@@ -400,12 +403,26 @@ class TrackCurationService(
     /**
      * Reject the fetched artwork for a track (T29): flag no-fetch, erase the
      * URL, delete the cached image file, clear sidecar art, refresh backdrop.
+     * Appends the URL to [TrackMetadata.artworkRejectedUrls] (multiple FPs).
      * The audio file itself is never touched.
      */
     fun rejectArtwork(row: ResolvedPlaylistTrack) {
         val meta = host.getMeta(row) ?: return
         val path = row.match?.local?.filePath
-        host.putMeta(row, meta.copy(artworkUrl = null, artworkRejected = true, fetchedAtEpochMs = meta.fetchedAtEpochMs))
+        val rejectedUrl = meta.artworkUrl?.trim()?.takeIf { it.isNotEmpty() }
+        val urls = when {
+            rejectedUrl == null -> meta.artworkRejectedUrls
+            else -> (meta.artworkRejectedUrls + rejectedUrl).distinct()
+        }
+        host.putMeta(
+            row,
+            meta.copy(
+                artworkUrl = null,
+                artworkRejected = urls.isNotEmpty(),
+                artworkRejectedUrls = urls,
+                fetchedAtEpochMs = meta.fetchedAtEpochMs,
+            ),
+        )
         if (path == null) return
         val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
         // Delete the cached image beside the file, if present.
@@ -700,14 +717,15 @@ class TrackCurationService(
             val fresh = host.getMeta(row) ?: meta
             // found already excluded albumRejectedName / compilation titles.
             val acceptsFound = found.album.isNotBlank() &&
-                !found.album.equals(fresh.albumRejectedName, ignoreCase = true) &&
+                !fresh.isAlbumBanned(found.album) &&
                 !isCompilationAlbumName(found.album)
             val next = when {
                 fresh.albumLocked -> fresh
-                // Non-rejected stored name wins (manual edit / prior fetch).
-                !fresh.albumRejected && fresh.album.isNotBlank() -> fresh
-                // Rejected or blank: take a *different* acceptable hit and clear
-                // the reject flag (keep albumRejectedName so the old name stays banned).
+                // Non-banned stored name wins (manual edit / prior fetch).
+                fresh.album.isNotBlank() && !fresh.isAlbumBanned(fresh.album) -> fresh
+                // Blank or banned: take a *different* acceptable hit.
+                // Reject **names** stay in albumRejectedNames — only the
+                // display flag clears so search is not treated as “give up”.
                 acceptsFound -> fresh.copy(
                     album = found.album,
                     albumRejected = false,
@@ -717,16 +735,17 @@ class TrackCurationService(
             }
             // Mirror onto the durable key + sidecar so panel + playlist agree.
             host.putMeta(row, next)
+            val bannedLeft = next.isAlbumBanned(next.album)
             _albumSearchStatus.value = when {
                 next.albumLocked -> "Album: ${next.album}"
-                next.albumRejected -> "Album still rejected"
-                next.album.isNotBlank() -> "Album: ${next.album}"
-                else -> "Album: ${found.album}"
+                next.album.isNotBlank() && !bannedLeft -> "Album: ${next.album}"
+                acceptsFound && next.album.isNotBlank() -> "Album: ${next.album}"
+                else -> "No acceptable album yet — try Search again"
             }
-            if (next.album.isNotBlank() && !next.albumRejected) {
+            if (next.album.isNotBlank() && !bannedLeft) {
                 emit("Album: ${next.album}")
-            } else if (next.albumRejected) {
-                emit("Rejected name not reused — try Edit album")
+            } else if (!acceptsFound) {
+                emit("No non-banned album found — try Search again")
             }
             // Art search with the artist credit that produced the album hit.
             if (next.artworkUrl.isNullOrBlank() && !next.artworkRejected) {

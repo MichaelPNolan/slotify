@@ -134,6 +134,8 @@ class TrackMetadataWriter(
                 albumLocked = existing.albumLocked || source.albumLocked,
                 albumRejected = existing.albumRejected || source.albumRejected,
                 albumRejectedName = existing.albumRejectedName ?: source.albumRejectedName,
+                albumRejectedNames = (existing.albumRejectedNames + source.albumRejectedNames).distinct(),
+                artworkRejectedUrls = (existing.artworkRejectedUrls + source.artworkRejectedUrls).distinct(),
                 fetchedAtEpochMs = ts,
             )
             if (artist != existing.artist) next = next.withArtistField(artist)
@@ -181,9 +183,11 @@ fun mergeTrackMetadataHits(hits: List<TrackMetadata>): TrackMetadata? {
             ?: newest.genres,
         year = ordered.firstNotNullOfOrNull { it.year },
         albumLocked = newest.albumLocked,
-        albumRejected = newest.albumRejected,
+        albumRejected = newest.albumRejected || ordered.any { it.albumRejected },
         albumRejectedName = newest.albumRejectedName,
-        artworkRejected = newest.artworkRejected,
+        albumRejectedNames = ordered.flatMap { it.albumRejectedNames }.distinct(),
+        artworkRejected = newest.artworkRejected || ordered.any { it.artworkRejected },
+        artworkRejectedUrls = ordered.flatMap { it.artworkRejectedUrls }.distinct(),
         isThai = newest.isThai || ordered.any { it.isThai },
         thaiSourceUrl = newest.thaiSourceUrl
             ?: ordered.firstNotNullOfOrNull { it.thaiSourceUrl },
