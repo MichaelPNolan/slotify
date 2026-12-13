@@ -212,4 +212,123 @@ class SidecarOutboxDrainTest {
         // Full backup projects DB as source of truth for fields DB owns.
         assertEquals("Latest", sidecar.songs[audio.name]?.title)
     }
+
+    @Test
+    fun sidecarBackupInitializesBlankMetadataTitleFromLibrary() {
+        val dir = createTempDirectory("sidecar-lib-title").toFile()
+        dir.deleteOnExit()
+        val audio = File(dir, "Heart of Glass.mp3").also { it.writeBytes(byteArrayOf(3)) }
+        val h = handle(nowValue = 11L)
+
+        // Library index has the title; track_metadata was never given one.
+        h.db.saveLibrary(
+            listOf(
+                com.slotify.app.model.LocalTrack(
+                    filePath = audio.absolutePath,
+                    title = "Heart of Glass",
+                    artist = "Blondie",
+                    album = "Complete Picture",
+                ),
+            ),
+        )
+        val blank = TrackMetadata(
+            trackKey = "lib:${audio.absolutePath}",
+            title = "",
+            artist = "Blondie",
+            fetchedAtEpochMs = 5L,
+        )
+        h.store.put(blank)
+
+        val refresh = refreshOutdatedSidecars(h.store)
+        assertEquals(1, refresh.dirsRewritten)
+
+        // Metadata table initialized with the library title.
+        val stored = h.store.get(blank.trackKey)!!
+        assertEquals("Heart of Glass", stored.title)
+
+        val sidecar = readDirectorySidecar(dir)!!
+        val song = sidecar.songs[audio.name]!!
+        assertEquals("Heart of Glass", song.title)
+        assertEquals("Blondie", song.artist)
+    }
+
+    @Test
+    fun metadataTitleWinsOverLibraryWhenBothPresent() {
+        val dir = createTempDirectory("sidecar-title-precedence").toFile()
+        dir.deleteOnExit()
+        val audio = File(dir, "x.mp3").also { it.writeBytes(byteArrayOf(4)) }
+        val h = handle(nowValue = 12L)
+
+        h.db.saveLibrary(
+            listOf(
+                com.slotify.app.model.LocalTrack(
+                    filePath = audio.absolutePath,
+                    title = "Library Title",
+                    album = "Library Album",
+                ),
+            ),
+        )
+        h.store.put(
+            TrackMetadata(
+                trackKey = "lib:${audio.absolutePath}",
+                title = "Curated Title",
+                album = "Curated Album",
+                fetchedAtEpochMs = 9L,
+            ),
+        )
+
+        refreshOutdatedSidecars(h.store)
+
+        val stored = h.store.get("lib:${audio.absolutePath}")!!
+        assertEquals("Curated Title", stored.title)
+        assertEquals("Curated Album", stored.album)
+        val sidecar = readDirectorySidecar(dir)!!
+        assertEquals("Curated Title", sidecar.songs[audio.name]?.title)
+        assertEquals("Curated Album", sidecar.songs[audio.name]?.album)
+    }
+
+    @Test
+    fun sidecarBackupInitializesBlankAlbumFromLibrary() {
+        val dir = createTempDirectory("sidecar-lib-album").toFile()
+        dir.deleteOnExit()
+        val audio = File(dir, "Atomic.mp3").also { it.writeBytes(byteArrayOf(5)) }
+        val h = handle(nowValue = 13L)
+
+        h.db.saveLibrary(
+            listOf(
+                com.slotify.app.model.LocalTrack(
+                    filePath = audio.absolutePath,
+                    title = "Atomic",
+                    artist = "Blondie",
+                    album = "Complete Picture: The Very Best of Deborah Harry and Blondie",
+                ),
+            ),
+        )
+        val blankAlbum = TrackMetadata(
+            trackKey = "lib:${audio.absolutePath}",
+            title = "Atomic",
+            artist = "Blondie",
+            album = "",
+            fetchedAtEpochMs = 5L,
+        )
+        h.store.put(blankAlbum)
+
+        refreshOutdatedSidecars(h.store)
+
+        val stored = h.store.get(blankAlbum.trackKey)!!
+        assertEquals(
+            "Complete Picture: The Very Best of Deborah Harry and Blondie",
+            stored.album,
+        )
+        val sidecar = readDirectorySidecar(dir)!!
+        assertEquals(
+            "Complete Picture: The Very Best of Deborah Harry and Blondie",
+            sidecar.songs[audio.name]?.album,
+        )
+        // Scan record untouched.
+        assertEquals(
+            "Complete Picture: The Very Best of Deborah Harry and Blondie",
+            h.db.getLocalTrack(audio.absolutePath)!!.album,
+        )
+    }
 }

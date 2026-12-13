@@ -65,6 +65,19 @@ object SlotifyDb {
         return openDatabase(path).also { shared = it }
     }
 
+    /**
+     * Close the process-wide handle (null so the next [sharedDb] reopens).
+     * Required after JSON→SQL migrate **deletes** `slotify.db` — an open
+     * rusqlite connection keeps the old inode and would serve empty reads
+     * until process restart.
+     */
+    @Synchronized
+    fun closeShared() {
+        val handle = shared
+        shared = null
+        runCatching { handle?.close() }
+    }
+
     /** Open (or create) the operational database at [path] (schema v1). */
     fun openDatabase(path: String): OperationalDb {
         ensureNativeLibraryPath()

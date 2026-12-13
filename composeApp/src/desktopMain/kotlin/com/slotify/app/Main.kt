@@ -82,6 +82,15 @@ fun main() = application {
     val appIcon = remember {
         loadAppIconImage()?.let { BitmapPainter(it) }
     }
+    // Migration-gate Quit (and any other onQuitRequest) exits after drain.
+    DisposableEffect(state) {
+        state.onQuitRequest = {
+            state.beginGracefulShutdown {
+                javax.swing.SwingUtilities.invokeLater { exitApplication() }
+            }
+        }
+        onDispose { state.onQuitRequest = null }
+    }
     Window(
         onCloseRequest = {
             // Drain batches with overlay, then exit on the EDT (T4).

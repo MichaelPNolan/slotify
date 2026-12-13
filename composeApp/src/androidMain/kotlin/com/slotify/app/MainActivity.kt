@@ -124,7 +124,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state = rememberAppCoordinator()
-            App(state = state)
+            App(state = state, onQuit = { finish() })
         }
     }
 

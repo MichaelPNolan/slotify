@@ -83,8 +83,8 @@ data class AppSettings(
     val mprisEnabled: Boolean = false,
     /**
      * One-shot JSON/shard → SQL conversion (redesign upgrade path).
-     * [jsonToSqlConverted] = done; [jsonToSqlDeclined] = user chose “Not now”
-     * so we do **not** prompt on every launch. Neither set + JSON present → prompt.
+     * [jsonToSqlConverted] = done. [jsonToSqlDeclined] is legacy (old “Not now”);
+     * the startup gate no longer honors it — Convert or Quit until converted.
      */
     val jsonToSqlConverted: Boolean = false,
     val jsonToSqlDeclined: Boolean = false,

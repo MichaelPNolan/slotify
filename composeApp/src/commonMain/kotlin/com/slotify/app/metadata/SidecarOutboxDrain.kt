@@ -123,7 +123,10 @@ fun refreshOutdatedSidecars(store: MetadataStore): SidecarRefreshStats {
             continue
         }
         val dir = file.parentFile ?: continue
-        byDir.getOrPut(dir.absolutePath) { mutableListOf() }.add(file.name to meta)
+        // Precedence: track_metadata.title wins; blank → init from local_tracks
+        // (persisted), then project that row into the sidecar.
+        val ready = store.withLibraryTitleInitialized(meta)
+        byDir.getOrPut(dir.absolutePath) { mutableListOf() }.add(file.name to ready)
     }
 
     var rewritten = 0

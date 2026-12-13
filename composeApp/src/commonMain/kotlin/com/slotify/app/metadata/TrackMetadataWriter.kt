@@ -90,7 +90,9 @@ class TrackMetadataWriter(
         } else {
             now()
         }
-        val stamped = meta.copy(trackKey = primary, fetchedAtEpochMs = ts)
+        var stamped = meta.copy(trackKey = primary, fetchedAtEpochMs = ts)
+        // Metadata title wins; blank → init from local_tracks before sidecar/project.
+        stamped = store.withLibraryTitleInitialized(stamped)
 
         // Build the next sidecar document before put so enqueue can share the txn.
         val plan = if (!audioPath.isNullOrBlank()) {
@@ -127,6 +129,7 @@ class TrackMetadataWriter(
         val file = java.io.File(resolved)
         val dir = file.parentFile ?: return null
         val previous = readDirectorySidecar(dir)?.songs?.get(file.name)
+        // Precedence already applied in write() — project track_metadata only.
         val song = trackMetadataToSidecarSong(meta, previous)
             .copy(fetchedAtEpochMs = meta.fetchedAtEpochMs)
         val next = nextDirectorySidecar(dir, file.name, song)

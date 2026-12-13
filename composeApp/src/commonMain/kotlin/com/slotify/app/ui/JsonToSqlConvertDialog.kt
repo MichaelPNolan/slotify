@@ -8,28 +8,29 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 
 /**
- * One-shot offer: convert JSON/shard stores to the SQLite database.
- * Shown only when JSON exists and the user has neither converted nor
- * chosen “Not now” — never auto-migrates on every launch.
+ * Startup gate when operational JSON exists but has not been converted to
+ * SQLite (hard cutover — SQL-only reads). The user must **Convert now** or
+ * **Quit**; there is no “Not now” that would leave an empty database.
  */
 @Composable
 fun JsonToSqlConvertDialog(
     running: Boolean,
     onConvert: () -> Unit,
-    onNotNow: () -> Unit,
+    onQuit: () -> Unit,
 ) {
     AlertDialog(
-        onDismissRequest = { if (!running) onNotNow() },
+        // No dismiss path — an explicit Convert or Quit is required.
+        onDismissRequest = {},
         title = { Text("Convert to database?") },
         text = {
             if (running) {
                 Text("Converting JSON/shards to SQL… this can take a moment.")
             } else {
                 Text(
-                    "You still have JSON/shard data from an older version. " +
-                        "Convert it to the new database now?\n\n" +
-                        "Your JSON files are backed up beside the database — " +
-                        "nothing is deleted. You can also do this later from Settings.",
+                    "Slotify now stores playlists and library data in a database. " +
+                        "Your JSON/shard files from an older version have not been converted yet.\n\n" +
+                        "Convert now to continue, or quit and convert later. " +
+                        "JSON is archived beside the database — nothing is deleted.",
                 )
             }
         },
@@ -47,10 +48,10 @@ fun JsonToSqlConvertDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onNotNow,
+                onClick = onQuit,
                 enabled = !running,
             ) {
-                Text("Not now")
+                Text("Quit")
             }
         },
     )

@@ -56,9 +56,12 @@ private val SlotifyColors = darkColorScheme(
 
 /**
  * Root composable.
+ *
+ * [onQuit] is required for the JSON→SQL startup gate (Convert or Quit);
+ * desktop passes `exitApplication`, Android passes `Activity.finish`.
  */
 @Composable
-fun App(state: AppCoordinator) {
+fun App(state: AppCoordinator, onQuit: () -> Unit = { state.quitFromMigrationGate() }) {
     val ui by state.ui.collectAsState()
     val settings by state.settings.collectAsState()
     val storesReady by state.storesReady.collectAsState()
@@ -200,7 +203,7 @@ fun App(state: AppCoordinator) {
                         JsonToSqlConvertDialog(
                             running = jsonToSqlRunning,
                             onConvert = { state.acceptJsonToSqlConversion() },
-                            onNotNow = { state.declineJsonToSqlConversion() },
+                            onQuit = onQuit,
                         )
                     }
                     val pendingPick by state.pendingResetPick.collectAsState()

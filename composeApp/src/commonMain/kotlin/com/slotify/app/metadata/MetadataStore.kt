@@ -2,8 +2,7 @@ package com.slotify.app.metadata
 
 import com.slotify.app.data.AppFiles
 import com.slotify.app.data.AppJson
-
-
+import com.slotify.app.db.toLocalTrack
 import com.slotify.app.platform.nowEpochMs
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -193,6 +192,43 @@ class MetadataStore(
         val payload = db().getTrackMetadataJson(trackKey) ?: return null
         json.decodeFromString<TrackMetadata>(payload)
     }.getOrNull()
+
+    /**
+     * Library index row for an absolute audio path (`local_tracks`).
+     * UI titles often live only here when `track_metadata.title` is still blank —
+     * sidecar projection must fall back to this so recovery keeps real titles.
+     */
+    fun localTrackFor(filePath: String): com.slotify.app.model.LocalTrack? = runCatching {
+        db().getLocalTrack(filePath)?.toLocalTrack()
+    }.getOrNull()
+
+    /**
+     * Title/album precedence (user 2026-12-13): **`track_metadata` wins**.
+     * When a field is blank, copy the `local_tracks` scan value into this row
+     * (initialize / fill-blank only — never overwrite non-blank metadata, never
+     * write `local_tracks`) and persist. Returns the row for display / sidecar.
+     *
+     * No-op for non-`lib:` keys when both sides lack the field.
+     */
+    fun withLibraryTitleInitialized(meta: TrackMetadata): TrackMetadata {
+        if (!isCanonicalTrackKey(meta.trackKey)) return meta
+        val path = meta.trackKey.removePrefix("lib:")
+        val local = localTrackFor(path) ?: return meta
+        val title = if (meta.title.isBlank()) {
+            local.title?.trim().orEmpty()
+        } else {
+            meta.title
+        }
+        val album = if (meta.album.isBlank()) {
+            local.album?.trim().orEmpty()
+        } else {
+            meta.album
+        }
+        if (title == meta.title && album == meta.album) return meta
+        val next = meta.copy(title = title, album = album)
+        put(next)
+        return next
+    }
 
     /** Remove one key; true if it existed. */
     fun delete(trackKey: String): Boolean {

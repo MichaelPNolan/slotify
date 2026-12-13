@@ -195,9 +195,9 @@ class AppCoordinator(
     val storesReady: StateFlow<Boolean> = _storesReady.asStateFlow()
 
     /**
-     * Offer one-shot JSON/shard → SQL conversion after bootstrap when JSON
-     * exists and the user has neither converted nor chosen “Not now”.
-     * Never auto-converts on every launch.
+     * Startup gate: operational JSON exists but has not been converted to
+     * SQLite (hard cutover). User must Convert or Quit — never auto-migrates,
+     * never “Not now” into an empty SQL store.
      */
     private val _jsonToSqlPrompt = MutableStateFlow(false)
     val jsonToSqlPrompt: StateFlow<Boolean> = _jsonToSqlPrompt.asStateFlow()
@@ -205,6 +205,13 @@ class AppCoordinator(
     /** True while a conversion the user accepted is running. */
     private val _jsonToSqlRunning = MutableStateFlow(false)
     val jsonToSqlRunning: StateFlow<Boolean> = _jsonToSqlRunning.asStateFlow()
+
+    /**
+     * Platform exit for the migration gate (desktop `exitApplication` /
+     * Android `finish`). Wired once from the entry point; null = gate Quit
+     * falls back to graceful shutdown without a hard exit.
+     */
+    var onQuitRequest: (() -> Unit)? = null
 
     /** Status line for Settings → full sidecar backup (null = never run this session). */
     private val _sidecarBackupStatus = MutableStateFlow<String?>(null)
@@ -1367,55 +1374,19 @@ private val metaplayManager: MetaplaylistManager by lazy {
     private fun bootstrapStores() {
         scope.launch(Dispatchers.IO) {
             try {
+                // Gate first: unconverted JSON must Convert or Quit — do not
+                // scan/match into an empty SQL DB that migration will replace.
+                if (requiresJsonToSqlGate()) {
+                    _storesReady.value = true
+                    _jsonToSqlPrompt.value = true
+                    return@launch
+                }
+
                 val hadIndex = repository.hasLibraryIndex()
-                val quarantined: List<com.slotify.app.data.QuarantinedFile> =
-                    repository.loadQuarantine()
-                val loaded: List<LocalTrack> = repository.loadLibrary()
-                val qPaths: Set<String> = quarantined.map { file -> file.path }.toSet()
-                val library = loaded.filterNot { track -> track.filePath in qPaths }
+                val fromMusicDir = publishStoresFromSql()
 
-                val fromApp: List<AppPlaylist> = repository.loadPlaylists()
-                var fromMusicDir = false
-                val playlists: List<AppPlaylist> = if (fromApp.isNotEmpty()) {
-                    fromApp
-                } else {
-                    val fromMusic: List<AppPlaylist>? = repository.loadPlaylistsFromMusicDir()
-                    fromMusicDir = fromMusic != null && fromMusic.isNotEmpty()
-                    if (fromMusicDir && fromMusic != null) {
-                        runCatching { repository.savePlaylists(fromMusic) }
-                    }
-                    fromMusic ?: emptyList()
-                }
-
-                val appPins = repository.loadManualLinks()
-                val portablePins =
-                    runCatching { repository.loadManualLinksFromMusicDir() }.getOrNull()
-                val manual = if (portablePins == null || portablePins.byPlaylist.isEmpty()) {
-                    appPins
-                } else {
-                    appPins.mergedWith(portablePins)
-                }
-
-                val store = repository.loadPlayback()
-                val metaplays = repository.loadMetaplaylists()
-                // Parse loudness.json once off Main — first row chip / applyLoudness
-                // used to parse hundreds of KB on the UI thread (Library ANR).
-                runCatching { loudnessStore.load() }
-
-                quarantine = Quarantine(quarantined)
-                _library.value = library
-                _playlists.value = playlists
-                metaplayManager.load(metaplays)
-                playlistsFromMusicDir = fromMusicDir
-                _manualLinks.value = manual
-                playback.adoptPlaybackStore(store)
                 // Unblock the loading screen BEFORE any scan/match work.
                 _storesReady.value = true
-
-                // One-shot upgrade prompt — never auto-migrate every launch.
-                if (shouldOfferJsonToSql()) {
-                    _jsonToSqlPrompt.value = true
-                }
 
                 // Fold historical remote/panel keys into canonical path keys
                 // (one durable row per matched file; old keys deleted).
@@ -1424,7 +1395,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 // First run with no index: scan. Music-dir playlists: rematch off the UI thread.
                 if (!hadIndex && _settings.value.libraryRoots.isNotEmpty()) {
                     scanLibrary()
-                } else if (fromMusicDir && library.isNotEmpty() && playlists.isNotEmpty()) {
+                } else if (fromMusicDir && _library.value.isNotEmpty() && _playlists.value.isNotEmpty()) {
                     rematchAll()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1435,6 +1406,56 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 _storesReady.value = true
             }
         }
+    }
+
+    /**
+     * Load operational stores from SQL (hard cutover). Returns true when
+     * playlists were imported from the portable Music-root file this pass.
+     * Off Main — call from IO.
+     */
+    private suspend fun publishStoresFromSql(): Boolean {
+        val quarantined: List<com.slotify.app.data.QuarantinedFile> =
+            repository.loadQuarantine()
+        val loaded: List<LocalTrack> = repository.loadLibrary()
+        val qPaths: Set<String> = quarantined.map { file -> file.path }.toSet()
+        val library = loaded.filterNot { track -> track.filePath in qPaths }
+
+        val fromApp: List<AppPlaylist> = repository.loadPlaylists()
+        var fromMusicDir = false
+        val playlists: List<AppPlaylist> = if (fromApp.isNotEmpty()) {
+            fromApp
+        } else {
+            val fromMusic: List<AppPlaylist>? = repository.loadPlaylistsFromMusicDir()
+            fromMusicDir = fromMusic != null && fromMusic.isNotEmpty()
+            if (fromMusicDir && fromMusic != null) {
+                runCatching { repository.savePlaylists(fromMusic) }
+            }
+            fromMusic ?: emptyList()
+        }
+
+        val appPins = repository.loadManualLinks()
+        val portablePins =
+            runCatching { repository.loadManualLinksFromMusicDir() }.getOrNull()
+        val manual = if (portablePins == null || portablePins.byPlaylist.isEmpty()) {
+            appPins
+        } else {
+            appPins.mergedWith(portablePins)
+        }
+
+        val store = repository.loadPlayback()
+        val metaplays = repository.loadMetaplaylists()
+        // Parse loudness off Main — first row chip / applyLoudness used to
+        // parse hundreds of KB on the UI thread (Library ANR).
+        runCatching { loudnessStore.load() }
+
+        quarantine = Quarantine(quarantined)
+        _library.value = library
+        _playlists.value = playlists
+        metaplayManager.load(metaplays)
+        playlistsFromMusicDir = fromMusicDir
+        _manualLinks.value = manual
+        playback.adoptPlaybackStore(store)
+        return fromMusicDir
     }
 
     // ── Navigation ──
@@ -2382,7 +2403,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
     fun ensureLoudnessForTracks(tracks: List<LocalTrack>) =
         playback.ensureLoudnessForTracks(tracks)
 
-    // ── One-shot JSON → SQL conversion prompt (upgrade path) ──
+    // ── Startup JSON → SQL gate (Convert or Quit) ──
 
     private fun hasOperationalJson(): Boolean {
         val dir = java.io.File(AppFiles.dataDirPath())
@@ -2392,19 +2413,29 @@ private val metaplayManager: MetaplaylistManager by lazy {
         return File(dir, AppRepository.PLAYLISTS_FILE).isFile
     }
 
-    private fun shouldOfferJsonToSql(): Boolean {
-        val s = _settings.value
-        if (s.jsonToSqlConverted || s.jsonToSqlDeclined) return false
+    /**
+     * Gate when unconverted operational JSON is present. Ignores
+     * `jsonToSqlDeclined` — Quit never marks declined; next launch gates again
+     * until Convert succeeds (or JSON is already archived).
+     */
+    private fun requiresJsonToSqlGate(): Boolean {
+        if (_settings.value.jsonToSqlConverted) return false
         return hasOperationalJson()
     }
 
-    /** User chose “Not now” — suppress the prompt on later launches. */
-    fun declineJsonToSqlConversion() {
-        updateSettings { it.copy(jsonToSqlDeclined = true) }
+    /** Migration gate Quit: leave the app without converting (no declined flag). */
+    fun quitFromMigrationGate() {
         _jsonToSqlPrompt.value = false
+        val quit = onQuitRequest
+        if (quit != null) {
+            quit()
+        } else {
+            // Entry point did not wire an exit — still stop cleanly.
+            beginGracefulShutdown { /* no hard exit available */ }
+        }
     }
 
-    /** User accepted: convert once, archive legacy JSON, clear the prompt. */
+    /** User accepted: convert once, archive legacy JSON, reload stores from SQL. */
     fun acceptJsonToSqlConversion() {
         if (_jsonToSqlRunning.value) return
         _jsonToSqlRunning.value = true
@@ -2412,6 +2443,9 @@ private val metaplayManager: MetaplaylistManager by lazy {
             try {
                 val dataDir = File(AppFiles.dataDirPath())
                 val out = File(dataDir, "slotify.db")
+                // Drop the live handle first — migrate unlinks slotify.db; a
+                // kept connection would pin the old (empty) inode until restart.
+                com.slotify.app.db.SlotifyDb.closeShared()
                 val report = migrateJsonToSqlite(
                     dataDir = dataDir,
                     out = out,
@@ -2422,6 +2456,12 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 // T12: move operational JSON to legacy_json/ (settings.json stays).
                 archiveOperationalJsonToLegacy(dataDir) { line -> println("SqlMigrate: $line") }
                 updateSettings { it.copy(jsonToSqlConverted = true, jsonToSqlDeclined = false) }
+                // Fresh handle on the new file, then pull stores into the UI.
+                com.slotify.app.db.SlotifyDb.sharedDb()
+                publishStoresFromSql()
+                _storesReady.value = true
+                metadataStore.endBatch()
+                upgradeMetadataKeysNow()
                 emit("Converted to database · ${report.counts.size} tables verified")
             } catch (e: Exception) {
                 emit("Conversion failed: ${e.message ?: e::class.simpleName}")
