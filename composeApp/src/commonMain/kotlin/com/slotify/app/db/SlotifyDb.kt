@@ -121,6 +121,31 @@ class OperationalDb internal constructor(
 
     // ── T11 hard cutover: relational analysis / playback stores ──
 
+    /** Typed point I/O for loudness — no JSON text on the hot path. */
+    fun getLoudness(filePath: String): com.slotify.app.loudness.TrackLoudness? =
+        db.getLoudness(filePath)?.toTrackLoudness()
+
+    fun putLoudness(filePath: String, entry: com.slotify.app.loudness.TrackLoudness) {
+        db.putLoudness(entry.toLoudnessRecord(filePath))
+    }
+
+    fun listLoudness(): List<Pair<String, com.slotify.app.loudness.TrackLoudness>> =
+        db.listLoudness().map { it.filePath to it.toTrackLoudness() }
+
+    fun getPlaylistLoudness(playlistId: String): com.slotify.app.loudness.PlaylistLoudnessProfile? =
+        db.getPlaylistLoudnessProfile(playlistId)?.toProfile()
+
+    fun putPlaylistLoudness(
+        playlistId: String,
+        profile: com.slotify.app.loudness.PlaylistLoudnessProfile,
+    ) {
+        db.putPlaylistLoudnessProfile(profile.toPlaylistRecord(playlistId))
+    }
+
+    fun listPlaylistLoudness(): List<Pair<String, com.slotify.app.loudness.PlaylistLoudnessProfile>> =
+        db.listPlaylistLoudnessProfiles().map { it.playlistId to it.toProfile() }
+
+    // Legacy JSON-array APIs (migrator / bulk replace only — not the store hot path).
     fun replaceLoudnessTracks(rowsJson: String) = db.replaceLoudnessTracks(rowsJson)
     fun listLoudnessTracksJson(): String = db.listLoudnessTracks()
     fun replacePlaylistLoudness(rowsJson: String) = db.replacePlaylistLoudness(rowsJson)
@@ -136,6 +161,51 @@ class OperationalDb internal constructor(
 
     override fun close() = db.close()
 }
+
+private fun uniffi.slotify_engine.LoudnessRecord.toTrackLoudness() =
+    com.slotify.app.loudness.TrackLoudness(
+        integratedLufs = integratedLufs,
+        loudnessRange = loudnessRange,
+        truePeakDbtp = truePeakDbtp,
+        chip0_99 = chip099.toInt(),
+        correction = runCatching {
+            com.slotify.app.loudness.CorrectionMode.valueOf(correction)
+        }.getOrDefault(com.slotify.app.loudness.CorrectionMode.RECOMMENDED),
+        customGainDb = customGainDb,
+        customLimitThresholdDb = customLimitThresholdDb,
+        analysedAt = analysedAt,
+    )
+
+private fun com.slotify.app.loudness.TrackLoudness.toLoudnessRecord(filePath: String) =
+    uniffi.slotify_engine.LoudnessRecord(
+        filePath = filePath,
+        integratedLufs = integratedLufs,
+        loudnessRange = loudnessRange,
+        truePeakDbtp = truePeakDbtp,
+        chip099 = chip0_99.toLong(),
+        correction = correction.name,
+        customGainDb = customGainDb,
+        customLimitThresholdDb = customLimitThresholdDb,
+        analysedAt = analysedAt,
+    )
+
+private fun uniffi.slotify_engine.PlaylistLoudnessRecord.toProfile() =
+    com.slotify.app.loudness.PlaylistLoudnessProfile(
+        meanLufs = meanLufs,
+        analysedCount = analysedCount.toInt(),
+        totalMembers = totalMembers.toInt(),
+        updatedAt = updatedAt,
+    )
+
+private fun com.slotify.app.loudness.PlaylistLoudnessProfile.toPlaylistRecord(
+    playlistId: String,
+) = uniffi.slotify_engine.PlaylistLoudnessRecord(
+    playlistId = playlistId,
+    meanLufs = meanLufs,
+    analysedCount = analysedCount.toLong(),
+    totalMembers = totalMembers.toLong(),
+    updatedAt = updatedAt,
+)
 
 internal fun LocalTrackSnapshot.toLocalTrack(): LocalTrack = LocalTrack(
     filePath = filePath,

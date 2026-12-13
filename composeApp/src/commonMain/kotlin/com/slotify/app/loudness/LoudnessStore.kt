@@ -1,8 +1,6 @@
 package com.slotify.app.loudness
 
 import com.slotify.app.data.AppJson
-
-import com.slotify.app.data.AppFiles
 import com.slotify.app.data.resolveSymlinkTarget
 import com.slotify.app.platform.nowEpochMs
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,11 +50,23 @@ data class LoudnessDocument(
     val playlists: Map<String, PlaylistLoudnessProfile> = emptyMap(),
 )
 
-/** App-private `loudness.json` — never mirrored to portable music-dir JSON. */
+/**
+ * Loudness store — in-memory map for chips/UI, pluggable persistence.
+ *
+ * - **Production** ([appLoudnessStore]): typed SQL point get/put — no JSON
+ *   document encode/decode, one UPSERT per chip (not a full-table rewrite).
+ * - **Tests:** string [read]/[write] over an in-memory document.
+ *
+ * [read]/[write] also serve [clear] (full wipe). When [loadTyped] is set it
+ * replaces [read] for the initial cache fill.
+ */
 class LoudnessStore(
     private val read: () -> String?,
     private val write: (String) -> Unit,
     private val now: () -> Long,
+    private val loadTyped: (() -> Pair<List<Pair<String, TrackLoudness>>, List<Pair<String, PlaylistLoudnessProfile>>>)? = null,
+    private val saveTrackRow: ((String, TrackLoudness) -> Unit)? = null,
+    private val savePlaylistRow: ((String, PlaylistLoudnessProfile) -> Unit)? = null,
 ) {
     private val json = AppJson
     private var doc: LoudnessDocument? = null
@@ -73,13 +83,20 @@ class LoudnessStore(
 
     fun load(): LoudnessDocument = synchronized(lock) {
         doc?.let { return it }
-        val parsed = read()?.let { text ->
-            runCatching { json.decodeFromString<LoudnessDocument>(text) }.getOrNull()
-        } ?: LoudnessDocument()
-        // Re-key legacy raw paths (e.g. symlink rows stored before loudnessKey).
-        val migrated = parsed.copy(
-            tracks = parsed.tracks.entries.associate { (k, v) -> loudnessKey(k) to v },
-        )
+        val migrated = if (loadTyped != null) {
+            val (tracks, playlists) = loadTyped()
+            LoudnessDocument(
+                tracks = tracks.associate { (k, v) -> loudnessKey(k) to v },
+                playlists = playlists.toMap(),
+            )
+        } else {
+            val parsed = read()?.let { text ->
+                runCatching { json.decodeFromString<LoudnessDocument>(text) }.getOrNull()
+            } ?: LoudnessDocument()
+            parsed.copy(
+                tracks = parsed.tracks.entries.associate { (k, v) -> loudnessKey(k) to v },
+            )
+        }
         doc = migrated
         migrated
     }
@@ -96,8 +113,9 @@ class LoudnessStore(
                 chip0_99 = loudnessChip(result.integratedLufs),
                 analysedAt = now(),
             )
-            doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
-            persistLocked()
+            val key = loudnessKey(path)
+            doc = d.copy(tracks = d.tracks + (key to entry))
+            persistTrackLocked(key, entry)
         }
         bumpRevision()
     }
@@ -106,8 +124,9 @@ class LoudnessStore(
     fun putStored(path: String, entry: TrackLoudness) {
         synchronized(lock) {
             val d = load()
-            doc = d.copy(tracks = d.tracks + (loudnessKey(path) to entry))
-            persistLocked()
+            val key = loudnessKey(path)
+            doc = d.copy(tracks = d.tracks + (key to entry))
+            persistTrackLocked(key, entry)
         }
         bumpRevision()
     }
@@ -122,12 +141,13 @@ class LoudnessStore(
             val d = load()
             val key = loudnessKey(path)
             val cur = d.tracks[key] ?: return
-            doc = d.copy(tracks = d.tracks + (key to cur.copy(
+            val next = cur.copy(
                 correction = mode,
                 customGainDb = customGainDb,
                 customLimitThresholdDb = customLimitThresholdDb.coerceIn(-24.0, 0.0),
-            )))
-            persistLocked()
+            )
+            doc = d.copy(tracks = d.tracks + (key to next))
+            persistTrackLocked(key, next)
         }
         bumpRevision()
     }
@@ -137,13 +157,20 @@ class LoudnessStore(
     fun putPlaylist(id: String, meanLufs: Double, analysedCount: Int, totalMembers: Int) {
         synchronized(lock) {
             val d = load()
-            doc = d.copy(playlists = d.playlists + (id to PlaylistLoudnessProfile(
+            val profile = PlaylistLoudnessProfile(
                 meanLufs = meanLufs,
                 analysedCount = analysedCount,
                 totalMembers = totalMembers,
                 updatedAt = now(),
-            )))
-            persistLocked()
+            )
+            doc = d.copy(playlists = d.playlists + (id to profile))
+            if (savePlaylistRow != null) {
+                runCatching { savePlaylistRow(id, profile) }
+                    .exceptionOrNull()
+                    ?.let { println("Loudness persist FAILED: ${it.message ?: it}") }
+            } else {
+                persistLocked()
+            }
         }
         bumpRevision()
     }
@@ -156,16 +183,42 @@ class LoudnessStore(
         bumpRevision()
     }
 
-    /** Call only while holding [lock]. */
+    /** Point UPSERT when available; full document otherwise (tests). */
+    private fun persistTrackLocked(key: String, entry: TrackLoudness) {
+        if (saveTrackRow != null) {
+            runCatching { saveTrackRow(key, entry) }
+                .exceptionOrNull()
+                ?.let { println("Loudness persist FAILED: ${it.message ?: it}") }
+        } else {
+            persistLocked()
+        }
+    }
+
+    /** Call only while holding [lock]. Full-document write (tests / clear). */
     private fun persistLocked() {
         val d = doc ?: return
         runCatching { write(json.encodeToString(LoudnessDocument.serializer(), d)) }
+            .exceptionOrNull()
+            ?.let { println("Loudness persist FAILED: ${it.message ?: it}") }
     }
 }
 
-/** Production store: flag-gated rusqlite `app_documents('loudness')` vs `loudness.json`. */
+/**
+ * Production store: typed SQL point get/put via [com.slotify.app.db.SlotifyDb].
+ * No JSON text on the track/playlist write path — one UPSERT per chip.
+ */
 fun appLoudnessStore(): LoudnessStore = LoudnessStore(
-    read = { com.slotify.app.db.OperationalSql.readLoudness() },
-    write = { com.slotify.app.db.OperationalSql.writeLoudness(it) },
+    read = { null },
+    write = { /* clear() only — SQL wipe; per-row path uses saveTrackRow */ },
     now = { nowEpochMs() },
+    loadTyped = {
+        val db = com.slotify.app.db.SlotifyDb.sharedDb()
+        db.listLoudness() to db.listPlaylistLoudness()
+    },
+    saveTrackRow = { path, entry ->
+        com.slotify.app.db.SlotifyDb.sharedDb().putLoudness(path, entry)
+    },
+    savePlaylistRow = { id, profile ->
+        com.slotify.app.db.SlotifyDb.sharedDb().putPlaylistLoudness(id, profile)
+    },
 )

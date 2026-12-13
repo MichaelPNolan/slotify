@@ -367,6 +367,65 @@ pub fn list_loudness_tracks(conn: &Connection) -> Result<Vec<LoudnessRow>, DbErr
     Ok(out)
 }
 
+/// One-row upsert — no full-table replace (per-chip writes stay O(1)).
+pub fn upsert_loudness_track(conn: &Connection, r: &LoudnessRow) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO loudness (
+            file_path, integrated_lufs, loudness_range, true_peak_dbtp,
+            chip0_99, correction, custom_gain_db, custom_limit_threshold_db, analysed_at
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)
+         ON CONFLICT(file_path) DO UPDATE SET
+            integrated_lufs = excluded.integrated_lufs,
+            loudness_range = excluded.loudness_range,
+            true_peak_dbtp = excluded.true_peak_dbtp,
+            chip0_99 = excluded.chip0_99,
+            correction = excluded.correction,
+            custom_gain_db = excluded.custom_gain_db,
+            custom_limit_threshold_db = excluded.custom_limit_threshold_db,
+            analysed_at = excluded.analysed_at",
+        params![
+            r.file_path,
+            r.integrated_lufs,
+            r.loudness_range,
+            r.true_peak_dbtp,
+            r.chip0_99,
+            r.correction,
+            r.custom_gain_db,
+            r.custom_limit_threshold_db,
+            r.analysed_at,
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn get_loudness_track(
+    conn: &Connection,
+    file_path: &str,
+) -> Result<Option<LoudnessRow>, DbError> {
+    let row = conn
+        .query_row(
+            "SELECT file_path, integrated_lufs, loudness_range, true_peak_dbtp,
+                    chip0_99, correction, custom_gain_db, custom_limit_threshold_db, analysed_at
+             FROM loudness WHERE file_path = ?1",
+            params![file_path],
+            |r| {
+                Ok(LoudnessRow {
+                    file_path: r.get(0)?,
+                    integrated_lufs: r.get(1)?,
+                    loudness_range: r.get(2)?,
+                    true_peak_dbtp: r.get(3)?,
+                    chip0_99: r.get(4)?,
+                    correction: r.get(5)?,
+                    custom_gain_db: r.get(6)?,
+                    custom_limit_threshold_db: r.get(7)?,
+                    analysed_at: r.get(8)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PlaylistLoudnessRow {
     pub playlist_id: String,
@@ -413,6 +472,48 @@ pub fn list_playlist_loudness(conn: &Connection) -> Result<Vec<PlaylistLoudnessR
         out.push(row?);
     }
     Ok(out)
+}
+
+/// One-row upsert for a playlist mean profile.
+pub fn upsert_playlist_loudness(
+    conn: &Connection,
+    r: &PlaylistLoudnessRow,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO playlist_loudness (
+            playlist_id, mean_lufs, analysed_count, total_members, updated_at
+         ) VALUES (?1,?2,?3,?4,?5)
+         ON CONFLICT(playlist_id) DO UPDATE SET
+            mean_lufs = excluded.mean_lufs,
+            analysed_count = excluded.analysed_count,
+            total_members = excluded.total_members,
+            updated_at = excluded.updated_at",
+        params![r.playlist_id, r.mean_lufs, r.analysed_count, r.total_members, r.updated_at],
+    )?;
+    Ok(())
+}
+
+pub fn get_playlist_loudness(
+    conn: &Connection,
+    playlist_id: &str,
+) -> Result<Option<PlaylistLoudnessRow>, DbError> {
+    let row = conn
+        .query_row(
+            "SELECT playlist_id, mean_lufs, analysed_count, total_members, updated_at
+             FROM playlist_loudness WHERE playlist_id = ?1",
+            params![playlist_id],
+            |r| {
+                Ok(PlaylistLoudnessRow {
+                    playlist_id: r.get(0)?,
+                    mean_lufs: r.get(1)?,
+                    analysed_count: r.get(2)?,
+                    total_members: r.get(3)?,
+                    updated_at: r.get(4)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row)
 }
 
 // ── fingerprints (T11) ──────────────────────────────────────────────────

@@ -770,6 +770,18 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -793,7 +805,11 @@ fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_app_document(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_local_track(
 ): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_loudness(
+): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_playback_state(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_playlist_loudness_profile(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_settings(
 ): Short
@@ -803,17 +819,25 @@ fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_fingerprints(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_local_tracks(
 ): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_loudness(
+): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_loudness_tracks(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_manual_links(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_playlist_loudness(
 ): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_playlist_loudness_profiles(
+): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_quarantine(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_track_metadata(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_waveforms(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_loudness(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_playlist_loudness_profile(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_track_metadata(
 ): Short
@@ -904,7 +928,11 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_get_app_document(`ptr`: Poin
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_local_track(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_slotify_engine_fn_method_slotifydatabase_get_loudness(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_playback_state(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_slotify_engine_fn_method_slotifydatabase_get_playlist_loudness_profile(`ptr`: Pointer,`playlistId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_settings(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -914,11 +942,15 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_list_fingerprints(`ptr`: Poi
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_local_tracks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_slotify_engine_fn_method_slotifydatabase_list_loudness(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_loudness_tracks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_manual_links(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_playlist_loudness(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_slotify_engine_fn_method_slotifydatabase_list_playlist_loudness_profiles(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_quarantine(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -926,6 +958,10 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_list_track_metadata(`ptr`: P
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_waveforms(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+fun uniffi_slotify_engine_fn_method_slotifydatabase_put_loudness(`ptr`: Pointer,`row`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+fun uniffi_slotify_engine_fn_method_slotifydatabase_put_playlist_loudness_profile(`ptr`: Pointer,`row`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_put_track_metadata(`ptr`: Pointer,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_fingerprints(`ptr`: Pointer,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1088,7 +1124,13 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_local_track() != 862.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_loudness() != 4258.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_playback_state() != 33642.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_playlist_loudness_profile() != 13837.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_settings() != 30958.toShort()) {
@@ -1103,6 +1145,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_local_tracks() != 47495.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_loudness() != 4223.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_loudness_tracks() != 57093.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1112,6 +1157,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_playlist_loudness() != 36935.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_playlist_loudness_profiles() != 44044.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_quarantine() != 15929.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1119,6 +1167,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_waveforms() != 44548.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_put_loudness() != 44792.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_put_playlist_loudness_profile() != 58645.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_put_track_metadata() != 317.toShort()) {
@@ -1554,9 +1608,16 @@ public interface SlotifyDatabaseInterface {
     fun `getLocalTrack`(`filePath`: kotlin.String): LocalTrackSnapshot?
     
     /**
+     * One loudness row by path (null if never analysed).
+     */
+    fun `getLoudness`(`filePath`: kotlin.String): LoudnessRecord?
+    
+    /**
      * Playback resume as JSON (`PlaybackStore` wire shape).
      */
     fun `getPlaybackState`(): kotlin.String
+    
+    fun `getPlaylistLoudnessProfile`(`playlistId`: kotlin.String): PlaylistLoudnessRecord?
     
     /**
      * Snapshot of the settings row (defaults if missing).
@@ -1575,6 +1636,11 @@ public interface SlotifyDatabaseInterface {
      */
     fun `listLocalTracks`(): List<LocalTrackSnapshot>
     
+    /**
+     * All loudness rows as typed records (initial store load).
+     */
+    fun `listLoudness`(): List<LoudnessRecord>
+    
     fun `listLoudnessTracks`(): kotlin.String
     
     /**
@@ -1584,6 +1650,8 @@ public interface SlotifyDatabaseInterface {
     
     fun `listPlaylistLoudness`(): kotlin.String
     
+    fun `listPlaylistLoudnessProfiles`(): List<PlaylistLoudnessRecord>
+    
     fun `listQuarantine`(): kotlin.String
     
     /**
@@ -1592,6 +1660,13 @@ public interface SlotifyDatabaseInterface {
     fun `listTrackMetadata`(): kotlin.String
     
     fun `listWaveforms`(): kotlin.String
+    
+    /**
+     * Single-row upsert — O(1), does not rewrite the whole table.
+     */
+    fun `putLoudness`(`row`: LoudnessRecord)
+    
+    fun `putPlaylistLoudnessProfile`(`row`: PlaylistLoudnessRecord)
     
     /**
      * Upsert one metadata row from JSON (`TrackMetadata` wire shape).
@@ -1792,6 +1867,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
 
     
     /**
+     * One loudness row by path (null if never analysed).
+     */
+    @Throws(SlotifyException::class)override fun `getLoudness`(`filePath`: kotlin.String): LoudnessRecord? {
+            return FfiConverterOptionalTypeLoudnessRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_get_loudness(
+        it, FfiConverterString.lower(`filePath`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Playback resume as JSON (`PlaybackStore` wire shape).
      */
     @Throws(SlotifyException::class)override fun `getPlaybackState`(): kotlin.String {
@@ -1800,6 +1891,19 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     uniffiRustCallWithError(SlotifyException) { _status ->
     UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_get_playback_state(
         it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(SlotifyException::class)override fun `getPlaylistLoudnessProfile`(`playlistId`: kotlin.String): PlaylistLoudnessRecord? {
+            return FfiConverterOptionalTypePlaylistLoudnessRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_get_playlist_loudness_profile(
+        it, FfiConverterString.lower(`playlistId`),_status)
 }
     }
     )
@@ -1868,6 +1972,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     
 
     
+    /**
+     * All loudness rows as typed records (initial store load).
+     */
+    @Throws(SlotifyException::class)override fun `listLoudness`(): List<LoudnessRecord> {
+            return FfiConverterSequenceTypeLoudnessRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_list_loudness(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
     @Throws(SlotifyException::class)override fun `listLoudnessTracks`(): kotlin.String {
             return FfiConverterString.lift(
     callWithPointer {
@@ -1902,6 +2022,19 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     callWithPointer {
     uniffiRustCallWithError(SlotifyException) { _status ->
     UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_list_playlist_loudness(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(SlotifyException::class)override fun `listPlaylistLoudnessProfiles`(): List<PlaylistLoudnessRecord> {
+            return FfiConverterSequenceTypePlaylistLoudnessRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_list_playlist_loudness_profiles(
         it, _status)
 }
     }
@@ -1949,6 +2082,33 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     }
     )
     }
+    
+
+    
+    /**
+     * Single-row upsert — O(1), does not rewrite the whole table.
+     */
+    @Throws(SlotifyException::class)override fun `putLoudness`(`row`: LoudnessRecord)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_put_loudness(
+        it, FfiConverterTypeLoudnessRecord.lower(`row`),_status)
+}
+    }
+    
+    
+
+    
+    @Throws(SlotifyException::class)override fun `putPlaylistLoudnessProfile`(`row`: PlaylistLoudnessRecord)
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_put_playlist_loudness_profile(
+        it, FfiConverterTypePlaylistLoudnessRecord.lower(`row`),_status)
+}
+    }
+    
     
 
     
@@ -2241,6 +2401,113 @@ public object FfiConverterTypeLocalTrackSnapshot: FfiConverterRustBuffer<LocalTr
 
 
 
+/**
+ * Typed UniFFI record for point get/put (no JSON text on the hot path).
+ */
+data class LoudnessRecord (
+    var `filePath`: kotlin.String, 
+    var `integratedLufs`: kotlin.Double, 
+    var `loudnessRange`: kotlin.Double, 
+    var `truePeakDbtp`: kotlin.Double, 
+    var `chip099`: kotlin.Long, 
+    var `correction`: kotlin.String, 
+    var `customGainDb`: kotlin.Double, 
+    var `customLimitThresholdDb`: kotlin.Double, 
+    var `analysedAt`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeLoudnessRecord: FfiConverterRustBuffer<LoudnessRecord> {
+    override fun read(buf: ByteBuffer): LoudnessRecord {
+        return LoudnessRecord(
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: LoudnessRecord) = (
+            FfiConverterString.allocationSize(value.`filePath`) +
+            FfiConverterDouble.allocationSize(value.`integratedLufs`) +
+            FfiConverterDouble.allocationSize(value.`loudnessRange`) +
+            FfiConverterDouble.allocationSize(value.`truePeakDbtp`) +
+            FfiConverterLong.allocationSize(value.`chip099`) +
+            FfiConverterString.allocationSize(value.`correction`) +
+            FfiConverterDouble.allocationSize(value.`customGainDb`) +
+            FfiConverterDouble.allocationSize(value.`customLimitThresholdDb`) +
+            FfiConverterLong.allocationSize(value.`analysedAt`)
+    )
+
+    override fun write(value: LoudnessRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`filePath`, buf)
+            FfiConverterDouble.write(value.`integratedLufs`, buf)
+            FfiConverterDouble.write(value.`loudnessRange`, buf)
+            FfiConverterDouble.write(value.`truePeakDbtp`, buf)
+            FfiConverterLong.write(value.`chip099`, buf)
+            FfiConverterString.write(value.`correction`, buf)
+            FfiConverterDouble.write(value.`customGainDb`, buf)
+            FfiConverterDouble.write(value.`customLimitThresholdDb`, buf)
+            FfiConverterLong.write(value.`analysedAt`, buf)
+    }
+}
+
+
+
+data class PlaylistLoudnessRecord (
+    var `playlistId`: kotlin.String, 
+    var `meanLufs`: kotlin.Double, 
+    var `analysedCount`: kotlin.Long, 
+    var `totalMembers`: kotlin.Long, 
+    var `updatedAt`: kotlin.Long
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypePlaylistLoudnessRecord: FfiConverterRustBuffer<PlaylistLoudnessRecord> {
+    override fun read(buf: ByteBuffer): PlaylistLoudnessRecord {
+        return PlaylistLoudnessRecord(
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: PlaylistLoudnessRecord) = (
+            FfiConverterString.allocationSize(value.`playlistId`) +
+            FfiConverterDouble.allocationSize(value.`meanLufs`) +
+            FfiConverterLong.allocationSize(value.`analysedCount`) +
+            FfiConverterLong.allocationSize(value.`totalMembers`) +
+            FfiConverterLong.allocationSize(value.`updatedAt`)
+    )
+
+    override fun write(value: PlaylistLoudnessRecord, buf: ByteBuffer) {
+            FfiConverterString.write(value.`playlistId`, buf)
+            FfiConverterDouble.write(value.`meanLufs`, buf)
+            FfiConverterLong.write(value.`analysedCount`, buf)
+            FfiConverterLong.write(value.`totalMembers`, buf)
+            FfiConverterLong.write(value.`updatedAt`, buf)
+    }
+}
+
+
+
 data class SettingsSnapshot (
     var `volume`: kotlin.Double, 
     var `matchThreshold`: kotlin.Double, 
@@ -2435,6 +2702,70 @@ public object FfiConverterOptionalTypeLocalTrackSnapshot: FfiConverterRustBuffer
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeLoudnessRecord: FfiConverterRustBuffer<LoudnessRecord?> {
+    override fun read(buf: ByteBuffer): LoudnessRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeLoudnessRecord.read(buf)
+    }
+
+    override fun allocationSize(value: LoudnessRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeLoudnessRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: LoudnessRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeLoudnessRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterOptionalTypePlaylistLoudnessRecord: FfiConverterRustBuffer<PlaylistLoudnessRecord?> {
+    override fun read(buf: ByteBuffer): PlaylistLoudnessRecord? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypePlaylistLoudnessRecord.read(buf)
+    }
+
+    override fun allocationSize(value: PlaylistLoudnessRecord?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypePlaylistLoudnessRecord.allocationSize(value)
+        }
+    }
+
+    override fun write(value: PlaylistLoudnessRecord?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypePlaylistLoudnessRecord.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceString: FfiConverterRustBuffer<List<kotlin.String>> {
     override fun read(buf: ByteBuffer): List<kotlin.String> {
         val len = buf.getInt()
@@ -2481,6 +2812,62 @@ public object FfiConverterSequenceTypeLocalTrackSnapshot: FfiConverterRustBuffer
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeLocalTrackSnapshot.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeLoudnessRecord: FfiConverterRustBuffer<List<LoudnessRecord>> {
+    override fun read(buf: ByteBuffer): List<LoudnessRecord> {
+        val len = buf.getInt()
+        return List<LoudnessRecord>(len) {
+            FfiConverterTypeLoudnessRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<LoudnessRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeLoudnessRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<LoudnessRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeLoudnessRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypePlaylistLoudnessRecord: FfiConverterRustBuffer<List<PlaylistLoudnessRecord>> {
+    override fun read(buf: ByteBuffer): List<PlaylistLoudnessRecord> {
+        val len = buf.getInt()
+        return List<PlaylistLoudnessRecord>(len) {
+            FfiConverterTypePlaylistLoudnessRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<PlaylistLoudnessRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypePlaylistLoudnessRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<PlaylistLoudnessRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypePlaylistLoudnessRecord.write(it, buf)
         }
     }
 }

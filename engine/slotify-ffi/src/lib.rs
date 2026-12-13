@@ -5,13 +5,14 @@
 //! place app code touches (so rustine/JNI swap stays isolated).
 
 use slotify_db::{
-    delete_track_metadata, get_app_document, get_playback_state, get_settings,
-    get_track_metadata, insert_local_track, list_fingerprints, list_loudness_tracks,
-    list_local_tracks, list_manual_links, list_playlist_loudness, list_quarantine,
-    list_track_metadata, list_waveforms, open_database, put_track_metadata, replace_fingerprints,
-    replace_loudness_tracks, replace_manual_links, replace_playlist_loudness,
-    replace_quarantine, replace_waveforms, save_app_document, save_playback_state,
-    search_track_metadata_fts, upsert_settings, FingerprintRow, LoudnessRow, ManualLinkRow,
+    delete_track_metadata, get_app_document, get_loudness_track, get_playback_state,
+    get_playlist_loudness, get_settings, get_track_metadata, insert_local_track,
+    list_fingerprints, list_loudness_tracks, list_local_tracks, list_manual_links,
+    list_playlist_loudness, list_quarantine, list_track_metadata, list_waveforms,
+    open_database, put_track_metadata, replace_fingerprints, replace_loudness_tracks,
+    replace_manual_links, replace_playlist_loudness, replace_quarantine, replace_waveforms,
+    save_app_document, save_playback_state, search_track_metadata_fts, upsert_loudness_track,
+    upsert_playlist_loudness, upsert_settings, FingerprintRow, LoudnessRow, ManualLinkRow,
     LocalTrackRow, PlaylistLoudnessRow, PlaybackStateRow, QuarantineRow, SettingsRow,
     TrackMetadataRow, WaveformRow,
 };
@@ -209,6 +210,59 @@ impl SlotifyDatabase {
         let rows = list_playlist_loudness(&conn).map_err(err)?;
         let dto: Vec<PlaylistLoudnessDto> = rows.into_iter().map(playlist_loudness_dto).collect();
         serde_json::to_string(&dto).map_err(|e| SlotifyError::Message(e.to_string()))
+    }
+
+    // ── Point get/put — typed UniFFI records, no JSON text in the middle ──
+
+    /// One loudness row by path (null if never analysed).
+    pub fn get_loudness(&self, file_path: String) -> Result<Option<LoudnessRecord>, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(get_loudness_track(&conn, &file_path)
+            .map_err(err)?
+            .map(|r| loudness_record(r)))
+    }
+
+    /// Single-row upsert — O(1), does not rewrite the whole table.
+    pub fn put_loudness(&self, row: LoudnessRecord) -> Result<(), SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        upsert_loudness_track(&conn, &loudness_row_from_record(row)).map_err(err)
+    }
+
+    /// All loudness rows as typed records (initial store load).
+    pub fn list_loudness(&self) -> Result<Vec<LoudnessRecord>, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(list_loudness_tracks(&conn)
+            .map_err(err)?
+            .into_iter()
+            .map(loudness_record)
+            .collect())
+    }
+
+    pub fn get_playlist_loudness_profile(
+        &self,
+        playlist_id: String,
+    ) -> Result<Option<PlaylistLoudnessRecord>, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(get_playlist_loudness(&conn, &playlist_id)
+            .map_err(err)?
+            .map(playlist_loudness_record))
+    }
+
+    pub fn put_playlist_loudness_profile(
+        &self,
+        row: PlaylistLoudnessRecord,
+    ) -> Result<(), SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        upsert_playlist_loudness(&conn, &playlist_loudness_row_from_record(row)).map_err(err)
+    }
+
+    pub fn list_playlist_loudness_profiles(&self) -> Result<Vec<PlaylistLoudnessRecord>, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        Ok(list_playlist_loudness(&conn)
+            .map_err(err)?
+            .into_iter()
+            .map(playlist_loudness_record)
+            .collect())
     }
 
     pub fn replace_fingerprints(&self, rows_json: String) -> Result<(), SlotifyError> {
@@ -457,6 +511,77 @@ pub struct LocalTrackSnapshot {
 }
 
 // ── Wire DTOs (camelCase JSON matching Kotlin) ──────────────────────────
+
+/// Typed UniFFI record for point get/put (no JSON text on the hot path).
+#[derive(uniffi::Record, Clone)]
+pub struct LoudnessRecord {
+    pub file_path: String,
+    pub integrated_lufs: f64,
+    pub loudness_range: f64,
+    pub true_peak_dbtp: f64,
+    pub chip0_99: i64,
+    pub correction: String,
+    pub custom_gain_db: f64,
+    pub custom_limit_threshold_db: f64,
+    pub analysed_at: i64,
+}
+
+fn loudness_record(r: LoudnessRow) -> LoudnessRecord {
+    LoudnessRecord {
+        file_path: r.file_path,
+        integrated_lufs: r.integrated_lufs,
+        loudness_range: r.loudness_range,
+        true_peak_dbtp: r.true_peak_dbtp,
+        chip0_99: r.chip0_99,
+        correction: r.correction,
+        custom_gain_db: r.custom_gain_db,
+        custom_limit_threshold_db: r.custom_limit_threshold_db,
+        analysed_at: r.analysed_at,
+    }
+}
+
+fn loudness_row_from_record(r: LoudnessRecord) -> LoudnessRow {
+    LoudnessRow {
+        file_path: r.file_path,
+        integrated_lufs: r.integrated_lufs,
+        loudness_range: r.loudness_range,
+        true_peak_dbtp: r.true_peak_dbtp,
+        chip0_99: r.chip0_99,
+        correction: r.correction,
+        custom_gain_db: r.custom_gain_db,
+        custom_limit_threshold_db: r.custom_limit_threshold_db,
+        analysed_at: r.analysed_at,
+    }
+}
+
+#[derive(uniffi::Record, Clone)]
+pub struct PlaylistLoudnessRecord {
+    pub playlist_id: String,
+    pub mean_lufs: f64,
+    pub analysed_count: i64,
+    pub total_members: i64,
+    pub updated_at: i64,
+}
+
+fn playlist_loudness_record(r: PlaylistLoudnessRow) -> PlaylistLoudnessRecord {
+    PlaylistLoudnessRecord {
+        playlist_id: r.playlist_id,
+        mean_lufs: r.mean_lufs,
+        analysed_count: r.analysed_count,
+        total_members: r.total_members,
+        updated_at: r.updated_at,
+    }
+}
+
+fn playlist_loudness_row_from_record(r: PlaylistLoudnessRecord) -> PlaylistLoudnessRow {
+    PlaylistLoudnessRow {
+        playlist_id: r.playlist_id,
+        mean_lufs: r.mean_lufs,
+        analysed_count: r.analysed_count,
+        total_members: r.total_members,
+        updated_at: r.updated_at,
+    }
+}
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
