@@ -5,11 +5,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
+import androidx.compose.ui.window.WindowPlacement
+import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
 import androidx.compose.ui.window.application
+import com.slotify.app.data.WindowGeom
+import com.slotify.app.data.savedWindowGeometry
 import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.App
 import com.sun.jna.Library
@@ -21,14 +26,16 @@ import com.sun.jna.ptr.PointerByReference
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import java.awt.GraphicsEnvironment
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 
-/** Soft open size only — the WM owns geometry after map. */
+/** Soft open size only — used when settings have no saved geometry. */
 private val OPEN_WIDTH_DP = 1100.dp
 private val OPEN_HEIGHT_DP = 740.dp
 
@@ -43,8 +50,20 @@ private fun loadAwtIcon(): java.awt.Image? = runCatching {
     object {}::class.java.getResourceAsStream("/app-icon.png")?.use { ImageIO.read(it) }
 }.getOrNull()
 
+/** Monitor bounds in AWT pixels (primary = `screenDevices` order / default). */
+private fun awtScreenBounds(): List<WindowGeom> = runCatching {
+    val env = GraphicsEnvironment.getLocalGraphicsEnvironment()
+    val primary = env.defaultScreenDevice
+    val devices = env.screenDevices.sortedByDescending { it === primary }
+    devices.map { d ->
+        val b = d.defaultConfiguration.bounds
+        WindowGeom(b.x, b.y, b.width, b.height)
+    }
+}.getOrDefault(emptyList())
+
 /**
- * Normal desktop window: soft open size; WM owns geometry after map.
+ * Normal desktop window: soft open size **or** restored size/position from
+ * `settings.json` (KDE/KWin floating); WM owns geometry after map.
  *
  * **Event-driven only — no timer / heartbeat / geometry poll** (user 2026-11-27:
  * “heartbeats sound like a loop sounds like a way for the bug to return”).
@@ -53,8 +72,9 @@ private fun loadAwtIcon(): java.awt.Image? = runCatching {
  * from a side channel** (Compose re-applies `windowState.size` onto AWT;
  * two-way sync fights itself and can shrink the window stepwise):
  *
- * 1. **AWT `ComponentEvent.RESIZE`** — works on KWin when Java delivers
- *    ConfigureNotify; Compose updates `windowState` itself.
+ * 1. **AWT `ComponentEvent.RESIZE` + `MOVE`** — works on KWin when Java
+ *    delivers ConfigureNotify; Compose updates `windowState` itself. MOVE/
+ *    RESIZE also coalesce into a debounced settings save (size + position).
  * 2. **X11 `ConfigureNotify` on our own Display connection** — niri/XWayland
  *    resizes the X window but AWT often never delivers a ComponentEvent.
  *    A daemon thread blocks in `XNextEvent` (no polling). Each real WM resize
@@ -75,10 +95,40 @@ private fun loadAwtIcon(): java.awt.Image? = runCatching {
  *   user-verified 2026-11-27 rule (“worked perfectly, resized up and down”).
  * - Never write `windowState` from a side channel. After `setSize`, briefly
  *   ignore ConfigureNotify echo. Event-driven only — no timer/poll.
+ *
+ * **Restore (user 2026-12-13):** size + top-left live in `settings.json`.
+ * Applied once as the initial `rememberWindowState` (dp converted from
+ * saved px via density). Off-screen boxes re-centre on the primary screen
+ * ([savedWindowGeometry]). Close flushes pending geometry synchronously.
  */
 fun main() = application {
     val state = remember { createAppCoordinator() }
-    val windowState = rememberWindowState(size = DpSize(OPEN_WIDTH_DP, OPEN_HEIGHT_DP))
+    val density = LocalDensity.current
+    val initialGeom = remember(state) {
+        val s = state.settings.value
+        savedWindowGeometry(
+            windowWidth = s.windowWidth,
+            windowHeight = s.windowHeight,
+            windowX = s.windowX,
+            windowY = s.windowY,
+            screens = awtScreenBounds(),
+        )
+    }
+    val windowState = rememberWindowState(
+        size = if (initialGeom != null) {
+            with(density) { DpSize(initialGeom.w.toDp(), initialGeom.h.toDp()) }
+        } else {
+            DpSize(OPEN_WIDTH_DP, OPEN_HEIGHT_DP)
+        },
+        position = if (initialGeom != null) {
+            with(density) { WindowPosition(initialGeom.x.toDp(), initialGeom.y.toDp()) }
+        } else {
+            WindowPosition.PlatformDefault
+        },
+        placement = WindowPlacement.Floating,
+    )
+    // Latest AWT box for the close flush (listener runs on EDT; close may not).
+    val awtGeomRef = AtomicReference<WindowGeom?>(null)
     val appIcon = remember {
         loadAppIconImage()?.let { BitmapPainter(it) }
     }
@@ -93,6 +143,10 @@ fun main() = application {
     }
     Window(
         onCloseRequest = {
+            awtGeomRef.get()?.let { g ->
+                state.noteDesktopWindowGeometry(g.x, g.y, g.w, g.h)
+            }
+            state.flushDesktopWindowGeometry()
             // Drain batches with overlay, then exit on the EDT (T4).
             state.beginGracefulShutdown {
                 javax.swing.SwingUtilities.invokeLater { exitApplication() }
@@ -107,11 +161,21 @@ fun main() = application {
         DisposableEffect(awt) {
             // Some X11 WMs ignore Compose’s icon — also set AWT icon images.
             loadAwtIcon()?.let { awt.iconImages = listOf(it) }
+            fun noteGeom() {
+                val g = WindowGeom(awt.x, awt.y, awt.width, awt.height)
+                awtGeomRef.set(g)
+                state.noteDesktopWindowGeometry(g.x, g.y, g.w, g.h)
+            }
             val listener = object : ComponentAdapter() {
                 override fun componentResized(e: ComponentEvent) {
                     val c = e.component
                     // Diagnostic only — insets are NEVER used in setSize / adopt logic.
                     println("RESIZE awt=${c.width}x${c.height} state=${windowState.size}")
+                    noteGeom()
+                }
+
+                override fun componentMoved(e: ComponentEvent) {
+                    noteGeom()
                 }
             }
             awt.addComponentListener(listener)
@@ -326,7 +390,7 @@ private interface X11Lib : Library {
         w: Int,
         property: Int,
         longOffset: Long,
-        longLength: Long,
+        longLength: Int,
         delete: Int,
         reqType: Int,
         actualTypeReturn: IntByReference?,

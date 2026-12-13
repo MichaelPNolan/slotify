@@ -50,6 +50,7 @@ import io.ktor.client.call.body
 import io.ktor.client.request.get
 import com.slotify.app.data.AppRepository
 import com.slotify.app.data.AppSettings
+import com.slotify.app.data.WindowGeom
 import com.slotify.app.data.AppFiles
 import com.slotify.app.data.migrateJsonToSqlite
 import com.slotify.app.data.archiveOperationalJsonToLegacy
@@ -142,6 +143,7 @@ import com.slotify.app.metadata.TrackMetadataWriter
 import com.slotify.app.metadata.appMetadataStore
 import com.slotify.app.metadata.artistListOf
 import com.slotify.app.metadata.backupAndDrainSidecars
+import com.slotify.app.metadata.restoreFromSidecars
 import com.slotify.app.metadata.buildSupersedePathIndex
 import com.slotify.app.metadata.canSeedArtistFromTags
 import com.slotify.app.metadata.canonicalTrackKey
@@ -215,6 +217,53 @@ class AppCoordinator(
     /** True while a manual full sidecar backup is running. */
     private val _sidecarBackupRunning = MutableStateFlow(false)
     val sidecarBackupRunning: StateFlow<Boolean> = _sidecarBackupRunning.asStateFlow()
+
+    /** Status line for Settings → restore from sidecars (T16; null = never run). */
+    private val _sidecarRestoreStatus = MutableStateFlow<String?>(null)
+    val sidecarRestoreStatus: StateFlow<String?> = _sidecarRestoreStatus.asStateFlow()
+
+    /** True while a manual restore-from-sidecars pass is running. */
+    private val _sidecarRestoreRunning = MutableStateFlow(false)
+    val sidecarRestoreRunning: StateFlow<Boolean> = _sidecarRestoreRunning.asStateFlow()
+
+    /**
+     * Settings → Restore from sidecar.json (T16, user-gated one-shot).
+     * Walks library roots and writes sidecar-backed fields into SQL
+     * (sidecar wins). Never runs at startup — UI countdown confirms first.
+     */
+    fun runRestoreFromSidecars() {
+        if (_sidecarRestoreRunning.value) return
+        _sidecarRestoreRunning.value = true
+        _sidecarRestoreStatus.value = "Restoring from sidecars…"
+        scope.launch(Dispatchers.IO) {
+            try {
+                val report = restoreFromSidecars(metadataStore, _settings.value.libraryRoots)
+                val msg = buildString {
+                    append("Sidecar restore: ")
+                    append("${report.songsRestored} restored")
+                    if (report.songsUnchanged > 0) {
+                        append(" · ${report.songsUnchanged} unchanged")
+                    }
+                    append(" · ${report.dirsScanned} sidecar file(s)")
+                    if (report.invalidSidecars > 0) {
+                        append(" · ${report.invalidSidecars} invalid")
+                    }
+                    if (report.missingAudio > 0) {
+                        append(" · ${report.missingAudio} missing audio")
+                    }
+                    if (report.failed > 0) append(" · ${report.failed} failed")
+                }
+                _sidecarRestoreStatus.value = msg
+                emit(msg)
+            } catch (e: Exception) {
+                val err = "Sidecar restore failed: ${e.message ?: e::class.simpleName}"
+                _sidecarRestoreStatus.value = err
+                emit(err)
+            } finally {
+                _sidecarRestoreRunning.value = false
+            }
+        }
+    }
 
     /**
      * Settings → rewrite every outdated `slotify-metadata.json` from SQL
@@ -1484,6 +1533,78 @@ private val metaplayManager: MetaplaylistManager by lazy {
         scope.launch { repository.saveSettings(next) }
     }
 
+    // ── Desktop window geometry (settings.json; Android ignores) ──
+
+    private var pendingWindowGeom: WindowGeom? = null
+    private var windowGeomJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Coalesce AWT resize/move bursts into one settings write (~500ms quiet).
+     * Not a geometry poll — only runs in response to real window events.
+     */
+    fun noteDesktopWindowGeometry(x: Int, y: Int, w: Int, h: Int) {
+        if (w < 200 || h < 200) return
+        val cur = _settings.value
+        if (cur.windowWidth == w && cur.windowHeight == h &&
+            cur.windowX == x && cur.windowY == y
+        ) {
+            pendingWindowGeom = null
+            windowGeomJob?.cancel()
+            windowGeomJob = null
+            return
+        }
+        pendingWindowGeom = WindowGeom(x, y, w, h)
+        windowGeomJob?.cancel()
+        windowGeomJob = scope.launch {
+            kotlinx.coroutines.delay(500)
+            val g = pendingWindowGeom
+            pendingWindowGeom = null
+            if (g != null) persistWindowGeom(g)
+        }
+    }
+
+    /**
+     * Synchronous settings write for pending window geometry — called on the
+     * close path so a quit cannot race the debounced save and lose the box.
+     */
+    fun flushDesktopWindowGeometry() {
+        windowGeomJob?.cancel()
+        windowGeomJob = null
+        val g = pendingWindowGeom ?: return
+        pendingWindowGeom = null
+        val cur = repository.loadSettings()
+        if (cur.windowWidth == g.w && cur.windowHeight == g.h &&
+            cur.windowX == g.x && cur.windowY == g.y
+        ) {
+            return
+        }
+        val next = cur.copy(
+            windowX = g.x,
+            windowY = g.y,
+            windowWidth = g.w,
+            windowHeight = g.h,
+        )
+        _settings.value = next
+        runCatching { repository.saveSettings(next) }
+    }
+
+    private fun persistWindowGeom(g: WindowGeom) {
+        val cur = repository.loadSettings()
+        if (cur.windowWidth == g.w && cur.windowHeight == g.h &&
+            cur.windowX == g.x && cur.windowY == g.y
+        ) {
+            return
+        }
+        val next = cur.copy(
+            windowX = g.x,
+            windowY = g.y,
+            windowWidth = g.w,
+            windowHeight = g.h,
+        )
+        _settings.value = next
+        scope.launch(Dispatchers.IO) { repository.saveSettings(next) }
+    }
+
     // ── YouTube cookies.txt (NOT Spotify browser sp_dc) ──
     // Slice ownership: YoutubeFetchCoordinator (S7a). AppCoordinator keeps the
     // public API and the same StateFlow instance.
@@ -2693,6 +2814,8 @@ private val metaplayManager: MetaplaylistManager by lazy {
      */
     fun beginGracefulShutdown(onExit: () -> Unit) {
         if (_shutdownMessage.value != null) return
+        // Persist window size/position before any async work can race exit.
+        runCatching { flushDesktopWindowGeometry() }
         val startedAt = System.currentTimeMillis()
         // Sync: paint before any job can update layout-affecting state.
         _shutdownMessage.value = "Stopping background work…"

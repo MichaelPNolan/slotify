@@ -88,6 +88,15 @@ data class AppSettings(
      */
     val jsonToSqlConverted: Boolean = false,
     val jsonToSqlDeclined: Boolean = false,
+    /**
+     * Desktop window geometry (physical px, AWT space) last seen on close.
+     * `windowWidth`/`windowHeight` ≤ 0 means never saved → soft-open 1100×740.
+     * Android ignores these (rule 43: still plain `settings.json`).
+     */
+    val windowX: Int = 0,
+    val windowY: Int = 0,
+    val windowWidth: Int = 0,
+    val windowHeight: Int = 0,
 )
 
 /** Resume point for one playlist (survives app restart). */

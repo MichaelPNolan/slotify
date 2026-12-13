@@ -60,6 +60,8 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +104,15 @@ import kotlinx.coroutines.launch
 /** Library top-level browse: flat tracks, artist→albums drill-down, or folders on disk. */
 private enum class LibraryMode { TRACKS, ARTISTS, DIRECTORY }
 
+/**
+ * Persist [LibraryMode] across tab switches via `rememberSaveable`
+ * (name string — enum itself is not in the default saveable set on all targets).
+ */
+private val LibraryModeSaver: Saver<LibraryMode, String> = Saver(
+    save = { it.name },
+    restore = { runCatching { LibraryMode.valueOf(it) }.getOrNull() },
+)
+
 /** Tag dialog target: one file, or every untagged file in one directory. */
 private data class TagTarget(
     val paths: List<String>,
@@ -139,17 +150,22 @@ fun LibraryScreen(state: AppCoordinator) {
     val artistListState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val isDragged by listState.interactionSource.collectIsDraggedAsState()
-    var query by remember { mutableStateOf("") }
+    // Navigation memory (user 2026-12-13): mode + drill-down + search survive
+    // tab switches via SaveableStateProvider("library") + rememberSaveable.
+    // Transient dialogs (tag / folder pick / multi-select) stay plain remember.
+    var query by rememberSaveable { mutableStateOf("") }
     /** false = search collapsed to an icon (A–Z bar shows on Artists root). */
-    var searchOpen by remember { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
     var addTarget by remember { mutableStateOf<LocalTrack?>(null) }
     /** Pending artist/album → MetaPlaylists-only add (no playlist tab). */
     var metaMemberTarget by remember { mutableStateOf<MetaMemberPending?>(null) }
     /** Confirm before deleting audio files for rows marked “d”. */
     var showDeleteMarkedFiles by remember { mutableStateOf(false) }
-    var mode by remember { mutableStateOf(LibraryMode.TRACKS) }
-    var selectedArtist by remember { mutableStateOf<String?>(null) }
-    var selectedAlbum by remember { mutableStateOf<String?>(null) }
+    var mode by rememberSaveable(stateSaver = LibraryModeSaver) {
+        mutableStateOf(LibraryMode.TRACKS)
+    }
+    var selectedArtist by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedAlbum by rememberSaveable { mutableStateOf<String?>(null) }
     /** Open TrackInfoPanel for a library track (Tracks / Folders / album drill-down). */
     var infoTrack by remember { mutableStateOf<LocalTrack?>(null) }
     /** Radio browse: row highlighted for “viewing” without changing playback. */
@@ -163,7 +179,7 @@ fun LibraryScreen(state: AppCoordinator) {
     var dirSelectMode by remember { mutableStateOf(false) }
     var dirSelected by remember { mutableStateOf(setOf<String>()) }
     /** Hierarchical folder browser: absolute path of the open directory. */
-    var dirPath by remember { mutableStateOf("") }
+    var dirPath by rememberSaveable { mutableStateOf("") }
     /** In-app folder picker (scan / move / etc.) — replaces Swing JFileChooser. */
     var folderPickTitle by remember { mutableStateOf<String?>(null) }
     var folderPickInitial by remember { mutableStateOf("") }

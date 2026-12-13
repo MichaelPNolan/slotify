@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -42,6 +43,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +65,7 @@ import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.FolderPickerDialog
 import com.slotify.app.ui.FixSongNamesDialog
 import com.slotify.app.ui.LegalDisclaimerDialog
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -974,12 +977,22 @@ private fun ImportPlaylistFileSection(state: AppCoordinator) {
  * Full sidecar backup — **user-initiated only** (T15). Rewrites outdated
  * `slotify-metadata.json` beside audio from SQL; incremental writes still
  * happen on every metadata edit without this.
+ *
+ * Restore (T16) sits beside it: confirm → 10s countdown with Cancel → only
+ * then walk sidecars into SQL. Never auto-run.
  */
 @Composable
 private fun SidecarBackupSection(state: AppCoordinator) {
     SectionTitle("Sidecar backup")
     val running by state.sidecarBackupRunning.collectAsState()
     val status by state.sidecarBackupStatus.collectAsState()
+    val restoreRunning by state.sidecarRestoreRunning.collectAsState()
+    val restoreStatus by state.sidecarRestoreStatus.collectAsState()
+
+    var showRestoreConfirm by remember { mutableStateOf(false) }
+    var showRestoreCountdown by remember { mutableStateOf(false) }
+    var restoreSeconds by remember { mutableStateOf(RESTORE_COUNTDOWN_SECS) }
+
     Text(
         text = "Optional: rewrite every outdated slotify-metadata.json beside " +
             "your audio from the database (portable recovery copy). Normal " +
@@ -991,7 +1004,7 @@ private fun SidecarBackupSection(state: AppCoordinator) {
     )
     OutlinedButton(
         onClick = { state.runFullSidecarBackup() },
-        enabled = !running,
+        enabled = !running && !restoreRunning && !showRestoreCountdown,
         modifier = Modifier.fillMaxWidth(),
     ) {
         if (running) {
@@ -1017,7 +1030,100 @@ private fun SidecarBackupSection(state: AppCoordinator) {
             modifier = Modifier.padding(top = 6.dp),
         )
     }
+
+    Spacer(Modifier.height(12.dp))
+    Text(
+        text = "One-shot restore: read every slotify-metadata.json under your " +
+            "library roots back into the database. Sidecar values win for " +
+            "fields they carry — this can reset a lot of metadata. Playlists, " +
+            "pins, and analysis are not in sidecars and stay as they are.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { showRestoreConfirm = true },
+        enabled = !running && !restoreRunning && !showRestoreCountdown,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (restoreRunning) {
+            LinearProgressIndicator(modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Restoring from sidecars…")
+        } else {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Restore from sidecar.json")
+        }
+    }
+    restoreStatus?.let { line ->
+        val failed = line.contains("failed", ignoreCase = true)
+        Text(
+            text = line,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (failed) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
+
+    if (showRestoreConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRestoreConfirm = false },
+            title = { Text("Restore from sidecar.json?") },
+            text = {
+                Text(
+                    text = "Are you sure, this could reset a lot of your metadata!",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRestoreConfirm = false
+                        restoreSeconds = RESTORE_COUNTDOWN_SECS
+                        showRestoreCountdown = true
+                    },
+                ) { Text("Yes") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRestoreConfirm = false }) { Text("No") }
+            },
+        )
+    }
+
+    if (showRestoreCountdown) {
+        LaunchedEffect(showRestoreCountdown) {
+            while (restoreSeconds > 0) {
+                delay(1_000)
+                restoreSeconds--
+            }
+            // Countdown finished — Cancel is gone; start the one-shot restore.
+            showRestoreCountdown = false
+            state.runRestoreFromSidecars()
+        }
+        AlertDialog(
+            onDismissRequest = { showRestoreCountdown = false },
+            title = { Text("Restore starting…") },
+            text = {
+                Text(
+                    text = "Restore begins in $restoreSeconds second(s). " +
+                        "Cancel now to keep your current metadata untouched.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showRestoreCountdown = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
+
+/** Bail-out window before a T16 restore starts (user: 10 seconds). */
+private const val RESTORE_COUNTDOWN_SECS = 10
 
 @Composable
 private fun AboutSection() {

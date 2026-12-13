@@ -166,7 +166,13 @@ fun App(state: AppCoordinator, onQuit: () -> Unit = { state.quitFromMigrationGat
                 Box(modifier = Modifier.fillMaxSize().padding(padding)) {
                     when {
                         ui.tab == Tab.SETTINGS -> SettingsScreen(state = state)
-                        ui.tab == Tab.LIBRARY -> LibraryScreen(state = state)
+                        // Same holder as playlist detail: mode + drill-down +
+                        // scroll survive visits to Playlists / Metaplay / Settings.
+                        ui.tab == Tab.LIBRARY -> {
+                            saveableStateHolder.SaveableStateProvider(key = "library") {
+                                LibraryScreen(state = state)
+                            }
+                        }
                         // SaveableStateProvider keeps each playlist's scroll
                         // position alive while the user visits Settings/Library.
                         ui.detailMetaplayId != null -> {
