@@ -74,7 +74,7 @@ object OperationalSql {
     }.getOrNull()
 
     fun writeLoudness(content: String) {
-        runCatching {
+        val result = runCatching {
             val doc = AppJson.decodeFromString<LoudnessDocument>(content)
             val trackRows = doc.tracks.map { (path, t) ->
                 LoudnessWire(
@@ -101,6 +101,10 @@ object OperationalSql {
             val db = SlotifyDb.sharedDb()
             db.replaceLoudnessTracks(AppJson.encodeToString(trackRows))
             db.replacePlaylistLoudness(AppJson.encodeToString(plRows))
+        }
+        result.exceptionOrNull()?.let { e ->
+            // Never silent — a failed persist looks like “chips vanish on restart”.
+            println("Loudness persist FAILED: ${e.message ?: e}")
         }
         // JSON-PATH SUPERSEDED by rusqlite loudness — remove after stable cutover (T18)
     }

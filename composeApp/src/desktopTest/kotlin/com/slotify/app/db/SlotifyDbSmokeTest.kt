@@ -173,4 +173,25 @@ class EngineSmokeTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun loudnessWireChipRoundTrip() {
+        val dir = createTempDirectory("slotify-loudness-wire").toFile()
+        try {
+            SlotifyDb.openDatabase(File(dir, "slotify.db").absolutePath).use { db ->
+                // Exact wire JSON OperationalSql emits — chip0_99, not chip099.
+                val payload = """
+                    [{"filePath":"/m/a.opus","integratedLufs":-14.0,"loudnessRange":5.0,
+                      "truePeakDbtp":-1.0,"chip0_99":77,"correction":"RECOMMENDED",
+                      "customGainDb":0.0,"customLimitThresholdDb":0.0,"analysedAt":1700000000000}]
+                """.trimIndent()
+                db.replaceLoudnessTracks(payload)
+                val back = db.listLoudnessTracksJson()
+                assertTrue(back.contains("\"chip0_99\":77"), "got $back")
+                assertTrue(!back.contains("\"chip099\""), "serde camelCase leak: $back")
+            }
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }
