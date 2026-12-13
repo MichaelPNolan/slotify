@@ -148,7 +148,6 @@ class OperationalDb internal constructor(
     // Legacy JSON-array APIs (migrator / bulk replace only — not the store hot path).
     fun replaceLoudnessTracks(rowsJson: String) = db.replaceLoudnessTracks(rowsJson)
     fun listLoudnessTracksJson(): String = db.listLoudnessTracks()
-    fun replacePlaylistLoudness(rowsJson: String) = db.replacePlaylistLoudness(rowsJson)
     fun listPlaylistLoudnessJson(): String = db.listPlaylistLoudness()
     fun replaceFingerprints(rowsJson: String) = db.replaceFingerprints(rowsJson)
     fun listFingerprintsJson(): String = db.listFingerprints()

@@ -35,13 +35,37 @@ class AlbumEditWinsTest {
     }
 
     @Test
-    fun providerAlbumSkipsRejectedStore() {
+    fun providerAlbumFillsBlankAfterPriorReject() {
+        // Reject = ban list, not “give up”. Blank album + banned “X” may
+        // accept a *different* provider name.
         val store = storeWith(
-            TrackMetadata(trackKey = "k", album = "", albumRejected = true, albumRejectedName = "X"),
+            TrackMetadata(
+                trackKey = "k",
+                album = "",
+                albumRejected = true,
+                albumRejectedName = "X",
+                albumRejectedNames = listOf("X"),
+            ),
         )
         service(store).putAlbumUnlessEdited("k", "Provider Guess", isThai = false)
+        assertEquals("Provider Guess", store.get("k")?.album)
+        assertEquals(true, store.get("k")!!.isAlbumBanned("X"))
+    }
+
+    @Test
+    fun providerAlbumSkipsBannedName() {
+        val store = storeWith(
+            TrackMetadata(
+                trackKey = "k",
+                album = "",
+                albumRejected = true,
+                albumRejectedName = "X",
+                albumRejectedNames = listOf("X"),
+            ),
+        )
+        service(store).putAlbumUnlessEdited("k", "X", isThai = false)
         assertEquals("", store.get("k")?.album)
-        assertEquals(true, store.get("k")?.albumRejected)
+        assertEquals(true, store.get("k")!!.isAlbumBanned("X"))
         assertEquals("X", store.get("k")?.albumRejectedName)
     }
 

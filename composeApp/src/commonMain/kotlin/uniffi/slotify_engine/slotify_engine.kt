@@ -780,8 +780,6 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
-
-
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -846,8 +844,6 @@ fun uniffi_slotify_engine_checksum_method_slotifydatabase_replace_fingerprints(
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_replace_loudness_tracks(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_replace_manual_links(
-): Short
-fun uniffi_slotify_engine_checksum_method_slotifydatabase_replace_playlist_loudness(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_replace_quarantine(
 ): Short
@@ -969,8 +965,6 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_fingerprints(`ptr`: 
 fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_loudness_tracks(`ptr`: Pointer,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_manual_links(`ptr`: Pointer,`linksJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-): Unit
-fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_playlist_loudness(`ptr`: Pointer,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_quarantine(`ptr`: Pointer,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
@@ -1185,9 +1179,6 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_replace_manual_links() != 30746.toShort()) {
-        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
-    }
-    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_replace_playlist_loudness() != 36043.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_replace_quarantine() != 25411.toShort()) {
@@ -1685,8 +1676,6 @@ public interface SlotifyDatabaseInterface {
      */
     fun `replaceManualLinks`(`linksJson`: kotlin.String)
     
-    fun `replacePlaylistLoudness`(`rowsJson`: kotlin.String)
-    
     fun `replaceQuarantine`(`rowsJson`: kotlin.String)
     
     fun `replaceWaveforms`(`rowsJson`: kotlin.String)
@@ -2163,18 +2152,6 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     uniffiRustCallWithError(SlotifyException) { _status ->
     UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_replace_manual_links(
         it, FfiConverterString.lower(`linksJson`),_status)
-}
-    }
-    
-    
-
-    
-    @Throws(SlotifyException::class)override fun `replacePlaylistLoudness`(`rowsJson`: kotlin.String)
-        = 
-    callWithPointer {
-    uniffiRustCallWithError(SlotifyException) { _status ->
-    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_replace_playlist_loudness(
-        it, FfiConverterString.lower(`rowsJson`),_status)
 }
     }
     

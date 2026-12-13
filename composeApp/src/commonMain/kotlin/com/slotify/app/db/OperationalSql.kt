@@ -100,7 +100,17 @@ object OperationalSql {
             }
             val db = SlotifyDb.sharedDb()
             db.replaceLoudnessTracks(AppJson.encodeToString(trackRows))
-            db.replacePlaylistLoudness(AppJson.encodeToString(plRows))
+            for (pl in plRows) {
+                db.putPlaylistLoudness(
+                    pl.playlistId,
+                    com.slotify.app.loudness.PlaylistLoudnessProfile(
+                        meanLufs = pl.meanLufs,
+                        analysedCount = pl.analysedCount,
+                        totalMembers = pl.totalMembers,
+                        updatedAt = pl.updatedAt,
+                    ),
+                )
+            }
         }
         result.exceptionOrNull()?.let { e ->
             // Never silent — a failed persist looks like “chips vanish on restart”.

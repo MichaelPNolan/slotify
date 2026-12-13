@@ -562,36 +562,56 @@ pub struct PlaylistLoudnessRow {
     pub updated_at: i64,
 }
 
-pub fn replace_playlist_loudness(
+/// Write playlist mean onto `playlists.mean_lufs` (0 = not calculated).
+/// Counts are derived at read time — not stored on the playlist row.
+pub fn upsert_playlist_loudness(
     conn: &Connection,
-    rows: &[PlaylistLoudnessRow],
+    r: &PlaylistLoudnessRow,
 ) -> Result<(), DbError> {
-    let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM playlist_loudness", [])?;
-    for r in rows {
-        tx.execute(
-            "INSERT INTO playlist_loudness (
-                playlist_id, mean_lufs, analysed_count, total_members, updated_at
-             ) VALUES (?1,?2,?3,?4,?5)",
-            params![r.playlist_id, r.mean_lufs, r.analysed_count, r.total_members, r.updated_at],
-        )?;
-    }
-    tx.commit()?;
+    conn.execute(
+        "UPDATE playlists SET mean_lufs = ?1 WHERE id = ?2",
+        params![r.mean_lufs, r.playlist_id],
+    )?;
     Ok(())
 }
 
+/// Profile for one playlist; `mean_lufs = 0` means not calculated (None).
+/// `analysed_count` / `total_members` are left 0 here — callers derive them
+/// from member tracks + the loudness table when needed for display.
+pub fn get_playlist_loudness(
+    conn: &Connection,
+    playlist_id: &str,
+) -> Result<Option<PlaylistLoudnessRow>, DbError> {
+    let row = conn
+        .query_row(
+            "SELECT id, mean_lufs FROM playlists WHERE id = ?1",
+            params![playlist_id],
+            |r| {
+                Ok(PlaylistLoudnessRow {
+                    playlist_id: r.get(0)?,
+                    mean_lufs: r.get(1)?,
+                    analysed_count: 0,
+                    total_members: 0,
+                    updated_at: 0,
+                })
+            },
+        )
+        .optional()?;
+    Ok(row.filter(|r| r.mean_lufs != 0.0))
+}
+
+/// All playlists with a calculated mean (`mean_lufs != 0`).
 pub fn list_playlist_loudness(conn: &Connection) -> Result<Vec<PlaylistLoudnessRow>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT playlist_id, mean_lufs, analysed_count, total_members, updated_at
-         FROM playlist_loudness ORDER BY playlist_id",
+        "SELECT id, mean_lufs FROM playlists WHERE mean_lufs != 0.0 ORDER BY id",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok(PlaylistLoudnessRow {
             playlist_id: r.get(0)?,
             mean_lufs: r.get(1)?,
-            analysed_count: r.get(2)?,
-            total_members: r.get(3)?,
-            updated_at: r.get(4)?,
+            analysed_count: 0,
+            total_members: 0,
+            updated_at: 0,
         })
     })?;
     let mut out = Vec::new();
@@ -599,48 +619,6 @@ pub fn list_playlist_loudness(conn: &Connection) -> Result<Vec<PlaylistLoudnessR
         out.push(row?);
     }
     Ok(out)
-}
-
-/// One-row upsert for a playlist mean profile.
-pub fn upsert_playlist_loudness(
-    conn: &Connection,
-    r: &PlaylistLoudnessRow,
-) -> Result<(), DbError> {
-    conn.execute(
-        "INSERT INTO playlist_loudness (
-            playlist_id, mean_lufs, analysed_count, total_members, updated_at
-         ) VALUES (?1,?2,?3,?4,?5)
-         ON CONFLICT(playlist_id) DO UPDATE SET
-            mean_lufs = excluded.mean_lufs,
-            analysed_count = excluded.analysed_count,
-            total_members = excluded.total_members,
-            updated_at = excluded.updated_at",
-        params![r.playlist_id, r.mean_lufs, r.analysed_count, r.total_members, r.updated_at],
-    )?;
-    Ok(())
-}
-
-pub fn get_playlist_loudness(
-    conn: &Connection,
-    playlist_id: &str,
-) -> Result<Option<PlaylistLoudnessRow>, DbError> {
-    let row = conn
-        .query_row(
-            "SELECT playlist_id, mean_lufs, analysed_count, total_members, updated_at
-             FROM playlist_loudness WHERE playlist_id = ?1",
-            params![playlist_id],
-            |r| {
-                Ok(PlaylistLoudnessRow {
-                    playlist_id: r.get(0)?,
-                    mean_lufs: r.get(1)?,
-                    analysed_count: r.get(2)?,
-                    total_members: r.get(3)?,
-                    updated_at: r.get(4)?,
-                })
-            },
-        )
-        .optional()?;
-    Ok(row)
 }
 
 // ── fingerprints (T11) ──────────────────────────────────────────────────

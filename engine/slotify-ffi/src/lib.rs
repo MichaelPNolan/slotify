@@ -10,8 +10,8 @@ use slotify_db::{
     list_fingerprints, list_loudness_tracks, list_local_tracks, list_manual_links,
     list_playlist_loudness, list_quarantine, list_track_metadata, list_waveforms,
     open_database, put_track_metadata, replace_fingerprints, replace_loudness_tracks,
-    replace_manual_links, replace_playlist_loudness, replace_quarantine, replace_waveforms,
-    save_app_document, save_playback_state, search_track_metadata_fts, upsert_loudness_track,
+    replace_manual_links, replace_quarantine, replace_waveforms, save_app_document,
+    save_playback_state, search_track_metadata_fts, upsert_loudness_track,
     upsert_playlist_loudness, upsert_settings, FingerprintRow, LoudnessRow, ManualLinkRow,
     LocalTrackRow, PlaylistLoudnessRow, PlaybackStateRow, QuarantineRow, SettingsRow,
     TrackMetadataRow, WaveformRow,
@@ -195,14 +195,6 @@ impl SlotifyDatabase {
         let rows = list_loudness_tracks(&conn).map_err(err)?;
         let dto: Vec<LoudnessDto> = rows.into_iter().map(loudness_dto).collect();
         serde_json::to_string(&dto).map_err(|e| SlotifyError::Message(e.to_string()))
-    }
-
-    pub fn replace_playlist_loudness(&self, rows_json: String) -> Result<(), SlotifyError> {
-        let rows: Vec<PlaylistLoudnessDto> =
-            serde_json::from_str(&rows_json).map_err(|e| SlotifyError::Message(e.to_string()))?;
-        let conn = self.conn.lock().unwrap();
-        let owned: Vec<PlaylistLoudnessRow> = rows.into_iter().map(playlist_loudness_row).collect();
-        replace_playlist_loudness(&conn, &owned).map_err(err)
     }
 
     pub fn list_playlist_loudness(&self) -> Result<String, SlotifyError> {
@@ -644,16 +636,6 @@ fn playlist_loudness_dto(r: PlaylistLoudnessRow) -> PlaylistLoudnessDto {
         analysed_count: r.analysed_count,
         total_members: r.total_members,
         updated_at: r.updated_at,
-    }
-}
-
-fn playlist_loudness_row(d: PlaylistLoudnessDto) -> PlaylistLoudnessRow {
-    PlaylistLoudnessRow {
-        playlist_id: d.playlist_id,
-        mean_lufs: d.mean_lufs,
-        analysed_count: d.analysed_count,
-        total_members: d.total_members,
-        updated_at: d.updated_at,
     }
 }
 

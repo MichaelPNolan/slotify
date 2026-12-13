@@ -431,25 +431,20 @@ fun main(args: Array<String>) {
             }
         }
         var loudPl = 0
+        // Playlist mean lives on playlists.mean_lufs (0 = not calculated).
         c.prepareStatement(
             """
-            INSERT OR REPLACE INTO playlist_loudness
-              (playlist_id, mean_lufs, analysed_count, total_members, updated_at)
-            VALUES (?,?,?,?,?)
+            UPDATE playlists SET mean_lufs = ?1 WHERE id = ?2
             """.trimIndent(),
         ).use { ps ->
             for ((id, p) in loudness.playlists) {
-                ps.setString(1, id)
-                ps.setDouble(2, p.meanLufs)
-                ps.setInt(3, p.analysedCount)
-                ps.setInt(4, p.totalMembers)
-                ps.setLong(5, p.updatedAt)
-                ps.executeUpdate()
-                loudPl++
+                ps.setDouble(1, p.meanLufs)
+                ps.setString(2, id)
+                if (ps.executeUpdate() > 0) loudPl++
             }
         }
         report["loudness"] = loudCount to loudCount
-        report["playlist_loudness"] = loudPl to loudPl
+        report["playlist_mean_lufs"] = loudPl to loudPl
 
         // waveforms
         var waveCount = 0

@@ -56,6 +56,9 @@ CREATE INDEX IF NOT EXISTS idx_local_tracks_album  ON local_tracks(album);
 CREATE INDEX IF NOT EXISTS idx_local_tracks_title  ON local_tracks(title);
 
 -- ── Playlists ──────────────────────────────────────────────────────────
+-- Playlist header. No remote/Spotify ids — identity is our own `id`.
+-- mean_lufs: playlist average loudness; 0 = not calculated yet.
+-- (analysed_count / total_members are derived from member tracks at read time.)
 CREATE TABLE IF NOT EXISTS playlists (
   id                TEXT PRIMARY KEY,
   name              TEXT NOT NULL,
@@ -67,40 +70,41 @@ CREATE TABLE IF NOT EXISTS playlists (
   imported_at       INTEGER NOT NULL DEFAULT 0,
   source            TEXT NOT NULL,
   marked_for_delete INTEGER NOT NULL DEFAULT 0,
-  trashed           INTEGER NOT NULL DEFAULT 0
+  trashed           INTEGER NOT NULL DEFAULT 0,
+  mean_lufs         REAL NOT NULL DEFAULT 0
 );
 
+-- One playable/display row. GUI reads: title, artist, optional album,
+-- local_path (audio), mark; loudness/fingerprints join by local_path.
+-- Unmatched rows keep title/artist only (local_path NULL) until sourced.
 CREATE TABLE IF NOT EXISTS playlist_tracks (
-  playlist_id          TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
-  position             INTEGER NOT NULL,
-  remote_id            TEXT,
-  remote_uri           TEXT,
-  remote_name          TEXT NOT NULL,
-  remote_artists_json  TEXT NOT NULL DEFAULT '[]',
-  remote_album         TEXT,
-  remote_duration_ms   INTEGER,
-  remote_isrc          TEXT,
-  remote_track_number  INTEGER,
-  remote_disc_number   INTEGER,
-  remote_explicit      INTEGER NOT NULL DEFAULT 0,
-  match_local_id       INTEGER REFERENCES local_tracks(id),
-  match_confidence     REAL,
-  match_is_manual      INTEGER NOT NULL DEFAULT 0,
-  mark                 TEXT,
-  fingerprint_size_bytes INTEGER,
-  fingerprint_head     TEXT,
-  fingerprint_tail     TEXT,
+  playlist_id       TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  position          INTEGER NOT NULL,
+  title             TEXT NOT NULL,
+  artist            TEXT,
+  album             TEXT,
+  duration_ms       INTEGER,
+  isrc              TEXT,
+  track_number      INTEGER,
+  disc_number       INTEGER,
+  explicit          INTEGER NOT NULL DEFAULT 0,
+  local_path        TEXT,
+  match_confidence  REAL,
+  match_is_manual   INTEGER NOT NULL DEFAULT 0,
+  mark              TEXT,
   PRIMARY KEY (playlist_id, position)
 );
-CREATE INDEX IF NOT EXISTS idx_playlist_tracks_match
-  ON playlist_tracks(match_local_id);
+CREATE INDEX IF NOT EXISTS idx_playlist_tracks_path
+  ON playlist_tracks(local_path);
 
+-- Rows held after corrupt-reset (unsourced until pin/download).
 CREATE TABLE IF NOT EXISTS playlist_held_keys (
   playlist_id TEXT NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
   track_key   TEXT NOT NULL,
   PRIMARY KEY (playlist_id, track_key)
 );
 
+-- User pins: playlist row → audio file (survives rematch).
 CREATE TABLE IF NOT EXISTS manual_links (
   playlist_id TEXT NOT NULL,
   track_key   TEXT NOT NULL,
@@ -185,6 +189,20 @@ CREATE TABLE IF NOT EXISTS track_albums (
 );
 CREATE INDEX IF NOT EXISTS idx_track_albums_album ON track_albums(album_key);
 
+-- False-positive rejects: a track can ban many album titles / artwork URLs
+-- so search keeps going until it finds something not on these lists.
+CREATE TABLE IF NOT EXISTS track_album_rejects (
+  track_key TEXT NOT NULL REFERENCES track_metadata(track_key) ON DELETE CASCADE,
+  name      TEXT NOT NULL,
+  PRIMARY KEY (track_key, name)
+);
+
+CREATE TABLE IF NOT EXISTS track_artwork_rejects (
+  track_key TEXT NOT NULL REFERENCES track_metadata(track_key) ON DELETE CASCADE,
+  url       TEXT NOT NULL,
+  PRIMARY KEY (track_key, url)
+);
+
 -- ── Fingerprints ───────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS fingerprints (
   file_path  TEXT PRIMARY KEY,
@@ -206,14 +224,6 @@ CREATE TABLE IF NOT EXISTS loudness (
   custom_gain_db       REAL NOT NULL DEFAULT 0,
   custom_limit_threshold_db REAL NOT NULL DEFAULT 0,
   analysed_at          INTEGER NOT NULL DEFAULT 0
-);
-
-CREATE TABLE IF NOT EXISTS playlist_loudness (
-  playlist_id     TEXT PRIMARY KEY,
-  mean_lufs       REAL NOT NULL,
-  analysed_count  INTEGER NOT NULL,
-  total_members   INTEGER NOT NULL,
-  updated_at      INTEGER NOT NULL DEFAULT 0
 );
 
 -- ── Waveforms ──────────────────────────────────────────────────────────
