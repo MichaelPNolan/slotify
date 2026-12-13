@@ -4,6 +4,7 @@ import java.io.File
 
 import com.slotify.app.youtube.searchWithFallbacks
 import com.slotify.app.youtube.SearchAttempt
+import com.slotify.app.youtube.youtubeStatusBlocksDownload
 import com.slotify.app.playback.PlayerSnapshot
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
@@ -2642,24 +2643,24 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 playback.stopBackgroundAnalysis()
 
                 val drainDeadline = startedAt + 4_000
-                var lastActive = -1
-                var active = activeBackgroundJobCount()
-                while (System.currentTimeMillis() < drainDeadline && active > 0) {
-                    // Only touch the StateFlow when the count changes — rapid
+                var lastLabel = ""
+                var labels = activeBackgroundLabels()
+                while (System.currentTimeMillis() < drainDeadline && labels.isNotEmpty()) {
+                    // Only touch the StateFlow when the set changes — rapid
                     // updates mid-layout trigger “layout state is not idle”.
-                    if (active != lastActive) {
-                        lastActive = active
-                        _shutdownMessage.value =
-                            "Finishing background work… ($active still running)"
+                    val line = "Finishing: " + labels.joinToString(" · ")
+                    if (line != lastLabel) {
+                        lastLabel = line
+                        _shutdownMessage.value = line
                     }
                     delay(200)
-                    active = activeBackgroundJobCount()
+                    labels = activeBackgroundLabels()
                 }
 
-                _shutdownMessage.value = if (active == 0) {
+                _shutdownMessage.value = if (labels.isEmpty()) {
                     "Graceful shutdown confirmed"
                 } else {
-                    "Saving…"
+                    "Saving… (" + labels.joinToString(" · ") + " still finishing)"
                 }
                 withContext(Dispatchers.Default) {
                     runCatching { release() }
@@ -2683,19 +2684,56 @@ private val metaplayManager: MetaplaylistManager by lazy {
         }
     }
 
-    private fun activeBackgroundJobCount(): Int {
-        var n = 0
+    /**
+     * Named background work still draining after cancel (`!isCompleted`).
+     * Prefer the live status line when we have one (yt-dlp path, loudness file…)
+     * so the overlay says *what* is finishing, not just a count.
+     */
+    private fun activeBackgroundLabels(): List<String> {
+        val out = mutableListOf<String>()
         // !isCompleted: after cancel() isActive flips false while FFmpeg/enrich
-        // may still be finishing the current item — shutdown must wait on those.
-        if (trackPanel.metadataBatchActive()) n++
-        if (youtubeFetch.batchRunning.value) n++
-        if (trackCuration.albumSearchActive()) n++
-        if (browseArt.artistLookupActive()) n++
-        if (loudnessJob?.let { !it.isCompleted } == true) n++
-        if (waveformJob?.let { !it.isCompleted } == true) n++
-        if (playback.backgroundAnalysisActive()) n++
-        if (metaplayManager.loudnessDraining()) n++
-        return n
+        // may still be finishing the current item.
+        if (trackPanel.metadataBatchActive()) {
+            out += trackPanel.metadataBatchStatus.value
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "metadata ($it)" }
+                ?: "metadata backfill"
+        }
+        val yt = youtubeFetch.status.value
+        if (youtubeFetch.batchRunning.value) {
+            out += yt?.takeIf { it.isNotBlank() }?.let { "YouTube batch ($it)" }
+                ?: "YouTube batch"
+        } else if (yt != null && youtubeStatusBlocksDownload(yt)) {
+            // Single Find download — untracked job, but status shows progress.
+            out += "yt-dlp ($yt)"
+        }
+        if (trackCuration.albumSearchActive()) {
+            out += trackCuration.albumSearchStatus.value
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "album search ($it)" }
+                ?: "album search"
+        }
+        if (browseArt.artistLookupActive()) {
+            out += browseArt.artistLookupStatus.value
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "artist lookup ($it)" }
+                ?: "artist photo/bio lookup"
+        }
+        if (loudnessJob?.let { !it.isCompleted } == true) {
+            out += _loudnessStatus.value
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "loudness backfill ($it)" }
+                ?: "loudness backfill"
+        }
+        if (waveformJob?.let { !it.isCompleted } == true) out += "waveform analysis"
+        if (playback.backgroundAnalysisActive()) {
+            out += playback.radioLoudnessStatus.value
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "queue loudness ($it)" }
+                ?: "queue loudness lookahead"
+        }
+        if (metaplayManager.loudnessDraining()) out += "MetaPlay loudness"
+        return out
     }
 
     fun release() {
