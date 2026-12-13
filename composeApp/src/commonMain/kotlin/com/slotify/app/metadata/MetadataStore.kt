@@ -101,6 +101,22 @@ data class MetadataDocument(
     val tracks: Map<String, TrackMetadata> = emptyMap(),
 )
 
+/** `sidecar_outbox.kind` for a directory `slotify-metadata.json` write. */
+const val SIDECAR_OUTBOX_KIND_DIRECTORY = "directory_sidecar"
+
+/**
+ * Intent to write one directory sidecar after the metadata txn commits (T14).
+ * Enqueued in the **same** SQLite transaction as the `track_metadata` put;
+ * completed after the FS write, or left pending for the T15 drain worker.
+ */
+data class SidecarOutboxRequest(
+    val dirPath: String,
+    val payloadJson: String,
+    val contentHash: String,
+    val kind: String = SIDECAR_OUTBOX_KIND_DIRECTORY,
+    val fileName: String = DIRECTORY_SIDECAR_FILE,
+)
+
 /** True when [name] is on this track’s album false-positive reject list. */
 fun TrackMetadata.isAlbumBanned(name: String?): Boolean {
     val t = name?.trim()?.takeIf { it.isNotEmpty() } ?: return false
@@ -191,15 +207,49 @@ class MetadataStore(
         json.decodeFromString<List<TrackMetadata>>(payload)
     }.getOrDefault(emptyList())
 
-    /** Upsert one row. */
-    fun put(meta: TrackMetadata): TrackMetadata {
+    /** Upsert one row (SQL only — no sidecar outbox). */
+    fun put(meta: TrackMetadata): TrackMetadata = putInternal(meta, sidecarOutbox = null).first
+
+    /**
+     * Upsert one row **and** enqueue its sidecar write in one transaction (T14).
+     * Returns the stored row and the outbox id (`-1` when the put failed).
+     * Complete with [completeSidecarOutbox] after the FS write, or leave the
+     * row pending for the T15 drain worker.
+     */
+    fun putWithSidecarOutbox(
+        meta: TrackMetadata,
+        sidecarOutbox: SidecarOutboxRequest,
+    ): Pair<TrackMetadata, Long> = putInternal(meta, sidecarOutbox)
+
+    /** Remove one outbox row after a successful sidecar FS write. */
+    fun completeSidecarOutbox(outboxId: Long): Boolean {
+        if (outboxId < 0) return false
+        return runCatching { db().completeSidecarOutbox(outboxId) }.getOrDefault(false)
+    }
+
+    /** Pending `sidecar_outbox` rows (tests / drain diagnostics). */
+    fun pendingSidecarOutboxCount(): Long =
+        runCatching { db().countSidecarOutbox() }.getOrDefault(-1L)
+
+    private fun putInternal(
+        meta: TrackMetadata,
+        sidecarOutbox: SidecarOutboxRequest?,
+    ): Pair<TrackMetadata, Long> {
         val stored = meta.copy(
             fetchedAtEpochMs = if (meta.fetchedAtEpochMs > 0) meta.fetchedAtEpochMs else now(),
         )
-        runCatching { db().putTrackMetadataJson(json.encodeToString(stored)) }
+        val payload = json.encodeToString(stored)
+        val outboxId = runCatching {
+            if (sidecarOutbox != null) {
+                db().putTrackMetadataWithSidecarOutbox(payload, sidecarOutbox)
+            } else {
+                db().putTrackMetadataJson(payload)
+                -1L
+            }
+        }.getOrDefault(-1L)
         // JSON-PATH SUPERSEDED by rusqlite track_metadata — remove after stable cutover (T18)
         _revision.value = _revision.value + 1
-        return stored
+        return stored to outboxId
     }
 
     /** FTS5 over title/artist/album/lyrics — matching track keys. */

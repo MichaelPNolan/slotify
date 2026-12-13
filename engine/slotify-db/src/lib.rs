@@ -405,6 +405,153 @@ pub fn split_metadata_json_lists(_conn: &Connection) -> Result<usize, DbError> {
     Ok(0)
 }
 
+// ── Sidecar outbox (T14 — enqueue same txn as metadata writes) ──────────
+
+/// Intent to write one `slotify-metadata.json` after the metadata txn commits.
+/// `payload_json` is the **full next** directory sidecar document; `content_hash`
+/// lets the T15 drain skip no-op rewrites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarEnqueue {
+    pub kind: String,
+    pub dir_path: String,
+    pub file_name: String,
+    pub payload_json: String,
+    pub content_hash: String,
+}
+
+/// Insert one outbox row; returns the new row id.
+pub fn enqueue_sidecar_write(conn: &Connection, e: &SidecarEnqueue) -> Result<i64, DbError> {
+    let now = now_secs();
+    conn.execute(
+        "INSERT INTO sidecar_outbox (
+            kind, dir_path, file_name, payload_json, content_hash,
+            attempts, next_retry_at, last_error, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 0, 0, NULL, ?6, ?6)",
+        params![
+            e.kind,
+            e.dir_path,
+            e.file_name,
+            e.payload_json,
+            e.content_hash,
+            now
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Mark one outbox row done after a successful FS write (delete — drain owns
+/// the row until complete). True when a row existed.
+pub fn complete_sidecar_outbox(conn: &Connection, id: i64) -> Result<bool, DbError> {
+    let n = conn.execute("DELETE FROM sidecar_outbox WHERE id = ?1", params![id])?;
+    Ok(n > 0)
+}
+
+/// Pending outbox rows (T15 drain / diagnostics).
+pub fn count_sidecar_outbox(conn: &Connection) -> Result<i64, DbError> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM sidecar_outbox", [], |r| r.get(0))?)
+}
+
+/// One `sidecar_outbox` row claimed for drain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidecarOutboxRow {
+    pub id: i64,
+    pub kind: String,
+    pub dir_path: String,
+    pub file_name: String,
+    pub payload_json: String,
+    pub content_hash: String,
+    pub attempts: i64,
+    pub next_retry_at: i64,
+    pub last_error: Option<String>,
+}
+
+/// Attempts before a row is parked (no longer due until far future).
+pub const OUTBOX_MAX_ATTEMPTS: i64 = 8;
+/// Park horizon (~10 years) — treated as dead until manual intervention.
+pub const OUTBOX_PARK_SECS: i64 = 10 * 365 * 24 * 3600;
+
+fn outbox_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SidecarOutboxRow> {
+    Ok(SidecarOutboxRow {
+        id: r.get(0)?,
+        kind: r.get(1)?,
+        dir_path: r.get(2)?,
+        file_name: r.get(3)?,
+        payload_json: r.get(4)?,
+        content_hash: r.get(5)?,
+        attempts: r.get(6)?,
+        next_retry_at: r.get(7)?,
+        last_error: r.get(8)?,
+    })
+}
+
+/// Due outbox rows (`next_retry_at <= now`), oldest first. Parked rows
+/// (`next_retry_at` far future) are not returned.
+pub fn list_due_sidecar_outbox(
+    conn: &Connection,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<SidecarOutboxRow>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, kind, dir_path, file_name, payload_json, content_hash,
+                attempts, next_retry_at, last_error
+         FROM sidecar_outbox
+         WHERE next_retry_at <= ?1
+         ORDER BY id
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![now, limit], outbox_from_row)?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row?);
+    }
+    Ok(out)
+}
+
+/// Record a failed drain attempt: bump `attempts`, exponential backoff, park
+/// after [OUTBOX_MAX_ATTEMPTS]. True when the row existed.
+pub fn fail_sidecar_outbox(conn: &Connection, id: i64, error: &str) -> Result<bool, DbError> {
+    let now = now_secs();
+    let attempts: Option<i64> = conn
+        .query_row(
+            "SELECT attempts FROM sidecar_outbox WHERE id = ?1",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(attempts) = attempts else {
+        return Ok(false);
+    };
+    let next_attempts = attempts + 1;
+    let next_retry_at = if next_attempts >= OUTBOX_MAX_ATTEMPTS {
+        now + OUTBOX_PARK_SECS
+    } else {
+        // 2, 4, 8 … seconds (cap 1024s)
+        now + (1i64 << next_attempts.min(10))
+    };
+    conn.execute(
+        "UPDATE sidecar_outbox
+         SET attempts = ?2, last_error = ?3, next_retry_at = ?4, updated_at = ?5
+         WHERE id = ?1",
+        params![id, next_attempts, error, next_retry_at, now],
+    )?;
+    Ok(true)
+}
+
+/// Upsert one metadata row **and** enqueue its sidecar write in a single
+/// transaction — crash after commit leaves a pending outbox row (T15 drains);
+/// crash before commit loses both. Returns the outbox row id.
+pub fn put_track_metadata_with_sidecar(
+    conn: &Connection,
+    m: &TrackMetadataRow,
+    sidecar: &SidecarEnqueue,
+) -> Result<i64, DbError> {
+    let tx = conn.unchecked_transaction()?;
+    put_track_metadata(&tx, m)?;
+    let id = enqueue_sidecar_write(&tx, sidecar)?;
+    tx.commit()?;
+    Ok(id)
+}
+
 pub fn delete_track_metadata(conn: &Connection, track_key: &str) -> Result<bool, DbError> {
     let n = conn.execute("DELETE FROM track_metadata WHERE track_key = ?1", params![track_key])?;
     Ok(n > 0)
@@ -1302,5 +1449,178 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM track_artists", [], |r| r.get(0))
             .unwrap();
         assert_eq!(orphans, 0, "CASCADE should remove join rows");
+    }
+
+    fn sample_meta(key: &str) -> TrackMetadataRow {
+        TrackMetadataRow {
+            track_key: key.into(),
+            isrc: String::new(),
+            title: "Song".into(),
+            artist: "Artist".into(),
+            artists_json: r#"["Artist"]"#.into(),
+            multi_artist: false,
+            album: "LP".into(),
+            artwork_url: None,
+            artwork_provider: None,
+            album_rejected: false,
+            album_rejected_name: None,
+            album_rejected_names_json: "[]".into(),
+            album_locked: false,
+            artwork_rejected: false,
+            artwork_rejected_urls_json: "[]".into(),
+            lyrics: None,
+            genres_json: "[]".into(),
+            year: None,
+            is_thai: false,
+            thai_source_url: None,
+            fetched_at: 1_700_000_000,
+        }
+    }
+
+    fn sample_sidecar(hash: &str) -> SidecarEnqueue {
+        SidecarEnqueue {
+            kind: "directory_sidecar".into(),
+            dir_path: "/music/Album".into(),
+            file_name: "slotify-metadata.json".into(),
+            payload_json: r#"{"formatVersion":2,"songs":{}}"#.into(),
+            content_hash: hash.into(),
+        }
+    }
+
+    #[test]
+    fn put_with_sidecar_enqueues_outbox_row() {
+        let (_dir, conn) = temp_db();
+        assert_eq!(count_sidecar_outbox(&conn).unwrap(), 0);
+        let id = put_track_metadata_with_sidecar(
+            &conn,
+            &sample_meta("lib:/music/Album/a.opus"),
+            &sample_sidecar("abc"),
+        )
+        .unwrap();
+        assert!(id > 0);
+        assert_eq!(count_sidecar_outbox(&conn).unwrap(), 1);
+        assert!(get_track_metadata(&conn, "lib:/music/Album/a.opus")
+            .unwrap()
+            .is_some());
+        let (kind, dir, file, hash): (String, String, String, String) = conn
+            .query_row(
+                "SELECT kind, dir_path, file_name, content_hash FROM sidecar_outbox WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "directory_sidecar");
+        assert_eq!(dir, "/music/Album");
+        assert_eq!(file, "slotify-metadata.json");
+        assert_eq!(hash, "abc");
+    }
+
+    #[test]
+    fn put_with_sidecar_rolls_back_when_enqueue_fails() {
+        let (_dir, conn) = temp_db();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_outbox BEFORE INSERT ON sidecar_outbox
+             WHEN NEW.content_hash = 'fail'
+             BEGIN SELECT RAISE(ABORT, 'boom'); END;",
+        )
+        .unwrap();
+        let err = put_track_metadata_with_sidecar(
+            &conn,
+            &sample_meta("lib:/m/x.opus"),
+            &sample_sidecar("fail"),
+        );
+        assert!(err.is_err(), "enqueue failure must fail the txn");
+        assert!(
+            get_track_metadata(&conn, "lib:/m/x.opus").unwrap().is_none(),
+            "metadata put must roll back with the failed enqueue"
+        );
+        assert_eq!(count_sidecar_outbox(&conn).unwrap(), 0);
+    }
+
+    #[test]
+    fn complete_sidecar_outbox_removes_row() {
+        let (_dir, conn) = temp_db();
+        let id = put_track_metadata_with_sidecar(
+            &conn,
+            &sample_meta("lib:/m/y.opus"),
+            &sample_sidecar("h1"),
+        )
+        .unwrap();
+        assert!(complete_sidecar_outbox(&conn, id).unwrap());
+        assert_eq!(count_sidecar_outbox(&conn).unwrap(), 0);
+        assert!(!complete_sidecar_outbox(&conn, id).unwrap());
+        // Metadata survives sidecar complete.
+        assert!(get_track_metadata(&conn, "lib:/m/y.opus")
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    fn list_due_sidecar_outbox_orders_and_limits() {
+        let (_dir, conn) = temp_db();
+        let a = enqueue_sidecar_write(&conn, &sample_sidecar("a")).unwrap();
+        let b = enqueue_sidecar_write(&conn, &sample_sidecar("b")).unwrap();
+        let due = list_due_sidecar_outbox(&conn, now_secs(), 10).unwrap();
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0].id, a);
+        assert_eq!(due[1].id, b);
+        let limited = list_due_sidecar_outbox(&conn, now_secs(), 1).unwrap();
+        assert_eq!(limited.len(), 1);
+        assert_eq!(limited[0].id, a);
+        // Parked / future rows are not due.
+        conn.execute(
+            "UPDATE sidecar_outbox SET next_retry_at = ?2 WHERE id = ?1",
+            params![a, now_secs() + 3600],
+        )
+        .unwrap();
+        let due = list_due_sidecar_outbox(&conn, now_secs(), 10).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].id, b);
+    }
+
+    #[test]
+    fn fail_sidecar_outbox_backs_off_then_parks() {
+        let (_dir, conn) = temp_db();
+        let id = enqueue_sidecar_write(&conn, &sample_sidecar("r")).unwrap();
+
+        for i in 0..OUTBOX_MAX_ATTEMPTS {
+            assert!(fail_sidecar_outbox(&conn, id, "disk full").unwrap());
+            let (attempts, next_retry, err): (i64, i64, String) = conn
+                .query_row(
+                    "SELECT attempts, next_retry_at, last_error FROM sidecar_outbox WHERE id = ?1",
+                    params![id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(attempts, i + 1);
+            assert_eq!(err, "disk full");
+            if i + 1 < OUTBOX_MAX_ATTEMPTS {
+                assert!(next_retry > now_secs(), "backoff must be in the future");
+                assert!(
+                    list_due_sidecar_outbox(&conn, now_secs(), 10)
+                        .unwrap()
+                        .is_empty(),
+                    "backoff row is not immediately due"
+                );
+                // Simulate waiting out the backoff for the next fail.
+                conn.execute(
+                    "UPDATE sidecar_outbox SET next_retry_at = 0 WHERE id = ?1",
+                    params![id],
+                )
+                .unwrap();
+            } else {
+                assert!(
+                    next_retry >= now_secs() + OUTBOX_PARK_SECS - 60,
+                    "max attempts parks the row"
+                );
+                assert!(
+                    list_due_sidecar_outbox(&conn, now_secs(), 10)
+                        .unwrap()
+                        .is_empty(),
+                    "parked row is not due"
+                );
+            }
+        }
+        assert!(!fail_sidecar_outbox(&conn, 999_999, "x").unwrap());
     }
 }

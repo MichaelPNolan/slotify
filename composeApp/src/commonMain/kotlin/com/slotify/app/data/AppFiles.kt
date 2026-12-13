@@ -66,6 +66,30 @@ fun writeTextAtomic(file: java.io.File, content: String) {
 }
 
 /**
+ * Like [writeTextAtomic] but with a **unique** temp name
+ * (`name.<pid>.<nanos>.tmp`) so concurrent drains cannot clobber each other’s
+ * staging file (spec §6.2 — fixes the fixed-`.tmp` race).
+ */
+fun writeTextAtomicUnique(file: java.io.File, content: String) {
+    file.parentFile?.mkdirs()
+    val pid = ProcessHandle.current().pid()
+    val tmp = java.io.File(
+        file.parentFile,
+        "${file.name}.$pid.${System.nanoTime()}.tmp",
+    )
+    try {
+        tmp.writeText(content)
+        if (!tmp.renameTo(file)) {
+            file.writeText(content)
+            tmp.delete()
+        }
+    } catch (e: Exception) {
+        tmp.delete()
+        throw e
+    }
+}
+
+/**
  * Directories searched for portable JSON (`playlists.json`, `manual_links.json`).
  * **Only the Music library roots** (e.g. `/sdcard/Music` on Android) — not the
  * Slotify subdirectory. App-private data is loaded separately via AppFiles.

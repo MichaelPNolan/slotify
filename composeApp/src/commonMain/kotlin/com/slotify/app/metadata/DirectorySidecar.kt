@@ -2,7 +2,7 @@ package com.slotify.app.metadata
 
 import com.slotify.app.data.AppJson
 
-import com.slotify.app.data.writeTextAtomic
+import com.slotify.app.data.writeTextAtomicUnique
 
 import java.io.File
 import kotlinx.serialization.Serializable
@@ -78,10 +78,10 @@ fun readDirectorySidecar(dir: File): DirectorySidecar? {
     }.getOrNull()
 }
 
-/** Write the sidecar in [dir] (atomic-ish tmp+rename). */
+/** Write the sidecar in [dir] (unique tmp + rename — concurrent-safe). */
 fun writeDirectorySidecar(dir: File, sidecar: DirectorySidecar) {
     dir.mkdirs()
-    writeTextAtomic(
+    writeTextAtomicUnique(
         File(dir, DIRECTORY_SIDECAR_FILE),
         sidecarJson.encodeToString(DirectorySidecar.serializer(), sidecar),
     )
@@ -89,16 +89,30 @@ fun writeDirectorySidecar(dir: File, sidecar: DirectorySidecar) {
 
 /** Insert or replace one song entry in [dir]'s sidecar. */
 fun putDirectorySidecarSong(dir: File, fileName: String, song: SidecarSong): DirectorySidecar {
+    val next = nextDirectorySidecar(dir, fileName, song)
+    writeDirectorySidecar(dir, next)
+    return next
+}
+
+/**
+ * Merge [song] into the sidecar currently on disk under [dir] — **no write**.
+ * Used to build the full next document for the T14 outbox payload.
+ */
+fun nextDirectorySidecar(dir: File, fileName: String, song: SidecarSong): DirectorySidecar {
     val current = readDirectorySidecar(dir) ?: DirectorySidecar()
-    val next = current.copy(
+    return current.copy(
         formatVersion = maxOf(current.formatVersion, DIRECTORY_SIDECAR_FORMAT_USER_FLAGS),
         songs = current.songs + (fileName to song),
         updatedAtEpochMs = song.fetchedAtEpochMs.takeIf { it > 0 }
             ?: current.updatedAtEpochMs,
     )
-    writeDirectorySidecar(dir, next)
-    return next
 }
+
+/** SHA-256 hex of [payload] — outbox `content_hash` (T15 no-op skip). */
+fun sidecarContentHash(payload: String): String =
+    java.security.MessageDigest.getInstance("SHA-256")
+        .digest(payload.toByteArray(Charsets.UTF_8))
+        .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 
 /** Build app-private identity from a portable folder sidecar entry. */
 fun sidecarSongToTrackMetadata(trackKey: String, song: SidecarSong): TrackMetadata =

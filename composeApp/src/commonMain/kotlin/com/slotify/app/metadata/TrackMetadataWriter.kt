@@ -1,6 +1,6 @@
 package com.slotify.app.metadata
 
-import com.slotify.app.metadata.putDirectorySidecarSong
+import com.slotify.app.data.AppJson
 import com.slotify.app.metadata.readDirectorySidecar
 import com.slotify.app.data.resolveSymlinkTarget
 import com.slotify.app.metadata.trackMetadataToSidecarSong
@@ -11,9 +11,13 @@ import com.slotify.app.platform.nowEpochMs
  * 2026-12-13) — the only path app code should use when changing [TrackMetadata]:
  *
  * 1. **SQL** — `track_metadata` via [MetadataStore] (rusqlite) — always.
- * 2. **Sidecar** — `slotify-metadata.json` beside the audio file in the
- *    **music directory** (portable backup), when a real filesystem path is
- *    known. Written on every SQL update; **read only by T16 recovery**.
+ * 2. **Sidecar outbox (T14)** — when [audioPath] is a real file, the next
+ *    `slotify-metadata.json` document is enqueued into `sidecar_outbox` in the
+ *    **same transaction** as the metadata put. After commit the FS write runs
+ *    inline and the outbox row is completed; a crash between commit and FS
+ *    leaves the row for the T15 drain worker.
+ * 3. **Sidecar file** — `slotify-metadata.json` beside the audio file in the
+ *    **music directory** (portable backup). **Read only by T16 recovery**.
  *
  * Monolithic shard JSON writers are **commented out** (rule 41) — deleted
  * at T18 once all installed apps migrate.
@@ -32,6 +36,13 @@ class TrackMetadataWriter(
     private val store: MetadataStore,
     private val now: () -> Long = { nowEpochMs() },
 ) {
+    /** Prepared sidecar document + outbox intent for one audio path. */
+    private data class SidecarPlan(
+        val dir: java.io.File,
+        val next: DirectorySidecar,
+        val enqueue: SidecarOutboxRequest,
+    )
+
     /**
      * Read the single durable row for [storageKey] from **SQL only**.
      * Sidecars are never read here (T16 recovery only).
@@ -58,7 +69,8 @@ class TrackMetadataWriter(
 
     /**
      * Write [meta] under every id in [keys] (first key is primary) and, when
-     * [audioPath] points at a real file, the directory sidecar.
+     * [audioPath] points at a real file, the directory sidecar (T14: outbox
+     * enqueue shares the metadata transaction).
      * Prefer [writeDurable] for normal app writes (single canonical key).
      *
      * [preserveStamp] keeps [TrackMetadata.fetchedAtEpochMs] when positive
@@ -79,18 +91,27 @@ class TrackMetadataWriter(
             now()
         }
         val stamped = meta.copy(trackKey = primary, fetchedAtEpochMs = ts)
-        val stored = store.put(stamped)
 
-        if (!audioPath.isNullOrBlank()) {
-            runCatching {
-                val resolved = resolveSymlinkTarget(audioPath)
-                val file = java.io.File(resolved)
-                val dir = file.parentFile ?: return@runCatching
-                val previous = readDirectorySidecar(dir)?.songs?.get(file.name)
-                val song = trackMetadataToSidecarSong(stored, previous)
-                    .copy(fetchedAtEpochMs = ts)
-                putDirectorySidecarSong(dir, file.name, song)
+        // Build the next sidecar document before put so enqueue can share the txn.
+        val plan = if (!audioPath.isNullOrBlank()) {
+            runCatching { buildSidecarPlan(audioPath, stamped) }.getOrNull()
+        } else {
+            null
+        }
+
+        val stored = if (plan != null) {
+            val (s, outboxId) = store.putWithSidecarOutbox(stamped, plan.enqueue)
+            if (outboxId >= 0) {
+                // Inline drain until T15 owns the worker: write FS, then complete.
+                // FS failure leaves the outbox row pending for crash recovery.
+                runCatching {
+                    writeDirectorySidecar(plan.dir, plan.next)
+                    store.completeSidecarOutbox(outboxId)
+                }
             }
+            s
+        } else {
+            store.put(stamped)
         }
 
         // Same stamped body under every row key — identical timestamp everywhere.
@@ -98,6 +119,27 @@ class TrackMetadataWriter(
             store.put(stored.copy(trackKey = key))
         }
         return stored
+    }
+
+    /** Project [meta] into the full next directory sidecar + outbox request. */
+    private fun buildSidecarPlan(audioPath: String, meta: TrackMetadata): SidecarPlan? {
+        val resolved = resolveSymlinkTarget(audioPath)
+        val file = java.io.File(resolved)
+        val dir = file.parentFile ?: return null
+        val previous = readDirectorySidecar(dir)?.songs?.get(file.name)
+        val song = trackMetadataToSidecarSong(meta, previous)
+            .copy(fetchedAtEpochMs = meta.fetchedAtEpochMs)
+        val next = nextDirectorySidecar(dir, file.name, song)
+        val payload = AppJson.encodeToString(DirectorySidecar.serializer(), next)
+        return SidecarPlan(
+            dir = dir,
+            next = next,
+            enqueue = SidecarOutboxRequest(
+                dirPath = dir.absolutePath,
+                payloadJson = payload,
+                contentHash = sidecarContentHash(payload),
+            ),
+        )
     }
 
     /**

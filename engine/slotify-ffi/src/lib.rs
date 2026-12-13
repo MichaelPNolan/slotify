@@ -5,16 +5,17 @@
 //! place app code touches (so rustine/JNI swap stays isolated).
 
 use slotify_db::{
-    delete_track_metadata, get_app_document, get_loudness_track, get_playback_state,
-    get_playlist_loudness, get_settings, get_track_metadata, insert_local_track,
-    list_fingerprints, list_loudness_tracks, list_local_tracks, list_manual_links,
-    list_playlist_loudness, list_quarantine, list_track_metadata, list_waveforms,
-    open_database, put_track_metadata, replace_fingerprints, replace_loudness_tracks,
+    complete_sidecar_outbox, count_sidecar_outbox, delete_track_metadata, fail_sidecar_outbox,
+    get_app_document, get_loudness_track, get_playback_state, get_playlist_loudness, get_settings,
+    get_track_metadata, insert_local_track, list_due_sidecar_outbox, list_fingerprints,
+    list_loudness_tracks, list_local_tracks, list_manual_links, list_playlist_loudness,
+    list_quarantine, list_track_metadata, list_waveforms, open_database, put_track_metadata,
+    put_track_metadata_with_sidecar, replace_fingerprints, replace_loudness_tracks,
     replace_manual_links, replace_quarantine, replace_waveforms, save_app_document,
     save_playback_state, search_track_metadata_fts, upsert_loudness_track,
     upsert_playlist_loudness, upsert_settings, FingerprintRow, LoudnessRow, ManualLinkRow,
     LocalTrackRow, PlaylistLoudnessRow, PlaybackStateRow, QuarantineRow, SettingsRow,
-    TrackMetadataRow, WaveformRow,
+    SidecarEnqueue, SidecarOutboxRow, TrackMetadataRow, WaveformRow,
 };
 use std::path::Path;
 use std::sync::Mutex;
@@ -157,6 +158,56 @@ impl SlotifyDatabase {
             serde_json::from_str(&payload).map_err(|e| SlotifyError::Message(e.to_string()))?;
         let conn = self.conn.lock().unwrap();
         put_track_metadata(&conn, &metadata_row(dto)).map_err(err)
+    }
+
+    /// Upsert metadata **and** enqueue its sidecar write in one transaction.
+    /// Returns the `sidecar_outbox` row id (complete after FS write, or leave
+    /// pending for the T15 drain worker).
+    pub fn put_track_metadata_with_sidecar(
+        &self,
+        payload: String,
+        sidecar: SidecarOutboxEnqueue,
+    ) -> Result<i64, SlotifyError> {
+        let dto: TrackMetadataDto =
+            serde_json::from_str(&payload).map_err(|e| SlotifyError::Message(e.to_string()))?;
+        let conn = self.conn.lock().unwrap();
+        put_track_metadata_with_sidecar(
+            &conn,
+            &metadata_row(dto),
+            &SidecarEnqueue {
+                kind: sidecar.kind,
+                dir_path: sidecar.dir_path,
+                file_name: sidecar.file_name,
+                payload_json: sidecar.payload_json,
+                content_hash: sidecar.content_hash,
+            },
+        )
+        .map_err(err)
+    }
+
+    /// Remove one outbox row after a successful sidecar FS write.
+    pub fn complete_sidecar_outbox(&self, id: i64) -> Result<bool, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        complete_sidecar_outbox(&conn, id).map_err(err)
+    }
+
+    /// Pending `sidecar_outbox` rows (drain progress / tests).
+    pub fn count_sidecar_outbox(&self) -> Result<i64, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        count_sidecar_outbox(&conn).map_err(err)
+    }
+
+    /// Due outbox rows for the T15 drain (`next_retry_at <= nowSec`, oldest first).
+    pub fn list_due_sidecar_outbox(&self, now_sec: i64, limit: i64) -> Result<Vec<SidecarOutboxRecord>, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        let rows = list_due_sidecar_outbox(&conn, now_sec, limit).map_err(err)?;
+        Ok(rows.into_iter().map(sidecar_outbox_record).collect())
+    }
+
+    /// Record a failed drain attempt (backoff / park after max attempts).
+    pub fn fail_sidecar_outbox(&self, id: i64, error: String) -> Result<bool, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        fail_sidecar_outbox(&conn, id, &error).map_err(err)
     }
 
     /// Remove one metadata row; true if it existed.
@@ -515,6 +566,46 @@ pub struct LocalTrackSnapshot {
 }
 
 // ── Wire DTOs (camelCase JSON matching Kotlin) ──────────────────────────
+
+/// Sidecar outbox intent enqueued in the same txn as a metadata put (T14).
+#[derive(uniffi::Record, Clone)]
+pub struct SidecarOutboxEnqueue {
+    pub kind: String,
+    pub dir_path: String,
+    pub file_name: String,
+    /// Full next `slotify-metadata.json` document.
+    pub payload_json: String,
+    /// Hash of `payload_json` — T15 drain skips no-op writes.
+    pub content_hash: String,
+}
+
+/// One due `sidecar_outbox` row for the drain worker (T15).
+#[derive(uniffi::Record, Clone)]
+pub struct SidecarOutboxRecord {
+    pub id: i64,
+    pub kind: String,
+    pub dir_path: String,
+    pub file_name: String,
+    pub payload_json: String,
+    pub content_hash: String,
+    pub attempts: i64,
+    pub next_retry_at: i64,
+    pub last_error: Option<String>,
+}
+
+fn sidecar_outbox_record(r: SidecarOutboxRow) -> SidecarOutboxRecord {
+    SidecarOutboxRecord {
+        id: r.id,
+        kind: r.kind,
+        dir_path: r.dir_path,
+        file_name: r.file_name,
+        payload_json: r.payload_json,
+        content_hash: r.content_hash,
+        attempts: r.attempts,
+        next_retry_at: r.next_retry_at,
+        last_error: r.last_error,
+    }
+}
 
 /// Typed UniFFI record for point get/put (no JSON text on the hot path).
 #[derive(uniffi::Record, Clone)]

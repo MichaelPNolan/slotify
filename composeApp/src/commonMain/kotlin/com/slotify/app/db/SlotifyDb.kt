@@ -110,6 +110,37 @@ class OperationalDb internal constructor(
 
     fun putTrackMetadataJson(payload: String) = db.putTrackMetadata(payload)
 
+    /**
+     * Upsert metadata **and** enqueue its sidecar write in one transaction (T14).
+     * Returns the `sidecar_outbox` row id; complete after the FS write succeeds.
+     */
+    fun putTrackMetadataWithSidecarOutbox(
+        payload: String,
+        sidecar: com.slotify.app.metadata.SidecarOutboxRequest,
+    ): Long = db.putTrackMetadataWithSidecar(
+        payload,
+        uniffi.slotify_engine.SidecarOutboxEnqueue(
+            kind = sidecar.kind,
+            dirPath = sidecar.dirPath,
+            fileName = sidecar.fileName,
+            payloadJson = sidecar.payloadJson,
+            contentHash = sidecar.contentHash,
+        ),
+    )
+
+    /** Remove one outbox row after a successful sidecar FS write. */
+    fun completeSidecarOutbox(id: Long): Boolean = db.completeSidecarOutbox(id)
+
+    /** Pending outbox rows (drain progress / tests). */
+    fun countSidecarOutbox(): Long = db.countSidecarOutbox()
+
+    /** Due outbox rows for the T15 drain worker. */
+    fun listDueSidecarOutbox(nowSec: Long, limit: Long = 64): List<uniffi.slotify_engine.SidecarOutboxRecord> =
+        db.listDueSidecarOutbox(nowSec, limit)
+
+    /** Record a failed drain attempt (backoff / park after max attempts). */
+    fun failSidecarOutbox(id: Long, error: String): Boolean = db.failSidecarOutbox(id, error)
+
     fun deleteTrackMetadata(trackKey: String): Boolean = db.deleteTrackMetadata(trackKey)
 
     /** All rows as a JSON array of `TrackMetadata`. */

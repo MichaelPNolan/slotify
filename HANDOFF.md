@@ -15,7 +15,7 @@ This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.5.3 (new line; dirty worktree is normal until first commit)
+git status -sb          # expect: ## 0.5.3
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -25,12 +25,14 @@ source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HO
 # Rebuild after any pull: an APK left from an older tip is stale (no cookies/sizing/sibling-fill until rebuilt).
 ```
 
+**Workstation move (2026-12-13):** T1–T15 of the redesign series are **done** (see table below). **Next task = T16** (rebuild DB from sidecars). Restore MiMoCode project memory from in-repo **`memory/`** (`memory/README.md`); remaining work is authoritative in **`HANDOFF.md` → Redesign workstream**, not old session task IDs. Push after pull is **your job**.
+
 ### History
 
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`.
+- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut on this line:** **T14** sidecar outbox same-txn enqueue; **T15** drain worker (unique tmp, hash skip, backoff/park) + **Settings → Run full sidecar backup** (user-initiated only — never auto at startup); `cargo` 13/13, `desktopTest` + `compileAndroidMain` green. **Next: T16** recovery rebuild from sidecars.
 - **`0.5.2`** — cut from the `0.5.1` tip (`4ec32fc`) after redesign T1/T4 extractions (`TrackPanelService` in `metadata/`, `PlaybackFailureService`), **AppState → AppCoordinator** rename, and **dynamic balancing → `loudness/`** (`DynamicBalancing` + `DynamicBalancingAndroid`/`Linux`; `setVolume` stays master-only). User-verified on Linux; `desktopTest` + `compileAndroidMain` green. `env.sh` JAVA_HOME fixed for this host (`jdk-21.0.13+9`). **Post-cut on 0.5.2:** redesign T7–T12 rusqlite engine + repositories + cutover (see 0.5.3).
 - **`0.5.1`** — cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
 - **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
@@ -203,36 +205,48 @@ Strategy (user): progressive extraction → small coordinator; SQLite exclusive 
 
 **Done on `0.5.1` / cut into `0.5.2` (do not redo):** schema + one-off `migrateJsonToSqlite` (JSON → `slotify-migrated.db`, counts verified); extractions: PlaybackQueue, PlaybackController, LibraryScanService, MatchService, PathRebindService, FixNamesService, AlbumPolicyService, AppModels, TrackCurationService (`metadata/`), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService. AppState **~3161** LOC (was 6742). `desktopTest` green after each slice. **Post-cut / 0.5.2:** TrackPanelService, PlaybackFailureService, **AppCoordinator rename** (shell ~2494 LOC), **dynamic balancing** under `loudness/` (routing + Android/Linux wiring); **master `setVolume` stays on AppCoordinator**. Backfill / playlist means still on AppCoordinator (optional further extract).
 
-**Remaining series (new session starts at T1):**
+**Remaining series — status as of 2026-12-13 (workstation move):**
 
-| ID | Task | Notes / exit criteria |
-|----|------|------------------------|
-| **T1** | Continue shrink: panel/browse helpers + seed artists + fill-empty out of AppState | `panelRow` / `effective*` / `seedCanonicalArtists` / `findEmptyFields` block; keep volume/loudness for T2 |
-| **T2** | Extract volume/loudness from AppState | Retry with smaller Host than the abandoned attempt; keep `applyLoudnessToPlayer` callable from PlaybackController Host |
-| **T3** | Extract YouTube fetch façades + cookies section | Thin wrappers over YoutubeFetchCoordinator |
-| **T4** | Extract playback-failure / quarantine / file-ops block | `handlePlaybackFailure`, `quarantineFailedPlayback`, `moveTracksToDirectory`, `removeDamagedFile` |
-| **T5** | Shrink remaining AppState → **`AppCoordinator`** rename | Target ≪3500 (ideally &lt;800); only wiring + façades left; **no new god object** |
-| **T6** | GATE: `desktopTest` green + UI uses façades only | Pause; debug before any SQLite stage |
-| **T7** | Rust `engine/` + `slotify-db` PoC (rusqlite, schema v1) | `cargo test`; open DB on desktop |
-| **T8** | Gobley UniFFI wiring — desktop + Android `.so` smoke | Both targets; pin Gobley; facade in `engine/Engine.kt` |
-| **T9** | GATE: flag-gated `local_tracks` round-trip + baseline B1/B2/B5 | Settings **stay in `settings.json`** (rule 43 — not SQL). Record numbers before cutover |
-| **T10** | Repositories over engine: library → playlists/pins (settings stay in `settings.json`, rule 43) | Kotlin interfaces stable; UI unchanged |
-| **T11** | Repositories: metadata+FTS → analysis → discovery → playback | Same |
-| **T12** | **Cutover ON** — operational reads are SQL only; archive JSON → `legacy_json/` | **Done in code (hard cutover):** no operational AppFiles reads (settings + portable Music-dir import/export only); in-app migrate moves sources to `legacy_json/`; shard runtime gone. Verify on a real convert when user runs dialog |
-| **T13** | GATE: scan/match/play/edit/restart smoke both targets | HOLD |
-| **T14** | Sidecar outbox: enqueue in same txn as metadata writes | `sidecar_outbox` in schema already |
-| **T15** | Outbox drain worker: unique tmp, hash skip, retry | kill-between-commit-and-drain **10/10** |
-| **T16** | Recovery: rebuild DB from `slotify-metadata.json` sidecars | Report conflicts; document recoverable fields |
-| **T17** | Benchmark-gated Rust hot paths only | No merge without before/after numbers |
-| **T18** | Delete obsolete JSON stores/shards/dual-writes | After stable N days; update this doc. **Also remove shard-only identifiers once all installs have migrated:** `METADATA_DIR`, `metadataShardName`, `METADATA_SHARD_COUNT`, `MetadataDocument`, migrator shard loader, `hasOperationalJson()` metadata-dir probe — runtime is already SQL-only; keep only sidecars + `settings.json` |
+| ID | Task | Status / notes |
+|----|------|----------------|
+| **T1** | Continue shrink: panel/browse helpers + seed artists + fill-empty out of AppState | **DONE** |
+| **T2** | Extract volume/loudness from AppState | **DONE** |
+| **T3** | Extract YouTube fetch façades + cookies section | **DONE** (thin wrappers) |
+| **T4** | Extract playback-failure / quarantine / file-ops block | **DONE** (`PlaybackFailureService`) |
+| **T5** | Shrink remaining AppState → **`AppCoordinator`** rename | **DONE** |
+| **T6** | GATE: `desktopTest` green + UI uses façades only | **DONE** (HOLD lifted) |
+| **T7** | Rust `engine/` + `slotify-db` PoC (rusqlite, schema v1) | **DONE** — `cargo test` green |
+| **T8** | UniFFI wiring — desktop + Android `.so` smoke | **DONE** (manual uniffi-gen; Gobley plugins fail AGP KMP) |
+| **T9** | GATE: local_tracks round-trip + baselines | **DONE** — settings stay `settings.json` (rule 43) |
+| **T10** | Repositories: library → playlists/pins | **DONE** |
+| **T11** | Repositories: metadata+FTS → analysis → playback | **DONE** (typed loudness point I/O) |
+| **T12** | **Cutover ON** — operational reads SQL only; JSON → `legacy_json/` | **DONE** (hard cutover + wipe/reimport verified) |
+| **T13** | GATE: scan/match/play/edit/restart smoke both targets | **DONE** (user smoke 1–6; Linux desktop) |
+| **T14** | Sidecar outbox: enqueue in same txn as metadata writes | **DONE** — `put_track_metadata_with_sidecar`; Rule 41 not needed (sidecars stay JSON on purpose) |
+| **T15** | Outbox drain worker: unique tmp, hash skip, retry | **DONE** — kill-between-commit **10/10**; **full sidecar backup is Settings-only** (user: never auto-run; incremental writes on every metadata edit). Startup/shutdown only **drain pending outbox** (crash recovery). |
+| **T16** | Recovery: rebuild DB from `slotify-metadata.json` sidecars | **OPEN — next** — report conflicts; document recoverable fields (spec §6.4–6.5) |
+| **T17** | Benchmark-gated Rust hot paths only | **OPEN** — no merge without before/after numbers |
+| **T18** | Delete obsolete JSON stores/shards/dual-writes | **OPEN** — after stable N days. Also remove: `METADATA_DIR`, `metadataShardName`, `METADATA_SHARD_COUNT`, `MetadataDocument`, migrator shard loader, `hasOperationalJson()` metadata-dir probe. Keep sidecars + `settings.json` only. |
 
-**Package map (rule 33, reinforced):** playlists/match/IO/session services → `state/`. Art / album / sidecars / TrackMetadataWriter / **TrackCurationService** → `metadata/`. Playback → `playback/` + `state/PlaybackController`. Never park metadata under `data/`.
+**T14/T15 shipped shape (do not redo):**
+- Rust: `SidecarEnqueue` / `put_track_metadata_with_sidecar` (one txn), `list_due_sidecar_outbox`, `fail_sidecar_outbox` (exp backoff, park after 8), `complete_sidecar_outbox`, `count_sidecar_outbox`.
+- Kotlin: `metadata/SidecarOutboxDrain.kt` (`drainOnce` / `drainUntilIdle` / `refreshOutdatedSidecars` / `backupAndDrainSidecars`); `writeTextAtomicUnique` (pid+nanos tmp); `TrackMetadataWriter` enqueues same-txn then inline-drains.
+- UI: **Settings → Sidecar backup** → `AppCoordinator.runFullSidecarBackup()` (user-initiated only).
+- Green at move: `cargo test` **13/13**, `desktopTest`, `compileAndroidMain`.
 
-**Gotchas for the next session:**
+**Still open (non-T-series, do not start without go-ahead):** T96 tracklist search; T2 fingerprint scan-rebind; T33/T34 (user-gated); metaplaylists typed members (still `payload_json`); browse/waveforms runtime still often `app_documents`.
+
+**Package map (rule 33, reinforced):** playlists/match/IO/session services → `state/`. Art / album / sidecars / TrackMetadataWriter / **TrackCurationService** / **SidecarOutboxDrain** → `metadata/`. Playback → `playback/` + `state/PlaybackController`. Never park metadata under `data/`.
+
+**Gotchas for the next session / workstation:**
 - `PlaybackController` **must** stay declared **before** any `init` that launches coroutines using it (NPE otherwise).
 - `metaplayManager` resolve lambdas use **local** methods on AppState (type-init cycle if they call `metaplaySession` during lazy create).
 - One-off migrator is **not** on app startup — only `./gradlew :composeApp:migrateJsonToSqlite`.
-- Untracked never-commit: `BuildInfo.kt`, `.mimocode/**`.
+- Untracked never-commit: `BuildInfo.kt`, `.mimocode/**`. **Do commit** `memory/` snapshot when updating for a move.
+- Full sidecar backup **never** runs at startup — only Settings button + incremental outbox on edits.
+- UniFFI: after FFI changes run `cargo run -p uniffi-gen -- engine/target/debug/libslotify_engine.so composeApp/src/commonMain/kotlin`. Generated Kotlin uses **camelCase** fields (`fileName`, `contentHash`).
+- `env.sh` JAVA_HOME must match **this** host (`jdk-21.0.13+9` on the 2026-12-13 machine).
+- Push is always the **user's job**.
 
 ### Closed from older bugs.txt (do not reopen as “open bugs”)
 

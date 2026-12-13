@@ -780,6 +780,16 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
+
+
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -795,9 +805,15 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 // when the library is loaded.
 internal interface IntegrityCheckingUniffiLib : Library {
     // Integrity check functions only
-    fun uniffi_slotify_engine_checksum_method_slotifydatabase_count_local_tracks(
+    fun uniffi_slotify_engine_checksum_method_slotifydatabase_complete_sidecar_outbox(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_count_local_tracks(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_count_sidecar_outbox(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_delete_track_metadata(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_fail_sidecar_outbox(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_app_document(
 ): Short
@@ -812,6 +828,8 @@ fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_playlist_loudness_
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_settings(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_track_metadata(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_due_sidecar_outbox(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_list_fingerprints(
 ): Short
@@ -838,6 +856,8 @@ fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_loudness(
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_playlist_loudness_profile(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_track_metadata(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_put_track_metadata_with_sidecar(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_replace_fingerprints(
 ): Short
@@ -916,9 +936,15 @@ fun uniffi_slotify_engine_fn_free_slotifydatabase(`ptr`: Pointer,uniffi_out_err:
 ): Unit
 fun uniffi_slotify_engine_fn_constructor_slotifydatabase_open(`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Pointer
+fun uniffi_slotify_engine_fn_method_slotifydatabase_complete_sidecar_outbox(`ptr`: Pointer,`id`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_slotify_engine_fn_method_slotifydatabase_count_local_tracks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_slotify_engine_fn_method_slotifydatabase_count_sidecar_outbox(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_slotify_engine_fn_method_slotifydatabase_delete_track_metadata(`ptr`: Pointer,`trackKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
+fun uniffi_slotify_engine_fn_method_slotifydatabase_fail_sidecar_outbox(`ptr`: Pointer,`id`: Long,`error`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_app_document(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -933,6 +959,8 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_get_playlist_loudness_profil
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_settings(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_track_metadata(`ptr`: Pointer,`trackKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+fun uniffi_slotify_engine_fn_method_slotifydatabase_list_due_sidecar_outbox(`ptr`: Pointer,`nowSec`: Long,`limit`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_list_fingerprints(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -960,6 +988,8 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_put_playlist_loudness_profil
 ): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_put_track_metadata(`ptr`: Pointer,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+fun uniffi_slotify_engine_fn_method_slotifydatabase_put_track_metadata_with_sidecar(`ptr`: Pointer,`payload`: RustBuffer.ByValue,`sidecar`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Long
 fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_fingerprints(`ptr`: Pointer,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_replace_loudness_tracks(`ptr`: Pointer,`rowsJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1106,10 +1136,19 @@ private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
 }
 @Suppress("UNUSED_PARAMETER")
 private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_complete_sidecar_outbox() != 61692.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_count_local_tracks() != 17266.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_count_sidecar_outbox() != 19086.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_delete_track_metadata() != 21455.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_fail_sidecar_outbox() != 41457.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_app_document() != 9452.toShort()) {
@@ -1131,6 +1170,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_track_metadata() != 27971.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_due_sidecar_outbox() != 29579.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_list_fingerprints() != 25152.toShort()) {
@@ -1170,6 +1212,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_put_track_metadata() != 317.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_put_track_metadata_with_sidecar() != 14369.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_replace_fingerprints() != 40028.toShort()) {
@@ -1579,14 +1624,29 @@ public object FfiConverterString: FfiConverter<String, RustBuffer.ByValue> {
 public interface SlotifyDatabaseInterface {
     
     /**
+     * Remove one outbox row after a successful sidecar FS write.
+     */
+    fun `completeSidecarOutbox`(`id`: kotlin.Long): kotlin.Boolean
+    
+    /**
      * Number of rows in `local_tracks` (smoke / verify_counts).
      */
     fun `countLocalTracks`(): kotlin.Long
     
     /**
+     * Pending `sidecar_outbox` rows (drain progress / tests).
+     */
+    fun `countSidecarOutbox`(): kotlin.Long
+    
+    /**
      * Remove one metadata row; true if it existed.
      */
     fun `deleteTrackMetadata`(`trackKey`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * Record a failed drain attempt (backoff / park after max attempts).
+     */
+    fun `failSidecarOutbox`(`id`: kotlin.Long, `error`: kotlin.String): kotlin.Boolean
     
     /**
      * Named document payload (`"playlists"`), or null if absent.
@@ -1619,6 +1679,11 @@ public interface SlotifyDatabaseInterface {
      * One metadata row as JSON (`TrackMetadata` wire shape), or null.
      */
     fun `getTrackMetadata`(`trackKey`: kotlin.String): kotlin.String?
+    
+    /**
+     * Due outbox rows for the T15 drain (`next_retry_at <= nowSec`, oldest first).
+     */
+    fun `listDueSidecarOutbox`(`nowSec`: kotlin.Long, `limit`: kotlin.Long): List<SidecarOutboxRecord>
     
     fun `listFingerprints`(): kotlin.String
     
@@ -1663,6 +1728,13 @@ public interface SlotifyDatabaseInterface {
      * Upsert one metadata row from JSON (`TrackMetadata` wire shape).
      */
     fun `putTrackMetadata`(`payload`: kotlin.String)
+    
+    /**
+     * Upsert metadata **and** enqueue its sidecar write in one transaction.
+     * Returns the `sidecar_outbox` row id (complete after FS write, or leave
+     * pending for the T15 drain worker).
+     */
+    fun `putTrackMetadataWithSidecar`(`payload`: kotlin.String, `sidecar`: SidecarOutboxEnqueue): kotlin.Long
     
     fun `replaceFingerprints`(`rowsJson`: kotlin.String)
     
@@ -1792,6 +1864,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
 
     
     /**
+     * Remove one outbox row after a successful sidecar FS write.
+     */
+    @Throws(SlotifyException::class)override fun `completeSidecarOutbox`(`id`: kotlin.Long): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_complete_sidecar_outbox(
+        it, FfiConverterLong.lower(`id`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Number of rows in `local_tracks` (smoke / verify_counts).
      */
     @Throws(SlotifyException::class)override fun `countLocalTracks`(): kotlin.Long {
@@ -1799,6 +1887,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     callWithPointer {
     uniffiRustCallWithError(SlotifyException) { _status ->
     UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_count_local_tracks(
+        it, _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Pending `sidecar_outbox` rows (drain progress / tests).
+     */
+    @Throws(SlotifyException::class)override fun `countSidecarOutbox`(): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_count_sidecar_outbox(
         it, _status)
 }
     }
@@ -1816,6 +1920,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     uniffiRustCallWithError(SlotifyException) { _status ->
     UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_delete_track_metadata(
         it, FfiConverterString.lower(`trackKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Record a failed drain attempt (backoff / park after max attempts).
+     */
+    @Throws(SlotifyException::class)override fun `failSidecarOutbox`(`id`: kotlin.Long, `error`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_fail_sidecar_outbox(
+        it, FfiConverterLong.lower(`id`),FfiConverterString.lower(`error`),_status)
 }
     }
     )
@@ -1925,6 +2045,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     uniffiRustCallWithError(SlotifyException) { _status ->
     UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_get_track_metadata(
         it, FfiConverterString.lower(`trackKey`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Due outbox rows for the T15 drain (`next_retry_at <= nowSec`, oldest first).
+     */
+    @Throws(SlotifyException::class)override fun `listDueSidecarOutbox`(`nowSec`: kotlin.Long, `limit`: kotlin.Long): List<SidecarOutboxRecord> {
+            return FfiConverterSequenceTypeSidecarOutboxRecord.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_list_due_sidecar_outbox(
+        it, FfiConverterLong.lower(`nowSec`),FfiConverterLong.lower(`limit`),_status)
 }
     }
     )
@@ -2113,6 +2249,24 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
 }
     }
     
+    
+
+    
+    /**
+     * Upsert metadata **and** enqueue its sidecar write in one transaction.
+     * Returns the `sidecar_outbox` row id (complete after FS write, or leave
+     * pending for the T15 drain worker).
+     */
+    @Throws(SlotifyException::class)override fun `putTrackMetadataWithSidecar`(`payload`: kotlin.String, `sidecar`: SidecarOutboxEnqueue): kotlin.Long {
+            return FfiConverterLong.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_put_track_metadata_with_sidecar(
+        it, FfiConverterString.lower(`payload`),FfiConverterTypeSidecarOutboxEnqueue.lower(`sidecar`),_status)
+}
+    }
+    )
+    }
     
 
     
@@ -2533,6 +2687,122 @@ public object FfiConverterTypeSettingsSnapshot: FfiConverterRustBuffer<SettingsS
 
 
 
+/**
+ * Sidecar outbox intent enqueued in the same txn as a metadata put (T14).
+ */
+data class SidecarOutboxEnqueue (
+    var `kind`: kotlin.String, 
+    var `dirPath`: kotlin.String, 
+    var `fileName`: kotlin.String, 
+    /**
+     * Full next `slotify-metadata.json` document.
+     */
+    var `payloadJson`: kotlin.String, 
+    /**
+     * Hash of `payload_json` — T15 drain skips no-op writes.
+     */
+    var `contentHash`: kotlin.String
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSidecarOutboxEnqueue: FfiConverterRustBuffer<SidecarOutboxEnqueue> {
+    override fun read(buf: ByteBuffer): SidecarOutboxEnqueue {
+        return SidecarOutboxEnqueue(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SidecarOutboxEnqueue) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`dirPath`) +
+            FfiConverterString.allocationSize(value.`fileName`) +
+            FfiConverterString.allocationSize(value.`payloadJson`) +
+            FfiConverterString.allocationSize(value.`contentHash`)
+    )
+
+    override fun write(value: SidecarOutboxEnqueue, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`dirPath`, buf)
+            FfiConverterString.write(value.`fileName`, buf)
+            FfiConverterString.write(value.`payloadJson`, buf)
+            FfiConverterString.write(value.`contentHash`, buf)
+    }
+}
+
+
+
+/**
+ * One due `sidecar_outbox` row for the drain worker (T15).
+ */
+data class SidecarOutboxRecord (
+    var `id`: kotlin.Long, 
+    var `kind`: kotlin.String, 
+    var `dirPath`: kotlin.String, 
+    var `fileName`: kotlin.String, 
+    var `payloadJson`: kotlin.String, 
+    var `contentHash`: kotlin.String, 
+    var `attempts`: kotlin.Long, 
+    var `nextRetryAt`: kotlin.Long, 
+    var `lastError`: kotlin.String?
+) {
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeSidecarOutboxRecord: FfiConverterRustBuffer<SidecarOutboxRecord> {
+    override fun read(buf: ByteBuffer): SidecarOutboxRecord {
+        return SidecarOutboxRecord(
+            FfiConverterLong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterLong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: SidecarOutboxRecord) = (
+            FfiConverterLong.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterString.allocationSize(value.`dirPath`) +
+            FfiConverterString.allocationSize(value.`fileName`) +
+            FfiConverterString.allocationSize(value.`payloadJson`) +
+            FfiConverterString.allocationSize(value.`contentHash`) +
+            FfiConverterLong.allocationSize(value.`attempts`) +
+            FfiConverterLong.allocationSize(value.`nextRetryAt`) +
+            FfiConverterOptionalString.allocationSize(value.`lastError`)
+    )
+
+    override fun write(value: SidecarOutboxRecord, buf: ByteBuffer) {
+            FfiConverterLong.write(value.`id`, buf)
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterString.write(value.`dirPath`, buf)
+            FfiConverterString.write(value.`fileName`, buf)
+            FfiConverterString.write(value.`payloadJson`, buf)
+            FfiConverterString.write(value.`contentHash`, buf)
+            FfiConverterLong.write(value.`attempts`, buf)
+            FfiConverterLong.write(value.`nextRetryAt`, buf)
+            FfiConverterOptionalString.write(value.`lastError`, buf)
+    }
+}
+
+
+
 
 
 /**
@@ -2845,6 +3115,34 @@ public object FfiConverterSequenceTypePlaylistLoudnessRecord: FfiConverterRustBu
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypePlaylistLoudnessRecord.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeSidecarOutboxRecord: FfiConverterRustBuffer<List<SidecarOutboxRecord>> {
+    override fun read(buf: ByteBuffer): List<SidecarOutboxRecord> {
+        val len = buf.getInt()
+        return List<SidecarOutboxRecord>(len) {
+            FfiConverterTypeSidecarOutboxRecord.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<SidecarOutboxRecord>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeSidecarOutboxRecord.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<SidecarOutboxRecord>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeSidecarOutboxRecord.write(it, buf)
         }
     }
 }

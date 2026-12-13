@@ -23,6 +23,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -122,6 +124,8 @@ fun SettingsScreen(state: AppCoordinator) {
                 ExportPlaylistsSection(state)
                 HorizontalDivider()
                 ImportPlaylistFileSection(state)
+                HorizontalDivider()
+                SidecarBackupSection(state)
                 HorizontalDivider()
                 AboutSection()
                 LegalSection(onOpenNotice = { showLegalNotice = true })
@@ -964,6 +968,55 @@ private fun ImportPlaylistFileSection(state: AppCoordinator) {
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+}
+
+/**
+ * Full sidecar backup — **user-initiated only** (T15). Rewrites outdated
+ * `slotify-metadata.json` beside audio from SQL; incremental writes still
+ * happen on every metadata edit without this.
+ */
+@Composable
+private fun SidecarBackupSection(state: AppCoordinator) {
+    SectionTitle("Sidecar backup")
+    val running by state.sidecarBackupRunning.collectAsState()
+    val status by state.sidecarBackupStatus.collectAsState()
+    Text(
+        text = "Optional: rewrite every outdated slotify-metadata.json beside " +
+            "your audio from the database (portable recovery copy). Normal " +
+            "edits already update sidecars as they happen — use this after " +
+            "bulk changes or a crash. Artwork bytes already in the sidecar " +
+            "are kept.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedButton(
+        onClick = { state.runFullSidecarBackup() },
+        enabled = !running,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        if (running) {
+            LinearProgressIndicator(modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Backing up sidecars…")
+        } else {
+            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Run full sidecar backup")
+        }
+    }
+    status?.let { line ->
+        val failed = line.contains("failed", ignoreCase = true)
+        Text(
+            text = line,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (failed) {
+                MaterialTheme.colorScheme.error
+            } else {
+                MaterialTheme.colorScheme.primary
+            },
+            modifier = Modifier.padding(top = 6.dp),
+        )
+    }
 }
 
 @Composable

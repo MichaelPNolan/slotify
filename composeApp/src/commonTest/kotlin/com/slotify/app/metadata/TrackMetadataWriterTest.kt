@@ -1,7 +1,10 @@
 package com.slotify.app.metadata
 
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class TrackMetadataWriterTest {
@@ -98,5 +101,61 @@ class TrackMetadataWriterTest {
         val blank = TrackMetadata(trackKey = "panel", album = "Unknown album", fetchedAtEpochMs = 50L)
         val real = TrackMetadata(trackKey = "remote", album = "LP", fetchedAtEpochMs = 10L)
         assertEquals("LP", mergeTrackMetadataHits(listOf(blank, real))!!.album)
+    }
+
+    @Test
+    fun putWithSidecarOutboxEnqueuesThenCompletes() {
+        val store = testMetadataStore(1L)
+        assertEquals(0L, store.pendingSidecarOutboxCount())
+        val (_, outboxId) = store.putWithSidecarOutbox(
+            TrackMetadata(trackKey = "lib:/m/a.opus", title = "T"),
+            SidecarOutboxRequest(
+                dirPath = "/music/Album",
+                payloadJson = """{"formatVersion":2,"songs":{}}""",
+                contentHash = "abc",
+            ),
+        )
+        assertTrue(outboxId > 0, "same-txn enqueue should return outbox id")
+        assertEquals(1L, store.pendingSidecarOutboxCount())
+        assertTrue(store.completeSidecarOutbox(outboxId))
+        assertEquals(0L, store.pendingSidecarOutboxCount())
+        assertEquals("T", store.get("lib:/m/a.opus")!!.title)
+    }
+
+    @Test
+    fun writeWithAudioPathWritesSidecarAndCompletesOutbox() {
+        val dir = createTempDirectory("sidecar-outbox").toFile()
+        dir.deleteOnExit()
+        val audio = File(dir, "song.opus").also { it.writeBytes(byteArrayOf(1, 2, 3)) }
+        val (store, writer) = storeAndWriter(nowValue = 50L)
+
+        writer.write(
+            audioPath = audio.absolutePath,
+            meta = TrackMetadata(trackKey = "k", title = "Thai Song", artist = "Artist"),
+            keys = listOf("lib:${audio.absolutePath}"),
+        )
+
+        val sidecar = readDirectorySidecar(dir)
+        assertNotNull(sidecar, "sidecar file must be written beside the audio")
+        assertEquals("Thai Song", sidecar.songs["song.opus"]?.title)
+        assertEquals("Artist", sidecar.songs["song.opus"]?.artist)
+        assertEquals(
+            0L,
+            store.pendingSidecarOutboxCount(),
+            "inline drain completes the outbox row after FS write",
+        )
+        assertEquals("Thai Song", store.get("lib:${audio.absolutePath}")!!.title)
+    }
+
+    @Test
+    fun writeWithoutAudioPathLeavesOutboxEmpty() {
+        val (store, writer) = storeAndWriter(nowValue = 9L)
+        writer.write(
+            audioPath = null,
+            meta = TrackMetadata(trackKey = "remote", title = "R"),
+            keys = listOf("remote"),
+        )
+        assertEquals(0L, store.pendingSidecarOutboxCount())
+        assertEquals("R", store.get("remote")!!.title)
     }
 }

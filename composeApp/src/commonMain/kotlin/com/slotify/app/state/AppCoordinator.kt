@@ -139,10 +139,12 @@ import kotlinx.coroutines.withContext
 import com.slotify.app.metadata.BrowseArtStore
 import com.slotify.app.metadata.EmptyField
 import com.slotify.app.metadata.SidecarSong
+import com.slotify.app.metadata.SidecarOutboxDrain
 import com.slotify.app.metadata.TrackMetadata
 import com.slotify.app.metadata.TrackMetadataWriter
 import com.slotify.app.metadata.appMetadataStore
 import com.slotify.app.metadata.artistListOf
+import com.slotify.app.metadata.backupAndDrainSidecars
 import com.slotify.app.metadata.buildSupersedePathIndex
 import com.slotify.app.metadata.canSeedArtistFromTags
 import com.slotify.app.metadata.canonicalTrackKey
@@ -203,6 +205,49 @@ class AppCoordinator(
     /** True while a conversion the user accepted is running. */
     private val _jsonToSqlRunning = MutableStateFlow(false)
     val jsonToSqlRunning: StateFlow<Boolean> = _jsonToSqlRunning.asStateFlow()
+
+    /** Status line for Settings → full sidecar backup (null = never run this session). */
+    private val _sidecarBackupStatus = MutableStateFlow<String?>(null)
+    val sidecarBackupStatus: StateFlow<String?> = _sidecarBackupStatus.asStateFlow()
+
+    /** True while a manual full sidecar backup is running. */
+    private val _sidecarBackupRunning = MutableStateFlow(false)
+    val sidecarBackupRunning: StateFlow<Boolean> = _sidecarBackupRunning.asStateFlow()
+
+    /**
+     * Settings → rewrite every outdated `slotify-metadata.json` from SQL
+     * (T15 full sidecar backup) and drain any pending outbox rows.
+     */
+    fun runFullSidecarBackup() {
+        if (_sidecarBackupRunning.value) return
+        _sidecarBackupRunning.value = true
+        _sidecarBackupStatus.value = "Rewriting sidecars…"
+        scope.launch(Dispatchers.IO) {
+            try {
+                val (refresh, drained) = backupAndDrainSidecars(metadataStore, sidecarDrain)
+                val msg = buildString {
+                    append("Sidecar backup: ")
+                    append("${refresh.dirsRewritten} rewritten")
+                    append(" · ${refresh.dirsUpToDate} up to date")
+                    if (drained.written > 0 || drained.skipped > 0) {
+                        append(" · drained ${drained.written + drained.skipped}")
+                    }
+                    if (drained.failed > 0) append(" · ${drained.failed} failed")
+                    if (refresh.missingAudio > 0) {
+                        append(" · ${refresh.missingAudio} missing audio")
+                    }
+                }
+                _sidecarBackupStatus.value = msg
+                emit(msg)
+            } catch (e: Exception) {
+                val err = "Sidecar backup failed: ${e.message ?: e::class.simpleName}"
+                _sidecarBackupStatus.value = err
+                emit(err)
+            } finally {
+                _sidecarBackupRunning.value = false
+            }
+        }
+    }
 
     /** Playback-failed files — filled in [bootstrapStores] on IO. */
     private var quarantine = Quarantine(emptyList())
@@ -291,6 +336,9 @@ class AppCoordinator(
      * do not call [MetadataStore.put] from feature code.
      */
     private val metaWriter = TrackMetadataWriter(metadataStore)
+
+    /** T15 outbox drain — pending sidecar writes after commit / crash. */
+    private val sidecarDrain = SidecarOutboxDrain(db = { com.slotify.app.db.SlotifyDb.sharedDb() })
 
     /** Single-key write (no row context) — still dual-store when [path] is a file. */
     private fun putMetaWithSidecar(path: String?, meta: TrackMetadata): TrackMetadata =
@@ -1138,6 +1186,11 @@ private val metaplayManager: MetaplaylistManager by lazy {
         // First run: seed suggested library roots (persisted empty → platform defaults).
         if (_settings.value.libraryRoots.isEmpty()) {
             updateSettings { it.copy(libraryRoots = com.slotify.app.data.defaultLibraryRoots()) }
+        }
+        // Crash recovery only: finish any pending outbox rows (metadata commit
+        // without FS write). Full sidecar backup is Settings → user-initiated.
+        scope.launch(Dispatchers.IO) {
+            runCatching { sidecarDrain.drainUntilIdle() }
         }
         // Playback flows load in PlaybackController.loadPlaybackIntoFlows (second init).
         scope.launch {
@@ -2662,6 +2715,10 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 } else {
                     "Saving… (" + labels.joinToString(" · ") + " still finishing)"
                 }
+                // T15: finish any pending sidecar outbox writes before exit.
+                withContext(Dispatchers.IO) {
+                    runCatching { sidecarDrain.drainUntilIdle() }
+                }
                 withContext(Dispatchers.Default) {
                     runCatching { release() }
                 }
@@ -2737,6 +2794,8 @@ private val metaplayManager: MetaplaylistManager by lazy {
     }
 
     fun release() {
+        // Last-chance sidecar outbox drain (graceful path usually did this).
+        runCatching { sidecarDrain.drainUntilIdle() }
         playback.persistPlaybackProgressPublic()
         runCatching { repository.savePlayback(playback.playbackStore) }
         player.release()
