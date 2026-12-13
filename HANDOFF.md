@@ -19,20 +19,44 @@ git status -sb          # expect: ## 0.5.3
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
+source "$HOME/.cargo/env"   # cargo for slotifyFfiBuild / Android .so (if rustup installed)
 ./gradlew :composeApp:desktopTest --console=plain
-./gradlew :androidApp:assembleDebug --console=plain
+./gradlew :androidApp:assembleDebug --console=plain   # runs verifyAndroidNatives
 # → androidApp/build/outputs/apk/debug/androidApp-debug.apk
 # Rebuild after any pull: an APK left from an older tip is stale (no cookies/sizing/sibling-fill until rebuilt).
+# Device: adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
-**Workstation move (2026-12-13):** T1–T15 of the redesign series are **done** (see table below). **Next task = T16** (rebuild DB from sidecars). Restore MiMoCode project memory from in-repo **`memory/`** (`memory/README.md`); remaining work is authoritative in **`HANDOFF.md` → Redesign workstream**, not old session task IDs. Push after pull is **your job**.
+**Workstation move + first Android redesign smoke (2026-12-13):** T1–T15 of the redesign series are **done** (table below). **Next redesign task = T16** (rebuild DB from sidecars). Restore MiMoCode project memory from in-repo **`memory/`** (`memory/README.md`); remaining work is authoritative in **`HANDOFF.md` → Redesign workstream**, not old session task IDs. Push after pull is **your job**.
+
+**Commits this day (local, ahead 2 of `origin/0.5.3`):** `0494c6f` Convert-or-Quit + title/album seed; **`e21b2f7`** SQL-only runtime, Android JNA/engine, UI responsiveness, album grouping.
+
+### Android first test since redesign (2026-12-13) — what landed
+
+Device smoke after hard cutover. **Convert + engine path + JNA work on phone**; desktop still green.
+
+| Area | What shipped |
+|------|----------------|
+| **JSON→SQL on device** | Convert dialog **Convert or Quit** (no “Not now”). Android convert uses **engine path** (`isAndroidRuntime()` → rusqlite), **not** JDBC (`libsqlitejdbc.so` missing). `catch (Throwable)` so convert errors do not kill the process. `SlotifyDb.closeShared()` before delete+reopen so migrate does not pin an empty inode. |
+| **JNA on Android** | Maven JAR has **no** `android-*` natives. **Official `jna:5.19.1@aar`** → Gradle `syncJnaAndroidNatives` extracts only `arm64-v8a`/`x86_64` into `jniLibs` (no AAR on runtime classpath — duplicate `com.sun.jna.*`). `jnidispatch.path` kept as fallback. **`verifyAndroidNatives`** after `packageDebug`: ELF machine + 16KB `PT_LOAD` per ABI. |
+| **Host toolchain** | This station: `env.sh` → `jdk-21.0.13.1+2` (not `+9`); rustup Android targets; NDK **28.2.13676358**. |
+| **Sidecar policy** | **SQL-only runtime reads** (rule 44). Removed sidecar import on scan/play/zip/quarantine/art. Sidecar = **incremental write** (T14 outbox) + **Settings backup** + **T16 recovery only**. Art display: SQL `artworkUrl` + `.cover.jpg` + embed — never sidecar base64. Cap `artworkJpegBase64` (`MAX_SIDECAR_ART_BASE64_CHARS`) — 21MB `Music/Slotify` sidecar OOM’d the **256MB app heap** (phone has 6GB RAM; Android caps the *app* heap). |
+| **Title/album seed** | `track_metadata` wins; blank **title/album** initialize from `local_tracks` (read-only scan record) then project to sidecar. Sidecar backup verified Blondie 20/20 titles + albums. |
+| **Main-thread / ANR** | Metadata panel open, edits, reject art, Thai flag → IO. Artist/album auto-fetch debounced (300–500ms) + IO; **no `browseArtRev` re-key**. Album view **must not** run `ensureLoudnessForTracks` (FFmpeg + fingerprint → ANR); loudness = playback / explicit Analyse only. |
+| **Browse refresh** | One debounced `rebuildBrowse` for `metaRev`+`browseArtRev` (was double full N+1). `libraryTracksForBrowse` bulk-loads albums once. **Album names group case-insensitive** (same as artists); display via `pickAlbumDisplayName`. |
+| **Artist header** | **⋮ menu under photo**: Look up / Find bio / Find photo / Reject bio / From library / Rename — Reject was previously only in full-bio dialog while status said “try Reject bio”. |
+| **Album header** | While **TrackInfoPanel** open: **one-line** bar (back · cover · album · artist · ⓘ) — no 200dp bio band. |
+| **Wikipedia** | Shared `WikipediaHostLimiter` (artist browse + track enrich). `MetadataPriority.User` (UI buttons) vs `Background` (auto) — background waits while user pending. |
+| **APK** | `androidApp/build/outputs/apk/debug/androidApp-debug.apk` · **~78MB** · `verifyAndroidNatives` OK. Install: `adb install -r …`. |
+
+**Still open after device smoke:** full phone retest of convert + sidecar backup + metadata tools on latest APK; T16 recovery; YouTube/SAF/sibling still “only if user says so”; niri window shrink **not** touched this day (rule 14).
 
 ### History
 
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut on this line:** **T14** sidecar outbox same-txn enqueue; **T15** drain worker (unique tmp, hash skip, backoff/park) + **Settings → Run full sidecar backup** (user-initiated only — never auto at startup); `cargo` 13/13, `desktopTest` + `compileAndroidMain` green. **Next: T16** recovery rebuild from sidecars.
+- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut:** T14/T15 sidecar outbox + Settings backup; **`0494c6f`** Convert-or-Quit + title/album seed from `local_tracks`; **`e21b2f7`** Android first redesign smoke (engine convert, JNA AAR+verify, SQL-only sidecar reads, Main-thread/ANR fixes, artist ⋮, compact album header, Wikipedia priority lane, album case-merge). Green: `cargo`, `desktopTest`, `verifyAndroidNatives`. **Next: T16** recovery rebuild from sidecars.
 - **`0.5.2`** — cut from the `0.5.1` tip (`4ec32fc`) after redesign T1/T4 extractions (`TrackPanelService` in `metadata/`, `PlaybackFailureService`), **AppState → AppCoordinator** rename, and **dynamic balancing → `loudness/`** (`DynamicBalancing` + `DynamicBalancingAndroid`/`Linux`; `setVolume` stays master-only). User-verified on Linux; `desktopTest` + `compileAndroidMain` green. `env.sh` JAVA_HOME fixed for this host (`jdk-21.0.13+9`). **Post-cut on 0.5.2:** redesign T7–T12 rusqlite engine + repositories + cutover (see 0.5.3).
 - **`0.5.1`** — cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
 - **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
@@ -241,11 +265,15 @@ Strategy (user): progressive extraction → small coordinator; SQLite exclusive 
 **Gotchas for the next session / workstation:**
 - `PlaybackController` **must** stay declared **before** any `init` that launches coroutines using it (NPE otherwise).
 - `metaplayManager` resolve lambdas use **local** methods on AppState (type-init cycle if they call `metaplaySession` during lazy create).
-- One-off migrator is **not** on app startup — only `./gradlew :composeApp:migrateJsonToSqlite`.
+- One-off migrator is **not** on app startup — only `./gradlew :composeApp:migrateJsonToSqlite`. **In-app convert:** Android = engine path; desktop CLI still JDBC. Convert gate is **Convert or Quit**.
+- **Sidecar reads = T16 only** (rule 44). Do not reintroduce scan/play/art/zip `readDirectorySidecar` on hot paths. Incremental **write** via outbox + Settings backup stay.
+- **Never** call `ensureLoudnessForTracks` from album/metadata **views** (ANR on phone) — playback / explicit Analyse only.
+- **Android heap is ~256MB** regardless of 6GB device RAM — avoid multi‑MB JSON/base64 single allocations (sidecar art cap).
+- **JNA Android:** AAR natives via `syncJnaAndroidNatives` only — do **not** put `@aar` on the runtime classpath (duplicate classes). Keep `verifyAndroidNatives` green on every APK.
 - Untracked never-commit: `BuildInfo.kt`, `.mimocode/**`. **Do commit** `memory/` snapshot when updating for a move.
 - Full sidecar backup **never** runs at startup — only Settings button + incremental outbox on edits.
 - UniFFI: after FFI changes run `cargo run -p uniffi-gen -- engine/target/debug/libslotify_engine.so composeApp/src/commonMain/kotlin`. Generated Kotlin uses **camelCase** fields (`fileName`, `contentHash`).
-- `env.sh` JAVA_HOME must match **this** host (`jdk-21.0.13+9` on the 2026-12-13 machine).
+- `env.sh` JAVA_HOME must match **this** host (this station: `jdk-21.0.13.1+2` — confirm `$JAVA_HOME/bin/java` exists after a move).
 - Push is always the **user's job**.
 
 ### Closed from older bugs.txt (do not reopen as “open bugs”)
