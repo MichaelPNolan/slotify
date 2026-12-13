@@ -1,5 +1,7 @@
 package com.slotify.app.state
 
+import java.io.File
+
 import com.slotify.app.youtube.searchWithFallbacks
 import com.slotify.app.youtube.SearchAttempt
 import com.slotify.app.playback.PlayerSnapshot
@@ -50,6 +52,9 @@ import io.ktor.client.call.body
 import io.ktor.client.request.get
 import com.slotify.app.data.AppRepository
 import com.slotify.app.data.AppSettings
+import com.slotify.app.data.AppFiles
+import com.slotify.app.data.migrateJsonToSqlite
+import com.slotify.app.data.archiveOperationalJsonToLegacy
 import com.slotify.app.data.ManualLinks
 import com.slotify.app.data.PlaybackStore
 import com.slotify.app.data.PlaylistProgress
@@ -185,6 +190,18 @@ class AppCoordinator(
      */
     private val _storesReady = MutableStateFlow(false)
     val storesReady: StateFlow<Boolean> = _storesReady.asStateFlow()
+
+    /**
+     * Offer one-shot JSON/shard → SQL conversion after bootstrap when JSON
+     * exists and the user has neither converted nor chosen “Not now”.
+     * Never auto-converts on every launch.
+     */
+    private val _jsonToSqlPrompt = MutableStateFlow(false)
+    val jsonToSqlPrompt: StateFlow<Boolean> = _jsonToSqlPrompt.asStateFlow()
+
+    /** True while a conversion the user accepted is running. */
+    private val _jsonToSqlRunning = MutableStateFlow(false)
+    val jsonToSqlRunning: StateFlow<Boolean> = _jsonToSqlRunning.asStateFlow()
 
     /** Playback-failed files — filled in [bootstrapStores] on IO. */
     private var quarantine = Quarantine(emptyList())
@@ -1338,6 +1355,11 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 // Unblock the loading screen BEFORE any scan/match work.
                 _storesReady.value = true
 
+                // One-shot upgrade prompt — never auto-migrate every launch.
+                if (shouldOfferJsonToSql()) {
+                    _jsonToSqlPrompt.value = true
+                }
+
                 // Fold historical remote/panel keys into canonical path keys
                 // (one durable row per matched file; old keys deleted).
                 upgradeMetadataKeysNow()
@@ -2303,6 +2325,56 @@ private val metaplayManager: MetaplaylistManager by lazy {
     fun ensureLoudnessForTracks(tracks: List<LocalTrack>) =
         playback.ensureLoudnessForTracks(tracks)
 
+    // ── One-shot JSON → SQL conversion prompt (upgrade path) ──
+
+    private fun hasOperationalJson(): Boolean {
+        val dir = java.io.File(AppFiles.dataDirPath())
+        if (File(dir, AppRepository.LIBRARY_FILE).isFile) return true
+        val meta = File(dir, com.slotify.app.metadata.METADATA_DIR)
+        if (meta.isDirectory && (meta.listFiles()?.isNotEmpty() == true)) return true
+        return File(dir, AppRepository.PLAYLISTS_FILE).isFile
+    }
+
+    private fun shouldOfferJsonToSql(): Boolean {
+        val s = _settings.value
+        if (s.jsonToSqlConverted || s.jsonToSqlDeclined) return false
+        return hasOperationalJson()
+    }
+
+    /** User chose “Not now” — suppress the prompt on later launches. */
+    fun declineJsonToSqlConversion() {
+        updateSettings { it.copy(jsonToSqlDeclined = true) }
+        _jsonToSqlPrompt.value = false
+    }
+
+    /** User accepted: convert once, archive legacy JSON, clear the prompt. */
+    fun acceptJsonToSqlConversion() {
+        if (_jsonToSqlRunning.value) return
+        _jsonToSqlRunning.value = true
+        scope.launch(Dispatchers.IO) {
+            try {
+                val dataDir = File(AppFiles.dataDirPath())
+                val out = File(dataDir, "slotify.db")
+                val report = migrateJsonToSqlite(
+                    dataDir = dataDir,
+                    out = out,
+                    force = true,
+                    verify = true,
+                    log = { line -> println("SqlMigrate: $line") },
+                )
+                // T12: move operational JSON to legacy_json/ (settings.json stays).
+                archiveOperationalJsonToLegacy(dataDir) { line -> println("SqlMigrate: $line") }
+                updateSettings { it.copy(jsonToSqlConverted = true, jsonToSqlDeclined = false) }
+                emit("Converted to database · ${report.counts.size} tables verified")
+            } catch (e: Exception) {
+                emit("Conversion failed: ${e.message ?: e::class.simpleName}")
+            } finally {
+                _jsonToSqlRunning.value = false
+                _jsonToSqlPrompt.value = false
+            }
+        }
+    }
+
     // ── UI façades (T6): no direct store/player/youtube access from ui/ ──
 
     /** Player transport snapshot (play/pause/position) for bars and dialogs. */
@@ -2527,6 +2599,81 @@ private val metaplayManager: MetaplaylistManager by lazy {
     }
 
     // ── Teardown ──
+
+    /**
+     * Non-null while a window/OS close is draining background work
+     * (metadata batch, loudness, art lookup, YouTube batch…). UI shows
+     * a “Closing…” overlay with this status line.
+     */
+    private val _shutdownMessage = MutableStateFlow<String?>(null)
+    val shutdownMessage: StateFlow<String?> = _shutdownMessage.asStateFlow()
+
+    /** Separate from [scope] so [release] can cancel app work without killing this drain. */
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    /**
+     * Graceful close: signal batch processors to stop, wait briefly for the
+     * current item to finish (or 4s timeout), persist, then [onExit].
+     * Idempotent — second close request is ignored while draining.
+     *
+     * Status is set **synchronously** first so the overlay appears immediately
+     * (before any coroutine runs). [onExit] is invoked on the Main dispatcher —
+     * Compose/`exitApplication` must not run on a background pool thread.
+     */
+    fun beginGracefulShutdown(onExit: () -> Unit) {
+        if (_shutdownMessage.value != null) return
+        // Sync: paint “Closing…” before any job can update layout-affecting state.
+        _shutdownMessage.value = "Stopping background work…"
+        shutdownScope.launch {
+            try {
+                trackPanel.stopMetadataBatch()
+                youtubeFetch.stopBatchYoutube()
+                trackCuration.cancelAlbumSearch()
+                browseArt.stopArtistLookup()
+                metaplayManager.stopLoudness()
+                loudnessJob?.cancel()
+                waveformJob?.cancel()
+                playback.stopBackgroundAnalysis()
+
+                val deadline = System.currentTimeMillis() + 4_000
+                var lastActive = -1
+                while (System.currentTimeMillis() < deadline) {
+                    val active = activeBackgroundJobCount()
+                    if (active == 0) break
+                    // Only touch the StateFlow when the count changes — rapid
+                    // updates mid-layout trigger “layout state is not idle”.
+                    if (active != lastActive) {
+                        lastActive = active
+                        _shutdownMessage.value =
+                            "Finishing background work… ($active still running)"
+                    }
+                    delay(200)
+                }
+                _shutdownMessage.value = "Saving…"
+                withContext(Dispatchers.Default) {
+                    runCatching { release() }
+                }
+                _shutdownMessage.value = "Closing…"
+            } catch (e: Exception) {
+                _shutdownMessage.value = "Closing (cleanup error: ${e.message})"
+            } finally {
+                // Caller owns the thread hop (desktop: Swing EDT / exitApplication).
+                onExit()
+            }
+        }
+    }
+
+    private fun activeBackgroundJobCount(): Int {
+        var n = 0
+        if (trackPanel.metadataBatchActive()) n++
+        if (youtubeFetch.batchRunning.value) n++
+        if (trackCuration.albumSearchActive()) n++
+        if (browseArt.artistLookupActive()) n++
+        if (loudnessJob?.isActive == true) n++
+        if (waveformJob?.isActive == true) n++
+        if (playback.backgroundAnalysisActive()) n++
+        return n
+    }
 
     fun release() {
         playback.persistPlaybackProgressPublic()

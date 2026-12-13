@@ -7,11 +7,7 @@ import kotlin.test.assertTrue
 class TrackMetadataWriterTest {
 
     private fun storeAndWriter(nowValue: Long = 100L): Pair<MetadataStore, TrackMetadataWriter> {
-        val store = MetadataStore(
-            readShard = { null },
-            writeShard = { _, _ -> },
-            now = { nowValue },
-        )
+        val store = testMetadataStore(nowValue)
         return store to TrackMetadataWriter(store) { nowValue }
     }
 

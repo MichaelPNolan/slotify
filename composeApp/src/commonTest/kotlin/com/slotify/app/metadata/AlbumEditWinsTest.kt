@@ -6,11 +6,7 @@ import kotlin.test.assertEquals
 class AlbumEditWinsTest {
 
     private fun storeWith(meta: TrackMetadata): MetadataStore {
-        val store = MetadataStore(
-            readShard = { null },
-            writeShard = { _, _ -> },
-            now = { 1L },
-        )
+        val store = testMetadataStore(1L)
         store.put(meta)
         return store
     }

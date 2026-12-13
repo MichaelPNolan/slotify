@@ -6,11 +6,7 @@ import kotlin.test.assertEquals
 
 class MetadataManagerFetchTest {
 
-    private fun emptyStore(): MetadataStore = MetadataStore(
-        readShard = { null },
-        writeShard = { _, _ -> },
-        now = { 0L },
-    )
+    private fun emptyStore(): MetadataStore = testMetadataStore(0L)
 
     private class FakeProvider(
         override val id: String,

@@ -2,6 +2,9 @@ package com.slotify.app
 
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.decodeToImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -21,12 +24,24 @@ import kotlinx.coroutines.SupervisorJob
 import java.awt.event.ComponentAdapter
 import java.awt.event.ComponentEvent
 import java.io.File
+import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
 import kotlin.math.abs
 
 /** Soft open size only — the WM owns geometry after map. */
 private val OPEN_WIDTH_DP = 1100.dp
 private val OPEN_HEIGHT_DP = 740.dp
+
+/** Classpath icon matching Android (`#121212` + green logo). */
+private fun loadAppIconImage(): ImageBitmap? = runCatching {
+    val bytes = object {}::class.java.getResourceAsStream("/app-icon.png")?.use { it.readBytes() }
+        ?: return null
+    bytes.decodeToImageBitmap()
+}.getOrNull()
+
+private fun loadAwtIcon(): java.awt.Image? = runCatching {
+    object {}::class.java.getResourceAsStream("/app-icon.png")?.use { ImageIO.read(it) }
+}.getOrNull()
 
 /**
  * Normal desktop window: soft open size; WM owns geometry after map.
@@ -64,17 +79,25 @@ private val OPEN_HEIGHT_DP = 740.dp
 fun main() = application {
     val state = remember { createAppCoordinator() }
     val windowState = rememberWindowState(size = DpSize(OPEN_WIDTH_DP, OPEN_HEIGHT_DP))
+    val appIcon = remember {
+        loadAppIconImage()?.let { BitmapPainter(it) }
+    }
     Window(
         onCloseRequest = {
-            state.release()
-            exitApplication()
+            // Drain batches with overlay, then exit on the EDT (T4).
+            state.beginGracefulShutdown {
+                javax.swing.SwingUtilities.invokeLater { exitApplication() }
+            }
         },
         title = "Slotify",
         state = windowState,
+        icon = appIcon,
         resizable = true,
     ) {
         val awt = window
         DisposableEffect(awt) {
+            // Some X11 WMs ignore Compose’s icon — also set AWT icon images.
+            loadAwtIcon()?.let { awt.iconImages = listOf(it) }
             val listener = object : ComponentAdapter() {
                 override fun componentResized(e: ComponentEvent) {
                     val c = e.component

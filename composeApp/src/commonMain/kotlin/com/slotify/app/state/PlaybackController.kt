@@ -925,6 +925,16 @@ class PlaybackController(
         }
     }
 
+    /** True while list loudness backfill or radio lookahead is running. */
+    fun backgroundAnalysisActive(): Boolean =
+        ensureLoudnessJob?.isActive == true || radioLookaheadJob?.isActive == true
+
+    /** Cooperative stop for graceful shutdown. */
+    fun stopBackgroundAnalysis() {
+        ensureLoudnessJob?.cancel()
+        radioLookaheadJob?.cancel()
+    }
+
     /** Play the local library starting at [fromIndex] (search-filtered view passes its own index).
      *  [enableRadio=false] plays a non-Radio queue (album-as-playlist) without lookahead. */
     fun playLibrary(tracks: List<LocalTrack>, fromIndex: Int = 0, enableRadio: Boolean = true) {

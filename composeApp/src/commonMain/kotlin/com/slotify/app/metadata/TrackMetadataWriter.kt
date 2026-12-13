@@ -7,20 +7,21 @@ import com.slotify.app.metadata.trackMetadataToSidecarSong
 import com.slotify.app.platform.nowEpochMs
 
 /**
- * Canonical **dual-store** read/write for track metadata — the only path app
- * code should use when changing [TrackMetadata]:
+ * Canonical **SQL + sidecar** write path for track metadata (hard cutover
+ * 2026-12-13) — the only path app code should use when changing [TrackMetadata]:
  *
- * 1. **Shards** — [MetadataStore] under the metadata directory (app-private).
- * 2. **Sidecar** — `slotify-metadata.json` beside the audio file (portable),
- *    when a real filesystem path is known.
+ * 1. **SQL** — `track_metadata` via [MetadataStore] (rusqlite) — always.
+ * 2. **Sidecar** — `slotify-metadata.json` beside the audio file in the
+ *    **music directory** (portable backup), when a real filesystem path is
+ *    known. Written on every SQL update; **read only by T16 recovery**.
+ *
+ * Monolithic shard JSON writers are **commented out** (rule 41) — deleted
+ * at T18 once all installed apps migrate.
  *
  * **Durable key** is [canonicalTrackKey] (`lib:<resolved path>`) once a file
  * is known; unmatched remote rows use the playlist bootstrap key only until
  * match (then [upgradeSupersededMetadataKeys] folds + deletes the old key).
  * Panel `title|artist` keys are never storage keys.
- *
- * One [TrackMetadata.fetchedAtEpochMs] stamp is applied to every replica so
- * sidecar reconcile (newer-wins) never flip-flops.
  *
  * File tags are a separate concern (writeAudioMetadata / scan).
  *
@@ -32,28 +33,11 @@ class TrackMetadataWriter(
     private val now: () -> Long = { nowEpochMs() },
 ) {
     /**
-     * Read the single durable row for [storageKey]. Sidecar is fallback when
-     * the shard has no entry (fresh install / other device); a sidecar hit is
-     * imported under [storageKey] with its original timestamp.
+     * Read the single durable row for [storageKey] from **SQL only**.
+     * Sidecars are never read here (T16 recovery only).
      */
     fun read(storageKey: String, audioPath: String?): TrackMetadata? {
-        store.get(storageKey)?.let { return it }
-        if (audioPath.isNullOrBlank()) return null
-        return runCatching {
-            val resolved = resolveSymlinkTarget(audioPath)
-            val file = java.io.File(resolved)
-            val dir = file.parentFile ?: return@runCatching null
-            val song = readDirectorySidecar(dir)?.songs?.get(file.name)
-                ?: return@runCatching null
-            val imported = sidecarSongToTrackMetadata(storageKey, song)
-            write(
-                audioPath = audioPath,
-                meta = imported,
-                keys = listOf(storageKey),
-                preserveStamp = true,
-            )
-            imported
-        }.getOrNull()
+        return store.get(storageKey)
     }
 
     /**

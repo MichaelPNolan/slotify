@@ -29,7 +29,7 @@ class TagSeedRuleTest {
 
     @Test
     fun fillBlankArtistLeavesNonBlankStored() {
-        val store = MetadataStore(readShard = { null }, writeShard = { _, _ -> }, now = { 1L })
+        val store = testMetadataStore(1L)
         store.put(TrackMetadata(trackKey = "lib:/x/a.mp3", artist = "Jackson Wang", album = ""))
         val writer = TrackMetadataWriter(store) { 1L }
         writer.fillBlankFields(

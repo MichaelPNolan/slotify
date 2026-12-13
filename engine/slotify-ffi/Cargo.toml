@@ -1,0 +1,18 @@
+[package]
+name = "slotify-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UniFFI surface for Slotify operational DB (slotify-db)"
+
+[lib]
+crate-type = ["cdylib", "staticlib"]
+name = "slotify_engine"
+
+[dependencies]
+slotify-db = { path = "../slotify-db" }
+rusqlite = { workspace = true }
+uniffi = "0.29.4"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

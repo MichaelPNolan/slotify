@@ -67,6 +67,13 @@ fun App(state: AppCoordinator) {
     // First run shows the legal notice until acknowledged; Settings can re-open it.
     var showLegalNotice by remember { mutableStateOf(false) }
 
+    // One-shot JSON→SQL offer (upgrade path) — coordinator owns the flag.
+    val jsonToSqlPrompt by state.jsonToSqlPrompt.collectAsState()
+    val jsonToSqlRunning by state.jsonToSqlRunning.collectAsState()
+
+    // Graceful close (T4): status while batch jobs drain before exit.
+    val shutdownMessage by state.shutdownMessage.collectAsState()
+
     // ── Desktop cold-start gate (user 2026-12-06) — DO NOT CHANGE without
     // express permission. Splash holds until BOTH storesReady AND a ≥2s floor.
     // Why: desktop bootstrap is often <100ms so BuildInfo branch/build stamp
@@ -108,21 +115,23 @@ fun App(state: AppCoordinator) {
 
     MaterialTheme(colorScheme = SlotifyColors) {
         Surface(modifier = Modifier.fillMaxSize()) {
-            // Keep both conditions — && not ||. Dropping either reopens T13/splash.
-            if (!storesReady || !splashMinElapsed) {
-                if (!splashShowLogged) {
-                    splashShowLogged = true
-                    println(
-                        "SPLASH show: storesReady=$storesReady minElapsed=$splashMinElapsed",
-                    )
-                }
-                ColdStartLoading()
-                return@Surface
-            }
-            // Full-window shell: fills the desktop tile (no fixed phone column).
-            Scaffold(
-                modifier = Modifier.fillMaxSize(),
-                snackbarHost = { SnackbarHost(snackbarHostState) },
+            // Overlay ON TOP of the live UI — never unmount the shell during
+            // shutdown (replacing the tree mid-layout caused measure errors
+            // and a component-by-component teardown).
+            Box(Modifier.fillMaxSize()) {
+                // Keep both conditions — && not ||. Dropping either reopens T13/splash.
+                if (!storesReady || !splashMinElapsed) {
+                    if (!splashShowLogged) {
+                        splashShowLogged = true
+                        println(
+                            "SPLASH show: storesReady=$storesReady minElapsed=$splashMinElapsed",
+                        )
+                    }
+                    ColdStartLoading()
+                } else {
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize(),
+                        snackbarHost = { SnackbarHost(snackbarHostState) },
                 bottomBar = {
                     Column {
                         PlayerBar(state)
@@ -187,6 +196,13 @@ fun App(state: AppCoordinator) {
                             }
                         })
                     }
+                    if (jsonToSqlPrompt) {
+                        JsonToSqlConvertDialog(
+                            running = jsonToSqlRunning,
+                            onConvert = { state.acceptJsonToSqlConversion() },
+                            onNotNow = { state.declineJsonToSqlConversion() },
+                        )
+                    }
                     val pendingPick by state.pendingResetPick.collectAsState()
                     pendingPick?.let {
                         ResetPlayedDialog(
@@ -197,8 +213,43 @@ fun App(state: AppCoordinator) {
                     }
                 }
             }
-        }
-    }
+                } // end else (shell)
+
+                // Graceful-shutdown veil — sibling on top; shell stays mounted.
+                if (shutdownMessage != null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.72f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(40.dp),
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = "Closing Slotify…",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
+                            Text(
+                                text = shutdownMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(
+                                    top = 8.dp,
+                                    start = 24.dp,
+                                    end = 24.dp,
+                                ),
+                            )
+                        }
+                    }
+                }
+            } // end Box(root)
+        } // end Surface
+    } // end MaterialTheme
 }
 
 /**

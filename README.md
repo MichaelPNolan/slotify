@@ -26,6 +26,7 @@ git checkout 0.1.4    # or main / the branch you want
 |------|-----|----------------|
 | **JDK 21** | Gradle / Kotlin builds | Temurin or OpenJDK 21 unpacked under `~/tools/` |
 | **Android SDK** | APK builds (`assembleDebug`) | cmdline-tools + `platforms;android-37` (PREVIEW) + `build-tools` |
+| **Rust (rustc + cargo)** | Operational SQLite engine (`engine/`) | Distro package (`pacman -S rust`) **or** [rustup](https://rustup.rs) |
 | **yt-dlp** | YouTube search + download (desktop only) | distro package or [yt-dlp releases](https://github.com/yt-dlp/yt-dlp) |
 | **ffmpeg** | yt-dlp audio extract / embed metadata | distro package |
 | **VLC (libvlc)** | Desktop audio playback (vlcj) | System VLC — desktop player discovers native libs |
@@ -50,7 +51,61 @@ export PATH="$JAVA_HOME/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME
 
 The Gradle **wrapper** downloads Gradle 9.8.2 itself — you do not need a system Gradle.
 
-### 2. Android SDK packages
+### 2. Rust engine (`engine/`)
+
+Slotify’s operational database is **Rust + rusqlite** (SQLite), exposed to Kotlin via UniFFI. Desktop and Android load the same `libslotify_engine.so` per ABI.
+
+**What is installed where (nothing vendored into git except our code):**
+
+| Piece | Source | In git? |
+|-------|--------|---------|
+| `rustc` / `cargo` | OS package **or** rustup (`~/.cargo/bin`) | no — toolchain |
+| **rusqlite** (+ bundled SQLite C source) | crates.io — pulled by Cargo on first `cargo build` | no — pinned in `engine/Cargo.lock` |
+| **uniffi** (Kotlin bindings generator) | crates.io | no |
+| `engine/slotify-db`, `engine/slotify-ffi` | **this repo** | **yes** |
+| Generated Kotlin bindings | `cargo run -p uniffi-gen` → `composeApp/.../uniffi/` | **yes** (regenerate after FFI changes) |
+| `libslotify_engine.so` | `cargo build -p slotify-ffi` | **no** (`engine/target/` gitignored) |
+
+`features = ["bundled"]` on rusqlite means **SQLite is compiled into our `.so`** — no system `libsqlite3-dev` required, same SQLite on every target.
+
+**Desktop commands** (from repo root):
+
+```bash
+# Unit tests (schema, round-trips) — no Kotlin needed
+cargo test --manifest-path engine/Cargo.toml --workspace
+
+# Build the desktop cdylib (also runs automatically before desktopTest)
+cargo build --manifest-path engine/Cargo.toml -p slotify-ffi
+# → engine/target/debug/libslotify_engine.so
+
+# Regenerate Kotlin bindings after changing slotify-ffi API
+cargo run --manifest-path engine/Cargo.toml -p uniffi-gen -- \
+  engine/target/debug/libslotify_engine.so composeApp/src/commonMain/kotlin
+```
+
+If you use rustup instead of distro rust, add Android targets once (needed for APK packaging):
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+# NDK required for the linker (see below)
+```
+
+**Android cross-compile** (packaged automatically by `:androidApp:slotifyFfiCopyAndroid`):
+
+- One-time: `sdkmanager "ndk;28.2.13676358"` (NDK under `$ANDROID_HOME/ndk/`)
+- Linkers + `CC`/`AR` for cc-rs: `engine/.cargo/config.toml` (edit paths if your NDK version/dir differs)
+- Output copied to `androidApp/src/main/jniLibs/<abi>/libslotify_engine.so` (gitignored)
+- APK: `./gradlew :androidApp:slotifyApk` → root `slotify.apk` + `androidApp/build/outputs/apk/debug/androidApp-debug.apk`
+
+**Runtime flag** (default **off** = JSON stores only):
+
+```bash
+./gradlew :composeApp:run -Dslotify.engine.enabled=true
+```
+
+When on: library / playlists / pins read-write rusqlite (settings stay in `settings.json`). See HANDOFF redesign T9–T18 for cutover status.
+
+### 3. Android SDK packages
 
 With `sdkmanager` on `PATH` (from Android cmdline-tools):
 
@@ -61,7 +116,7 @@ sdkmanager "platform-tools" "platforms;android-37.0" "build-tools;35.0.0"
 
 **Important:** use the **PREVIEW** package id `platforms;android-37.0` (`sdkmanager --channel=1`). Plain `platforms;android-37` fails with “Failed to find package”. `compileSdk = 37` is required by androidx.compose 1.12.x.
 
-### 3. Rebuild `.mimocode/` (MiMoCode agent tooling)
+### 4. Rebuild `.mimocode/` (MiMoCode agent tooling)
 
 Not required to *run* Slotify; required to continue development with MiMoCode in this repo.
 
@@ -84,7 +139,7 @@ cd ..
 
 Then start MiMoCode from the project root. Long-lived project knowledge for the agent is **`HANDOFF.md` in this repo** (session memory on the original machine may be newer but does not clone).
 
-### 4. First build & run
+### 5. First build & run
 
 ```bash
 source env.sh
@@ -95,8 +150,11 @@ source env.sh
 # Or via Gradle directly
 ./gradlew :composeApp:run --console=plain
 
-# Tests (desktop; ~2 min first time)
+# Tests (desktop; ~2 min first time — builds engine/ slotify-ffi first)
 ./gradlew :composeApp:desktopTest --console=plain
+
+# Rust engine unit tests only (no Gradle)
+cargo test --manifest-path engine/Cargo.toml --workspace
 
 # Android APK (thin :androidApp shell over the :composeApp KMP library)
 ./gradlew :androidApp:assembleDebug --console=plain
@@ -109,7 +167,7 @@ source env.sh
 
 Long GUI/build runs: prefer detached shells so an aborted poll does not kill the process.
 
-### 5. Runtime data (not in git)
+### 6. Runtime data (not in git)
 
 Created on first launch:
 
@@ -130,7 +188,7 @@ Portable mirrors (phone transfer) also use the **Music root** (e.g. `~/Music/` o
 
 Audio **files** Slotify downloads are not stored in app data — they go under `<OS music>/Slotify/` (desktop `~/Music/Slotify/`, Android `/sdcard/Music/Slotify/`). Staging subdirs `downloads/` and `conversions/` are temporary until final names are written at the Slotify root.
 
-### 6. Spotify (optional, metadata only)
+### 7. Spotify (optional, metadata only)
 
 Slotify **never downloads Spotify audio**.
 
@@ -152,7 +210,7 @@ Paste the Client ID into Settings. Free-account + Development-mode apps are limi
 
 Do **not** put Client IDs or cookies in git. `spotify-app.txt` is gitignored.
 
-### 7. Unmatched rows → local files
+### 8. Unmatched rows → local files
 
 On a playlist detail screen (“To be sourced”):
 
@@ -168,14 +226,14 @@ Files land under the managed dir:
 - managed root is ensured to be inside a scanned library root
 - **Android** uses bundled yt-dlp (`yt-dlp-android` / Chaquopy) + ffmpeg-kit stream-copy remux — same `251/140/bestaudio` policy as desktop (never re-encode). Needs **arm64-v8a or x86_64**. Debug APK ~66MB (Python + ffmpeg in package).
 
-### 8. Phone transfer (desktop → Android)
+### 9. Phone transfer (desktop → Android)
 
 1. Desktop Settings → **Export playlists** (writes `playlists.json` + `manual_links.json` to the Music root).
 2. Optional: **Stage playlist files as links into Slotify** (desktop only), then copy with **follow symlinks** (`cp -L`, `rsync -L`, or “follow symbolic links”) so the phone gets real files.
 3. Put the JSON files in the phone’s Music root (`/sdcard/Music/`), not under `Slotify/`.
 4. On Android: Settings → **Import playlists**, or **Pick file…** if scoped storage blocks a raw path. Pins are remapped to this device’s Music paths, then playlists rematch against the local scan.
 
-### 9. Demo fixtures (optional)
+### 10. Demo fixtures (optional)
 
 ```bash
 scripts/make-demo-fixtures.sh   # → ~/slotify-demo-music/
@@ -206,6 +264,10 @@ composeApp/
   src/desktopMain/  # vlcj, system yt-dlp, file picker, Floorp cookie, PopulateCli
   src/androidMain/  # MediaPlayer, scanner, SAF pickers, Chaquopy yt-dlp, MainActivity
 androidApp/         # thin com.android.application APK shell + launcher icon
+engine/             # Rust workspace: slotify-db (rusqlite) + slotify-ffi (UniFFI)
+  slotify-db/src/   # schema open/migrate + row round-trips (lib.rs for now)
+  slotify-ffi/src/  # thin UniFFI surface only — app code goes through Engine.kt
+  .cargo/config.toml # Android NDK linkers (edit paths per machine)
 .mimocode/          # agent tooling manifests (npm install → node_modules)
 gradle/libs.versions.toml
 env.sh              # local toolchain (edit per machine)
@@ -225,6 +287,10 @@ VERSION             # 0.0.3
 | Android Gradle Plugin | 9.4.1 |
 | compileSdk | 37 (preview package) |
 | JDK | 21 |
+| Rust edition (engine) | 2021 (workspace; rustc 1.98+ tested) |
+| rusqlite | 0.32 (`bundled`) |
+| uniffi | 0.29 |
+| Android NDK (for `.so`) | 28.2.13676358 |
 
 Modules: **`:composeApp`** is the KMP library (`com.android.kotlin.multiplatform.library` + `jvm("desktop")`). **`:androidApp`** is a thin `com.android.application` shell that produces the APK. No AGP bypass flags in `gradle.properties`.
 

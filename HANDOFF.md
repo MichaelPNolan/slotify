@@ -214,16 +214,16 @@ Strategy (user): progressive extraction → small coordinator; SQLite exclusive 
 | **T6** | GATE: `desktopTest` green + UI uses façades only | Pause; debug before any SQLite stage |
 | **T7** | Rust `engine/` + `slotify-db` PoC (rusqlite, schema v1) | `cargo test`; open DB on desktop |
 | **T8** | Gobley UniFFI wiring — desktop + Android `.so` smoke | Both targets; pin Gobley; facade in `engine/Engine.kt` |
-| **T9** | GATE: flag-gated settings/local_tracks round-trip + baseline B1/B2/B5 | Record numbers before cutover |
-| **T10** | Repositories over engine: settings → library → playlists/pins | Kotlin interfaces stable; UI unchanged |
+| **T9** | GATE: flag-gated `local_tracks` round-trip + baseline B1/B2/B5 | Settings **stay in `settings.json`** (rule 43 — not SQL). Record numbers before cutover |
+| **T10** | Repositories over engine: library → playlists/pins (settings stay in `settings.json`, rule 43) | Kotlin interfaces stable; UI unchanged |
 | **T11** | Repositories: metadata+FTS → analysis → discovery → playback | Same |
-| **T12** | **Cutover flag ON** — no operational `AppFiles` JSON reads; archive `legacy_json/` | verify_counts match |
+| **T12** | **Cutover ON** — operational reads are SQL only; archive JSON → `legacy_json/` | **Done in code (hard cutover):** no operational AppFiles reads (settings + portable Music-dir import/export only); in-app migrate moves sources to `legacy_json/`; shard runtime gone. Verify on a real convert when user runs dialog |
 | **T13** | GATE: scan/match/play/edit/restart smoke both targets | HOLD |
 | **T14** | Sidecar outbox: enqueue in same txn as metadata writes | `sidecar_outbox` in schema already |
 | **T15** | Outbox drain worker: unique tmp, hash skip, retry | kill-between-commit-and-drain **10/10** |
 | **T16** | Recovery: rebuild DB from `slotify-metadata.json` sidecars | Report conflicts; document recoverable fields |
 | **T17** | Benchmark-gated Rust hot paths only | No merge without before/after numbers |
-| **T18** | Delete obsolete JSON stores/shards/dual-writes | After stable N days; update this doc |
+| **T18** | Delete obsolete JSON stores/shards/dual-writes | After stable N days; update this doc. **Also remove shard-only identifiers once all installs have migrated:** `METADATA_DIR`, `metadataShardName`, `METADATA_SHARD_COUNT`, `MetadataDocument`, migrator shard loader, `hasOperationalJson()` metadata-dir probe — runtime is already SQL-only; keep only sidecars + `settings.json` |
 
 **Package map (rule 33, reinforced):** playlists/match/IO/session services → `state/`. Art / album / sidecars / TrackMetadataWriter / **TrackCurationService** → `metadata/`. Playback → `playback/` + `state/PlaybackController`. Never park metadata under `data/`.
 

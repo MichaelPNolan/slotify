@@ -162,12 +162,7 @@ class DirectorySidecarMergeTest {
 
     @Test
     fun importSidecarUsesReconcileNotClobber() {
-        val store = MetadataStore(
-            readShard = { null },
-            writeShard = { _, _ -> },
-            now = { 1L },
-            shardCount = 4,
-        )
+        val store = testMetadataStore(1L)
         store.put(
             TrackMetadata(trackKey = "lib:/x/a.mp3", title = "Curated", fetchedAtEpochMs = 100L),
         )

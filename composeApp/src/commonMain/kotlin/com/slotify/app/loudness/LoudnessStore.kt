@@ -162,9 +162,9 @@ class LoudnessStore(
     }
 }
 
-/** Production store bound to [AppFiles] (`loudness.json`). */
+/** Production store: flag-gated rusqlite `app_documents('loudness')` vs `loudness.json`. */
 fun appLoudnessStore(): LoudnessStore = LoudnessStore(
-    read = { AppFiles.readTextOrNull(LOUDNESS_FILE) },
-    write = { AppFiles.writeText(LOUDNESS_FILE, it) },
+    read = { com.slotify.app.db.OperationalSql.readLoudness() },
+    write = { com.slotify.app.db.OperationalSql.writeLoudness(it) },
     now = { nowEpochMs() },
 )

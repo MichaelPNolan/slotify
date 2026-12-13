@@ -93,7 +93,7 @@ class WaveformStore(
 }
 
 fun appWaveformStore(): WaveformStore = WaveformStore(
-    read = { AppFiles.readTextOrNull(WAVEFORM_FILE) },
-    write = { AppFiles.writeText(WAVEFORM_FILE, it) },
+    read = { com.slotify.app.db.OperationalSql.readDocument("waveforms") },
+    write = { com.slotify.app.db.OperationalSql.writeDocument("waveforms", it) },
     now = { com.slotify.app.platform.nowEpochMs() },
 )

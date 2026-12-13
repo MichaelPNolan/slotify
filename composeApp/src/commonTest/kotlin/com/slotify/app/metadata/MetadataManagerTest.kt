@@ -6,11 +6,7 @@ import kotlin.test.assertNull
 
 class MetadataManagerTest {
 
-    private fun emptyStore(): MetadataStore = MetadataStore(
-        readShard = { null },
-        writeShard = { _, _ -> },
-        now = { 0L },
-    )
+    private fun emptyStore(): MetadataStore = testMetadataStore(0L)
 
     @Test
     fun loadPrefersShardsThenSidecar() {

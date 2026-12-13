@@ -1,0 +1,12 @@
+[package]
+name = "slotify-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Slotify operational SQLite access (schema v1, rusqlite)"
+
+[dependencies]
+rusqlite = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

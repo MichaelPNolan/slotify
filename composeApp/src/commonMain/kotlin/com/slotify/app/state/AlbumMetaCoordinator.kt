@@ -29,8 +29,8 @@ class AlbumMetaCoordinator(
 ) {
 
     private val albumMetaStore = AlbumMetaStore(
-        read = { AppFiles.readTextOrNull(AppRepository.ALBUM_META_FILE) },
-        write = { s -> AppFiles.writeText(AppRepository.ALBUM_META_FILE, s) },
+        read = { com.slotify.app.db.OperationalSql.readDocument("album_meta") },
+        write = { s -> com.slotify.app.db.OperationalSql.writeDocument("album_meta", s) },
         now = { nowEpochMs() },
     )
 

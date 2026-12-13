@@ -1,0 +1,14 @@
+[package]
+name = "uniffi-gen"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+uniffi = { version = "0.29.5", features = ["bindgen"] }
+uniffi_bindgen = "0.29.5"
+camino = "1"
+
+[[bin]]
+name = "uniffi-gen"
+path = "src/main.rs"

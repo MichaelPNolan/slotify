@@ -10,6 +10,10 @@ plugins {
     alias(libs.plugins.jetbrains.compose)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+    // Gobley Gradle plugins intentionally NOT applied: `dev.gobley.cargo` + AGP
+    // `com.android.kotlin.multiplatform.library` fail with “Android JVM targets
+    // are added, but Android Gradle Plugin is not found” (T8 / R1).
+    // Bindings: uniffi-bindgen CLI → generated Kotlin; load via Engine.kt + JNA.
 }
 
 // ── BuildInfo: branch + timestamp written into the loading screen ─────────
@@ -100,6 +104,11 @@ kotlin {
             implementation(libs.ktor.serialization.kotlinx.json)
             // Shared writeAudioMetadata lives in commonMain (both targets JVM).
             implementation(libs.jaudiotagger)
+            // JSON→SQLite conversion dialog (in-app, not only desktop CLI).
+            implementation(libs.sqlite.jdbc)
+            // UniFFI Kotlin bindings (engine/slotify-ffi) call through JNA.
+            implementation(libs.jna)
+            implementation(libs.jna.platform)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
@@ -150,6 +159,16 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = "Slotify"
             packageVersion = "0.1.0"
+            // Match Android launcher (dark bg + green logo) — composeApp/nativeIcons/.
+            linux {
+                iconFile = project.file("nativeIcons/slotify-512.png")
+            }
+            windows {
+                iconFile = project.file("nativeIcons/slotify-512.png")
+            }
+            macOS {
+                iconFile = project.file("nativeIcons/slotify-512.png")
+            }
         }
     }
 }
@@ -178,4 +197,60 @@ tasks.register<JavaExec>("migrateJsonToSqlite") {
     classpath = compilation.output.allOutputs + configurations.getByName("desktopRuntimeClasspath")
     mainClass.set("com.slotify.app.tools.MigrateJsonToSqliteKt")
     workingDir = rootProject.projectDir
+}
+
+// T9 baselines B2/B5 (B1 via app SPLASH logs — see tool header).
+//   ./gradlew :composeApp:benchBaselines
+tasks.register<JavaExec>("benchBaselines") {
+    group = "slotify"
+    description = "Record pre-cutover bench baselines B2/B5 → reports/bench-<date>.md"
+    val compilation = kotlin.targets.getByName("desktop")
+        .compilations.getByName("main")
+    dependsOn(compilation.compileTaskProvider)
+    classpath = compilation.output.allOutputs + configurations.getByName("desktopRuntimeClasspath")
+    mainClass.set("com.slotify.app.tools.BenchBaselinesKt")
+    workingDir = rootProject.projectDir
+}
+
+
+// ── T8: build slotify-ffi cdylib before desktop tests; point JNA at it ──
+val slotifyFfiBuild = tasks.register<Exec>("slotifyFfiBuild") {
+    group = "rust"
+    description = "cargo build -p slotify-ffi (libslotify_engine.so)"
+    workingDir = rootProject.layout.projectDirectory.dir("engine").asFile
+    commandLine("cargo", "build", "-p", "slotify-ffi")
+    inputs.files(
+        fileTree("engine/slotify-ffi/src"),
+        fileTree("engine/slotify-db/src"),
+        file("engine/slotify-ffi/Cargo.toml"),
+        file("engine/slotify-db/Cargo.toml"),
+        file("engine/Cargo.toml"),
+    )
+    outputs.file(rootProject.layout.projectDirectory.file("engine/target/debug/libslotify_engine.so"))
+}
+
+tasks.matching { it.name == "desktopTest" }.configureEach {
+    dependsOn(slotifyFfiBuild)
+    if (this is Test) {
+        val ffiDir = rootProject.layout.projectDirectory.dir("engine/target/debug").asFile.absolutePath
+        systemProperty("jna.library.path", ffiDir)
+        systemProperty(
+            "uniffi.component.slotify_engine.libraryOverride",
+            "$ffiDir/libslotify_engine.so",
+        )
+    }
+}
+
+// Desktop `run` / `run.sh` must load libslotify_engine.so too — without this,
+// SlotifyDb.sharedDb() fails silently and every metadata/library read is null.
+tasks.matching { it.name == "run" }.configureEach {
+    dependsOn(slotifyFfiBuild)
+    if (this is JavaExec) {
+        val ffiDir = rootProject.layout.projectDirectory.dir("engine/target/debug").asFile.absolutePath
+        systemProperty("jna.library.path", ffiDir)
+        systemProperty(
+            "uniffi.component.slotify_engine.libraryOverride",
+            "$ffiDir/libslotify_engine.so",
+        )
+    }
 }

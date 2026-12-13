@@ -271,3 +271,13 @@ CREATE TABLE IF NOT EXISTS sidecar_outbox (
   updated_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON sidecar_outbox(next_retry_at);
+
+-- ── Full-fidelity operational documents (T10) ──────────────────────────
+-- Runtime playlists aggregate lives here as JSON (preserves match LocalTrack
+-- snapshots that a pure FK join cannot). Relational playlists/* tables above
+-- stay for the migrator + verify_counts. Manual links stay relational.
+CREATE TABLE IF NOT EXISTS app_documents (
+  name       TEXT PRIMARY KEY,
+  payload    TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);

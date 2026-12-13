@@ -172,12 +172,12 @@ class BrowseArtStore(
     }
 }
 
-/** Production store: `artists.json` + `albums.json` under AppFiles. */
+/** Production store: flag-gated rusqlite documents vs `artists.json` / `albums.json`. */
 fun appBrowseArtStore(): BrowseArtStore = BrowseArtStore(
-    readArtists = { AppFiles.readTextOrNull(ARTISTS_FILE) },
-    writeArtists = { AppFiles.writeText(ARTISTS_FILE, it) },
-    readAlbums = { AppFiles.readTextOrNull(ALBUMS_FILE) },
-    writeAlbums = { AppFiles.writeText(ALBUMS_FILE, it) },
+    readArtists = { com.slotify.app.db.OperationalSql.readDocument("browse_artists") },
+    writeArtists = { com.slotify.app.db.OperationalSql.writeDocument("browse_artists", it) },
+    readAlbums = { com.slotify.app.db.OperationalSql.readDocument("browse_albums") },
+    writeAlbums = { com.slotify.app.db.OperationalSql.writeDocument("browse_albums", it) },
     now = { nowEpochMs() },
 )
 

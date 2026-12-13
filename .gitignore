@@ -25,3 +25,8 @@ spotify-app.txt
 /slotify-migrated.db-wal
 /slotify-migrated.db-shm
 /slotify-migrated-json-backup/
+
+# Rust engine (cargo)
+/engine/target/
+# Android cdylibs copied from engine/target/*-android/*/debug (built by :androidApp:slotifyFfiBuildAndroid)
+/androidApp/src/main/jniLibs/

@@ -81,6 +81,13 @@ data class AppSettings(
      * can show title and control play/pause/next. Android ignores this.
      */
     val mprisEnabled: Boolean = false,
+    /**
+     * One-shot JSON/shard → SQL conversion (redesign upgrade path).
+     * [jsonToSqlConverted] = done; [jsonToSqlDeclined] = user chose “Not now”
+     * so we do **not** prompt on every launch. Neither set + JSON present → prompt.
+     */
+    val jsonToSqlConverted: Boolean = false,
+    val jsonToSqlDeclined: Boolean = false,
 )
 
 /** Resume point for one playlist (survives app restart). */
@@ -142,22 +149,27 @@ class AppRepository {
     // ── Playlists ──
 
     fun loadPlaylists(): List<AppPlaylist> = runCatching {
-        AppFiles.readTextOrNull(PLAYLISTS_FILE)?.let {
-            json.decodeFromString<List<AppPlaylist>>(it)
-        } ?: emptyList()
+        val payload = com.slotify.app.db.SlotifyDb.sharedDb()
+            .getAppDocument(PLAYLISTS_DOC)
+            ?: return emptyList()
+        json.decodeFromString<List<AppPlaylist>>(payload)
     }.getOrDefault(emptyList())
 
     fun savePlaylists(playlists: List<AppPlaylist>) {
         val encoded = json.encodeToString(playlists)
-        AppFiles.writeText(PLAYLISTS_FILE, encoded)
-        // Mirror into the managed music folder so a folder copy to the phone
-        // carries playlists with the audio (best-effort; Android may lack write).
+        runCatching {
+            com.slotify.app.db.SlotifyDb.sharedDb().saveAppDocument(PLAYLISTS_DOC, encoded)
+        }
+        // JSON-PATH SUPERSEDED by rusqlite app_documents('playlists') — remove after stable cutover (T18)
+        // AppFiles.writeText(PLAYLISTS_FILE, encoded)
+        // Portable Music-root mirror stays (phone-copy backup feature, not operational store).
         runCatching { writePlaylistsToMusicDir(playlists, encoded) }
     }
 
     /**
      * Read `playlists.json` from Music library roots only (e.g. `/sdcard/Music`).
      * Null when missing/unreadable — never falls back to Slotify/.
+     * **Import/export only** — not the operational store.
      */
     fun loadPlaylistsFromMusicDir(): List<AppPlaylist>? =
         loadPortableJson<List<AppPlaylist>>(PLAYLISTS_FILE)
@@ -176,45 +188,55 @@ class AppRepository {
 
     // ── Library index cache ──
 
-    /** True when a library index file exists (empty parse still counts as “had index”). */
-    fun hasLibraryIndex(): Boolean =
-        runCatching { AppFiles.readTextOrNull(LIBRARY_FILE) != null }.getOrDefault(false)
+    /** True when the SQL library has rows (or was explicitly saved empty). */
+    fun hasLibraryIndex(): Boolean = runCatching {
+        val db = com.slotify.app.db.SlotifyDb.sharedDb()
+        db.countLocalTracks() > 0 || db.getAppDocument(LIBRARY_INIT_DOC) != null
+    }.getOrDefault(false)
 
     fun loadLibrary(): List<LocalTrack> = runCatching {
-        AppFiles.readTextOrNull(LIBRARY_FILE)?.let {
-            // distinctBy: heal duplicate rows the pre-fix pin re-append wrote —
-            // a duplicate path crashes LazyColumn's key uniqueness check.
-            json.decodeFromString<List<LocalTrack>>(it).distinctBy { track -> track.filePath }
-        } ?: emptyList()
+        com.slotify.app.db.SlotifyDb.sharedDb().loadLibrary()
     }.getOrDefault(emptyList())
 
     fun saveLibrary(library: List<LocalTrack>) {
-        AppFiles.writeText(LIBRARY_FILE, json.encodeToString(library))
+        runCatching {
+            val db = com.slotify.app.db.SlotifyDb.sharedDb()
+            db.saveLibrary(library)
+            // Marks “index exists” even for an empty library (first-run scan gate).
+            db.saveAppDocument(LIBRARY_INIT_DOC, "1")
+        }
+        // JSON-PATH SUPERSEDED by rusqlite local_tracks — remove after stable cutover (T18)
+        // AppFiles.writeText(LIBRARY_FILE, json.encodeToString(library))
     }
 
     // ── Corrupt-file quarantine ──
 
     fun loadQuarantine(): List<QuarantinedFile> = runCatching {
-        AppFiles.readTextOrNull(QUARANTINE_FILE)?.let {
+        com.slotify.app.db.OperationalSql.readQuarantine()?.let {
             json.decodeFromString<List<QuarantinedFile>>(it)
         } ?: emptyList()
     }.getOrDefault(emptyList())
 
     fun saveQuarantine(entries: List<QuarantinedFile>) {
-        AppFiles.writeText(QUARANTINE_FILE, json.encodeToString(entries))
+        com.slotify.app.db.OperationalSql.writeQuarantine(json.encodeToString(entries))
     }
 
     // ── Manual track → file links ──
 
     fun loadManualLinks(): ManualLinks = runCatching {
-        AppFiles.readTextOrNull(MANUAL_LINKS_FILE)?.let { json.decodeFromString<ManualLinks>(it) }
+        val wire = com.slotify.app.db.SlotifyDb.sharedDb().listManualLinksJson()
+        manualLinksFromWire(wire)
     }.getOrNull() ?: ManualLinks()
 
     fun saveManualLinks(links: ManualLinks) {
-        val encoded = json.encodeToString(links)
-        AppFiles.writeText(MANUAL_LINKS_FILE, encoded)
-        // Mirror to portable Music root so phone copies carry pins with playlists.
-        runCatching { writePortableJson(MANUAL_LINKS_FILE, encoded) }
+        runCatching {
+            com.slotify.app.db.SlotifyDb.sharedDb()
+                .replaceManualLinksJson(manualLinksToWire(links))
+        }
+        // JSON-PATH SUPERSEDED by rusqlite manual_links — remove after stable cutover (T18)
+        // AppFiles.writeText(MANUAL_LINKS_FILE, json.encodeToString(links))
+        // Portable Music-root mirror stays (phone-copy backup feature, not operational store).
+        runCatching { writePortableJson(MANUAL_LINKS_FILE, json.encodeToString(links)) }
     }
 
     /** Pins from Music root / Slotify, paths remapped for this device. */
@@ -256,23 +278,25 @@ class AppRepository {
     // ── Playback resume / shuffle ──
 
     fun loadPlayback(): PlaybackStore = runCatching {
-        AppFiles.readTextOrNull(PLAYBACK_FILE)?.let { json.decodeFromString<PlaybackStore>(it) }
+        com.slotify.app.db.OperationalSql.readPlayback()?.let {
+            json.decodeFromString<PlaybackStore>(it)
+        }
     }.getOrNull() ?: PlaybackStore()
 
     fun savePlayback(store: PlaybackStore) {
-        AppFiles.writeText(PLAYBACK_FILE, json.encodeToString(store))
+        com.slotify.app.db.OperationalSql.writePlayback(json.encodeToString(store))
     }
 
     // ── Metaplaylists (MetaPlay) ──
 
     fun loadMetaplaylists(): List<Metaplaylist> = runCatching {
-        AppFiles.readTextOrNull(META_PLAY_FILE)?.let {
+        com.slotify.app.db.OperationalSql.readDocument("metaplaylists")?.let {
             json.decodeFromString<List<Metaplaylist>>(it)
         } ?: emptyList()
     }.getOrDefault(emptyList())
 
     fun saveMetaplaylists(items: List<Metaplaylist>) {
-        AppFiles.writeText(META_PLAY_FILE, json.encodeToString(items))
+        com.slotify.app.db.OperationalSql.writeDocument("metaplaylists", json.encodeToString(items))
     }
 
     // ── Playlist JSON import ──
@@ -334,6 +358,29 @@ class AppRepository {
     private fun slug(s: String): String =
         s.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40).ifBlank { "playlist" }
 
+    // ── T10 wire helpers: ManualLinks ↔ flat pin rows for rusqlite ──
+
+    @Serializable
+    private data class PinWire(
+        val playlistId: String,
+        val trackKey: String,
+        val filePath: String,
+    )
+
+    private fun manualLinksToWire(links: ManualLinks): String {
+        val rows = links.byPlaylist.flatMap { (plId, pins) ->
+            pins.map { (key, path) -> PinWire(plId, key, path) }
+        }
+        return json.encodeToString(rows)
+    }
+
+    private fun manualLinksFromWire(wire: String): ManualLinks {
+        val rows = json.decodeFromString<List<PinWire>>(wire)
+        var links = ManualLinks()
+        for (r in rows) links = links.put(r.playlistId, r.trackKey, r.filePath)
+        return links
+    }
+
     companion object {
         const val SETTINGS_FILE = "settings.json"
         const val PLAYLISTS_FILE = "playlists.json"
@@ -344,5 +391,8 @@ class AppRepository {
         const val META_PLAY_FILE = "metaplaylists.json"
         /** Album notes/credits — own store, not track metadata shards. */
         const val ALBUM_META_FILE = "album_meta.json"
+        /** app_documents keys (rusqlite operational aggregates). */
+        const val PLAYLISTS_DOC = "playlists"
+        const val LIBRARY_INIT_DOC = "library_initialized"
     }
 }

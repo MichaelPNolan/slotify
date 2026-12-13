@@ -472,6 +472,23 @@ fun main(args: Array<String>) {
         report["browse_artists"] = artists.artists.size to artCount
         report["browse_albums"] = albums.albums.size to albCount
 
+        // BrowseArtStore uses app_documents — seed so thumbs don't refetch.
+        c.prepareStatement(
+            "INSERT OR REPLACE INTO app_documents (name, payload, updated_at) VALUES (?,?,?)",
+        ).use { ps ->
+            val now = System.currentTimeMillis()
+            ps.setString(1, "browse_artists")
+            ps.setString(2, json.encodeToString(artists))
+            ps.setLong(3, now)
+            ps.executeUpdate()
+            ps.setString(1, "browse_albums")
+            ps.setString(2, json.encodeToString(albums))
+            ps.setLong(3, now)
+            ps.executeUpdate()
+        }
+        report["app_documents.browse_artists"] = artists.artists.size to artists.artists.size
+        report["app_documents.browse_albums"] = albums.albums.size to albums.albums.size
+
         // album_meta
         var amCount = 0
         c.prepareStatement(
@@ -590,8 +607,8 @@ fun main(args: Array<String>) {
             }
         }
 
-        // archive a copy of source JSON next to the DB (prep safety, not a delete)
-        val archive = File(out.parentFile, out.name.replace(".db", "") + "-json-backup")
+        // Safety copy next to the DB — same folder name as in-app T12 archive.
+        val archive = File(out.parentFile, "legacy_json")
         if (!archive.exists()) {
             archive.mkdirs()
             dataDir.listFiles()?.forEach { f ->

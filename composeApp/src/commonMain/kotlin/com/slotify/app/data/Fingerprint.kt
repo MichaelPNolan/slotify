@@ -218,9 +218,9 @@ class FingerprintsStore(
     }
 }
 
-/** Production store bound to [AppFiles] (`fingerprints.json`). */
+/** Production store: flag-gated rusqlite `app_documents('fingerprints')` vs `fingerprints.json`. */
 fun appFingerprintsStore(): FingerprintsStore = FingerprintsStore(
-    read = { AppFiles.readTextOrNull(FINGERPRINTS_FILE) },
-    write = { AppFiles.writeText(FINGERPRINTS_FILE, it) },
+    read = { com.slotify.app.db.OperationalSql.readFingerprints() },
+    write = { com.slotify.app.db.OperationalSql.writeFingerprints(it) },
     now = { nowEpochMs() },
 )

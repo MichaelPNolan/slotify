@@ -8,11 +8,7 @@ import kotlin.test.assertTrue
 
 class CanonicalTrackKeyTest {
 
-    private fun store(): MetadataStore = MetadataStore(
-        readShard = { null },
-        writeShard = { _, _ -> },
-        now = { 1_000L },
-    )
+    private fun store(): MetadataStore = testMetadataStore(1_000L)
 
     @Test
     fun durableStorageKeyPrefersLocalPath() {

@@ -71,6 +71,17 @@ class BrowseArtCoordinator(
     /** Bumped when a new explicit lookup replaces an in-flight one. */
     private var artistLookupGen = 0
 
+    /** True while an artist photo/bio lookup is in flight. */
+    fun artistLookupActive(): Boolean = artistLookupJob?.isActive == true
+
+    /** Cooperative stop for graceful shutdown. */
+    fun stopArtistLookup() {
+        artistLookupJob?.cancel()
+        artistLookupInFlight = false
+        _lookupTarget.value = null
+        _lookupStatus.value = null
+    }
+
     /** Cached album cover URL, or null. Accepts http(s) and local `file://`. */
     fun albumArtUrl(artist: String, album: String): String? =
         store.album(artist, album)?.takeIf { !it.notFound }?.url

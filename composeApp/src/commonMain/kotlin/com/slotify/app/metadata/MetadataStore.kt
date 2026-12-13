@@ -10,16 +10,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 
-/** Directory under AppFiles for sharded metadata (`metadata/00.json` …). */
+/** Legacy shard directory name — **migrator / T18 archive only**, not runtime. */
 const val METADATA_DIR = "metadata"
 
-/** Power of two — enough that each shard stays small (~50–80 KB at 2k tracks). */
+/** Legacy shard count — migrator only. */
 const val METADATA_SHARD_COUNT = 32
 
-/**
- * Stable shard for a trackKey (simple string hash, always in 0 until count).
- * Same key always hits the same file — no full-document parse on get().
- */
+/** Legacy shard path helper — migrator only; runtime never shards. */
 fun metadataShardName(trackKey: String, shardCount: Int = METADATA_SHARD_COUNT): String {
     var h = 0
     for (ch in trackKey) {
@@ -127,193 +124,76 @@ fun TrackMetadata.parsedForArtistList(): TrackMetadata? {
 }
 
 /**
- * Sharded track metadata: **one small JSON per hash bucket**, never the whole
- * library in one parse. [get]/[put] only touch a single shard.
+ * Track metadata store — **SQL only** (`track_metadata` via rusqlite).
+ * No shard/JSON runtime path (hard cutover 2026-12-13).
  *
- * Playback loads audio first ([AppCoordinator.playAt] → player.load), then looks up
- * this store — browse UI can still [get] cheaply per key without a 1.8 MB parse.
+ * [db] defaults to the process-wide [com.slotify.app.db.SlotifyDb.sharedDb];
+ * tests pass a temp-file handle via [com.slotify.app.db.SlotifyDb.openDatabase].
  */
 class MetadataStore(
-    private val readShard: (name: String) -> String?,
-    private val writeShard: (name: String, content: String) -> Unit,
+    private val db: () -> com.slotify.app.db.OperationalDb = {
+        com.slotify.app.db.SlotifyDb.sharedDb()
+    },
     private val now: () -> Long,
-    private val shardCount: Int = METADATA_SHARD_COUNT,
 ) {
     private val json = AppJson
 
-    /**
-     * Serializes get/put/import so YouTube batch IO and Library UI reads
-     * never ConcurrentModification the shard maps.
-     */
-    private val lock = Any()
-
-    /** shard file name → parsed map (only shards touched this session). */
-    private val shardCache = mutableMapOf<String, MutableMap<String, TrackMetadata>>()
-
-    /**
-     * >0 while a bulk scan/import runs: [put] updates the in-memory shard,
-     * marks it dirty, and skips per-put disk + revision. [endBatch] writes
-     * dirty shards **outside** the lock and bumps revision once — otherwise
-     * every sidecar import recomputes Artists grouping on Main (ANR).
-     */
-    private var batchDepth = 0
-    private val dirtyShards = LinkedHashSet<String>()
-
     private val _revision = MutableStateFlow(0)
+    /** Bumped on every write so UI can re-read after analysis/import. */
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
-    /** Begin a multi-put batch (scan sidecar import, etc.). Pair with [endBatch]. */
-    fun beginBatch() {
-        synchronized(lock) { batchDepth++ }
-    }
-
-    /** End batch: flush dirty shards off-lock, then one revision bump. */
+    /** Batch hooks kept for call-site stability; SQL upserts are per-row (cheap). */
+    fun beginBatch() = Unit
     fun endBatch() {
-        val toWrite: List<Pair<String, String>>
-        val shouldBump: Boolean
-        synchronized(lock) {
-            if (batchDepth > 0) batchDepth--
-            toWrite = dirtyShards.mapNotNull { name ->
-                val map = shardCache[name] ?: return@mapNotNull null
-                name to json.encodeToString(
-                    MetadataDocument.serializer(),
-                    MetadataDocument(map),
-                )
-            }
-            dirtyShards.clear()
-            shouldBump = batchDepth == 0
-        }
-        // File IO **outside** lock — Main’s get() must never wait on writeShard.
-        for ((name, text) in toWrite) {
-            runCatching { writeShard(name, text) }
-        }
-        if (shouldBump) {
-            _revision.value = _revision.value + 1
-        }
+        _revision.value = _revision.value + 1
     }
 
-    /**
-     * Ensure [name] is in [shardCache]. Disk read + JSON decode run **outside**
-     * [lock] so Main’s get() never waits on a shard load (Library ANR).
-     */
-    private fun ensureShard(name: String): MutableMap<String, TrackMetadata> {
-        synchronized(lock) {
-            shardCache[name]?.let { return it }
-        }
-        val loaded = readShard(name)?.let { text ->
-            runCatching { json.decodeFromString<MetadataDocument>(text) }.getOrNull()?.tracks
-                ?.toMutableMap()
-        } ?: mutableMapOf()
-        synchronized(lock) {
-            // Another thread may have won the load — keep the first cache entry.
-            return shardCache.getOrPut(name) { loaded }
-        }
-    }
+    fun get(trackKey: String): TrackMetadata? = runCatching {
+        val payload = db().getTrackMetadataJson(trackKey) ?: return null
+        json.decodeFromString<TrackMetadata>(payload)
+    }.getOrNull()
 
-    private fun shardFor(trackKey: String): MutableMap<String, TrackMetadata> =
-        ensureShard(metadataShardName(trackKey, shardCount))
-
-    fun get(trackKey: String): TrackMetadata? =
-        ensureShard(metadataShardName(trackKey, shardCount))[trackKey]
-
-    /**
-     * Remove one key (supersession after folding into a canonical key).
-     * Disk write + revision follow the same rules as [put].
-     */
+    /** Remove one key; true if it existed. */
     fun delete(trackKey: String): Boolean {
-        val name = metadataShardName(trackKey, shardCount)
-        val map = ensureShard(name)
-        val removed: Boolean
-        synchronized(lock) {
-            removed = map.remove(trackKey) != null
-            if (removed && batchDepth > 0) dirtyShards.add(name)
-        }
-        if (removed && batchDepth == 0) {
-            val snapshot = synchronized(lock) { HashMap(map) }
-            val payload = json.encodeToString(
-                MetadataDocument.serializer(),
-                MetadataDocument(snapshot),
-            )
-            runCatching { writeShard(name, payload) }
-            _revision.value = _revision.value + 1
-        }
+        val removed = runCatching { db().deleteTrackMetadata(trackKey) }.getOrDefault(false)
+        if (removed) _revision.value = _revision.value + 1
         return removed
     }
 
-    /**
-     * Every track row across **all** shards (forces load of uncached shards).
-     * Used only by the one-shot key-upgrade pass — not by UI hot paths.
-     */
-    fun allEntries(): List<TrackMetadata> {
-        val out = ArrayList<TrackMetadata>()
-        for (i in 0 until shardCount) {
-            val name = "$METADATA_DIR/%02x.json".format(i)
-            out.addAll(ensureShard(name).values)
-        }
-        return out
-    }
+    /** Every metadata row (key-upgrade pass / diagnostics — not UI hot path). */
+    fun allEntries(): List<TrackMetadata> = runCatching {
+        val payload = db().listTrackMetadataJson()
+        json.decodeFromString<List<TrackMetadata>>(payload)
+    }.getOrDefault(emptyList())
 
-    /**
-     * Insert/update one row. Disk write and revision bump happen **outside**
-     * [lock] so UI `get()` never blocks on file IO (Android ANR).
-     * During [beginBatch]..[endBatch]: memory-only + dirty mark; one flush.
-     */
+    /** Upsert one row. */
     fun put(meta: TrackMetadata): TrackMetadata {
         val stored = meta.copy(
             fetchedAtEpochMs = if (meta.fetchedAtEpochMs > 0) meta.fetchedAtEpochMs else now(),
         )
-        val name = metadataShardName(stored.trackKey, shardCount)
-        val map = ensureShard(name)
-        val inBatch: Boolean
-        synchronized(lock) {
-            map[stored.trackKey] = stored
-            inBatch = batchDepth > 0
-            if (inBatch) dirtyShards.add(name)
-        }
-        if (!inBatch) {
-            // Encode from a snapshot outside the lock (shard maps can be large).
-            val snapshot = synchronized(lock) { HashMap(map) }
-            val payload = json.encodeToString(
-                MetadataDocument.serializer(),
-                MetadataDocument(snapshot),
-            )
-            runCatching { writeShard(name, payload) }
-            _revision.value = _revision.value + 1
-        }
+        runCatching { db().putTrackMetadataJson(json.encodeToString(stored)) }
+        // JSON-PATH SUPERSEDED by rusqlite track_metadata — remove after stable cutover (T18)
+        _revision.value = _revision.value + 1
         return stored
     }
 
+    /** FTS5 over title/artist/album/lyrics — matching track keys. */
+    fun search(query: String, limit: Int = 50): List<String> = runCatching {
+        db().searchTrackMetadata(query, limit.toLong())
+    }.getOrDefault(emptyList())
+
     fun clear() {
-        val empties: List<Pair<String, String>>
-        synchronized(lock) {
-            for (i in 0 until shardCount) {
-                val hex = "%02x".format(i)
-                shardCache["$METADATA_DIR/$hex.json"] = mutableMapOf()
+        runCatching {
+            val handle = db()
+            for (m in allEntries()) {
+                handle.deleteTrackMetadata(m.trackKey)
             }
-            empties = (0 until shardCount).map { i ->
-                val fileName = "$METADATA_DIR/%02x.json".format(i)
-                fileName to json.encodeToString(
-                    MetadataDocument.serializer(),
-                    MetadataDocument(),
-                )
-            }
-        }
-        for ((name, text) in empties) {
-            runCatching { writeShard(name, text) }
         }
         _revision.value = _revision.value + 1
     }
 
-    /**
-     * Number of tracks across **cached** shards only (tests / diagnostics).
-     * Does not force-load every shard.
-     */
-    fun cachedTrackCount(): Int = shardCache.values.sumOf { it.size }
+    fun cachedTrackCount(): Int = allEntries().size
 }
 
-/** Production store: sharded under `metadata/`. */
-fun appMetadataStore(): MetadataStore = MetadataStore(
-    readShard = { name -> AppFiles.readTextOrNull(name) },
-    writeShard = { name, content -> AppFiles.writeText(name, content) },
-    now = { nowEpochMs() },
-)
+/** Production store: process-wide SQL via [com.slotify.app.db.SlotifyDb]. */
+fun appMetadataStore(): MetadataStore = MetadataStore(now = { nowEpochMs() })

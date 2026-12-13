@@ -61,6 +61,56 @@ dependencies {
     implementation(project(":composeApp"))
 }
 
+// ── T8: cross-compile slotify-ffi → jniLibs/{arm64-v8a,x86_64}/libslotify_engine.so ──
+// Needs rustup targets aarch64-linux-android + x86_64-linux-android (engine/.cargo/config.toml
+// points at the NDK). Output is gitignored; regenerate before packaging an APK.
+val slotifyFfiBuildAndroid = tasks.register<Exec>("slotifyFfiBuildAndroid") {
+    group = "rust"
+    description = "cargo build -p slotify-ffi for Android ABIs (engine/target/*-android/)"
+    val cargo = file("${System.getProperty("user.home")}/.cargo/bin/cargo")
+    workingDir = rootProject.layout.projectDirectory.dir("engine").asFile
+    commandLine(
+        cargo.absolutePath, "build", "-p", "slotify-ffi",
+        "--target", "aarch64-linux-android",
+        "--target", "x86_64-linux-android",
+    )
+    inputs.files(
+        fileTree("${rootProject.projectDir}/engine/slotify-ffi/src"),
+        fileTree("${rootProject.projectDir}/engine/slotify-db/src"),
+        file("${rootProject.projectDir}/engine/slotify-ffi/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/slotify-db/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/.cargo/config.toml"),
+    )
+    outputs.files(
+        file("${rootProject.projectDir}/engine/target/aarch64-linux-android/debug/libslotify_engine.so"),
+        file("${rootProject.projectDir}/engine/target/x86_64-linux-android/debug/libslotify_engine.so"),
+    )
+}
+
+val slotifyFfiCopyAndroid = tasks.register<Copy>("slotifyFfiCopyAndroid") {
+    group = "rust"
+    description = "Copy Android libslotify_engine.so into androidApp jniLibs"
+    dependsOn(slotifyFfiBuildAndroid)
+    into(layout.projectDirectory.dir("src/main/jniLibs"))
+    from("${rootProject.projectDir}/engine/target/aarch64-linux-android/debug") {
+        include("libslotify_engine.so")
+        into("arm64-v8a")
+    }
+    from("${rootProject.projectDir}/engine/target/x86_64-linux-android/debug") {
+        include("libslotify_engine.so")
+        into("x86_64")
+    }
+}
+
+tasks.matching { it.name == "assembleDebug" || it.name == "slotifyApk" }.configureEach {
+    dependsOn(slotifyFfiCopyAndroid)
+}
+// AGP reads jniLibs/ here — declare the dependency explicitly (Gradle 9 validation).
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
+    dependsOn(slotifyFfiCopyAndroid)
+}
+
 // Convenience: copy the debug APK to `slotify.apk` at the repo root so
 // APK-sharing repos always publish the same filename.
 tasks.register("slotifyApk") {

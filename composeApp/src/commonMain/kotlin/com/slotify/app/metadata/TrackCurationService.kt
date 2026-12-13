@@ -615,6 +615,8 @@ class TrackCurationService(
         albumSearchTrackKey = null
     }
 
+    fun albumSearchActive(): Boolean = albumSearchJob?.isActive == true
+
     fun clearIdleAlbumSearchStatus() {
         if (albumSearchJob?.isActive != true) {
             _albumSearchStatus.value = null

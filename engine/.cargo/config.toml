@@ -1,0 +1,14 @@
+# Cross-compile slotify-ffi for Android (NDK 28.2, minSdk 26).
+# Used by `cargo build -p slotify-ffi --target <triple>` from engine/.
+[target.aarch64-linux-android]
+linker = "/home/owner/tools/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+
+[target.x86_64-linux-android]
+linker = "/home/owner/tools/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android26-clang"
+
+# cc-rs (libsqlite3-sys / rusqlite bundled) resolves the cross compiler by these names.
+[env]
+CC_aarch64_linux_android = "/home/owner/tools/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+AR_aarch64_linux_android = "/home/owner/tools/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+CC_x86_64_linux_android = "/home/owner/tools/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android26-clang"
+AR_x86_64_linux_android = "/home/owner/tools/android-sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
