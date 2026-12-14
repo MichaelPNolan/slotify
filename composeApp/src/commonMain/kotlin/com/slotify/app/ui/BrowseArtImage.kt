@@ -37,7 +37,7 @@ import kotlinx.coroutines.withContext
  * too or BrowseArtImage silently shows the placeholder.
  */
 private const val BROWSE_ART_USER_AGENT =
-    "Slotify/0.6.1 (local music player; browse art)"
+    "Slotify/0.6.2 (local music player; browse art)"
 
 /** Small LRU for browse-row bitmaps (artist/album thumbs). Guarded — load runs on IO. */
 private val browseBitmapCacheLock = Any()

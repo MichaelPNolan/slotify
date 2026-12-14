@@ -417,7 +417,7 @@ class WikipediaMetadataProvider(
     companion object {
         const val BASE = "https://en.wikipedia.org"
         const val COMMONS_BASE = "https://commons.wikimedia.org"
-        const val USER_AGENT = "Slotify/0.6.1 (local music player; metadata)"
+        const val USER_AGENT = "Slotify/0.6.2 (local music player; metadata)"
         const val MIN_IMAGE_WIDTH = 100
 
         /** Commons spider lane — separate host from [WikipediaHostLimiter]. */
