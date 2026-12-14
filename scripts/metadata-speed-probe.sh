@@ -2,7 +2,7 @@
 # Probe metadata sources for speed / health. Safe: read-only GETs.
 # Usage: ./scripts/metadata-speed-probe.sh
 set -euo pipefail
-UA='Slotify/0.5.3 (local metadata speed probe)'
+UA='Slotify/0.6.0 (local metadata speed probe)'
 probe() {
   local name="$1"; shift
   local out

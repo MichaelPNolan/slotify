@@ -36,7 +36,7 @@ class AlbumMetaCoordinator(
 
     private val albumCreditsFetcher = AlbumCreditsFetcher(
         http = MetadataHttpClient(
-            userAgent = "Slotify/0.5.3 (local music player; album credits)",
+            userAgent = "Slotify/0.6.0 (local music player; album credits)",
             timeoutMs = 8_000,
             maxRetries = 1,
         ),

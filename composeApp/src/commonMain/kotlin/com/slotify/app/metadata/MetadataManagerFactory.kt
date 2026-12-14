@@ -22,7 +22,7 @@ fun createMetadataManager(
     keys: () -> MetadataManager.SourceKeys,
 ): MetadataManager {
     val http = MetadataHttpClient(
-        userAgent = "Slotify/0.5.3 (local music player; metadata speed-tuned)",
+        userAgent = "Slotify/0.6.0 (local music player; metadata speed-tuned)",
         timeoutMs = 5_000,
         maxRetries = 1,
     )
@@ -65,7 +65,7 @@ class ArtistBrowseClients(
     keys: () -> MetadataManager.SourceKeys,
 ) {
     private val http = MetadataHttpClient(
-        userAgent = "Slotify/0.5.3 (local music player; artist browse)",
+        userAgent = "Slotify/0.6.0 (local music player; artist browse)",
         timeoutMs = 5_000,
         maxRetries = 1,
     )

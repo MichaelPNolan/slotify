@@ -3,19 +3,19 @@
 Read this (plus `README.md` setup) before continuing on a new machine.
 Source of truth for long-lived notes: project memory under MiMoCode’s data dir; a full portable snapshot is in-repo under **`memory/`** (restore steps in `memory/README.md`); this file is the **in-repo** distilled catch-up so a fresh clone is enough.
 
-**Branch / release line:** **`0.5.3`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git` (`origin/0.5.1` until `0.5.2` is pushed). Older lines: `0.5.1`, `0.5.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
+**Branch / release line:** **`0.6.0`** (checked out here). Remote: `https://github.com/MichaelPNolan/slotify.git`. Older lines: `0.5.3`, `0.5.1`, `0.5.0`, `0.4.3`, `0.4.2`, `0.4.1`, `0.4.0`, `0.3.9`, `0.3.8`, `0.3.7`, `0.3.6`, `0.3.5`, `0.3.4`, `0.3.3`, `0.3.2`, `0.3.1`, `0.3.0`, `0.2.3`, `0.2.2`, `0.2.1`, `0.2.0`, `0.1.5`, `0.1.4`, `0.1.3`, `0.1.2`, `0.0.3`, `main`. Do not re-init git or force-push unless the user asks.
 
-**`VERSION` file:** `0.5.3` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
+**`VERSION` file:** `0.6.0` — keep it in step with the branch when cutting a new line (never leave `VERSION` behind the branch).
 
 ---
 
-## Catch-up on this station (branch `0.5.3`)
+## Catch-up on this station (branch `0.6.0`)
 
 This host **already has the repo**. No re-clone:
 
 ```bash
 cd <slotify>
-git status -sb          # expect: ## 0.5.3
+git status -sb          # expect: ## 0.6.0
 git pull --ff-only      # only if behind
 git log --oneline -8
 source env.sh           # JAVA_HOME must match THIS machine — confirm $JAVA_HOME/bin/java exists
@@ -29,7 +29,7 @@ source "$HOME/.cargo/env"   # cargo for slotifyFfiBuild / Android .so (if rustup
 
 **Workstation move + first Android redesign smoke (2026-12-13):** T1–T16 + **T18** of the redesign series are **done**; **T17 irrelevant** (user). **Redesign series complete** for the planned T-list. Restore MiMoCode project memory from in-repo **`memory/`** (`memory/README.md`); remaining work is authoritative in **`HANDOFF.md` → Redesign workstream**, not old session task IDs. Push after pull is **your job**.
 
-**Commits on `0.5.3` (local; up to date with `origin/0.5.3` after pull):** `0494c6f` Convert-or-Quit + title/album seed; **`e21b2f7`** SQL-only runtime, Android JNA/engine, UI responsiveness, album grouping; `b184c19` HANDOFF + portable memory; **`1693c40`** Sidecar restore one-shot (T16), desktop window geometry, library tab memory (other workstation — HANDOFF updated here after pull). **Uncommitted T18:** Convert/migrator/shard API removal + migration-JSON purge.
+**Cut `0.6.0` (2026-12-14):** cut from `0.5.3` tip `7ea6d43` after T18 (convert/migrators/shard API removed; relational MetaPlay; migration-JSON purge) plus mode-toast replace, MetaPlay dynamics label, delete-marked SQL row removal, MetaPlay album rows, Artists browse cache, `artistLocked`, graceful outbox + WAL flush. **Post-cut on `0.5.3` (pushed):** `ed6b704` T18; `7ea6d43` UX + flush batch.
 
 ### Android first test since redesign (2026-12-13) — what landed
 
@@ -66,7 +66,8 @@ Device smoke after hard cutover. **Convert + engine path + JNA work on phone**; 
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut:** T14/T15 sidecar outbox + Settings backup; **`0494c6f`** Convert-or-Quit + title/album seed from `local_tracks`; **`e21b2f7`** Android first redesign smoke (engine convert, JNA AAR+verify, SQL-only sidecar reads, Main-thread/ANR fixes, artist ⋮, compact album header, Wikipedia priority lane, album case-merge); **`1693c40`** T16 Settings restore one-shot + desktop window geometry + library tab memory. Green: `cargo`, `desktopTest`, `verifyAndroidNatives`. **T18:** Convert gate + migrators + shard API removed; migration JSON purged at startup. **T17 irrelevant.**
+- **`0.6.0`** — cut from `0.5.3` (`7ea6d43`) after T18 (Convert/migrator/shard API deleted; migration JSON purged at startup; relational MetaPlay v3), mode-toast replace-on-new, MetaPlay dynamics `sessionLabel`, delete-marked SQL row delete, MetaPlay `Artist · Album` rows, Artists browse cache in AppCoordinator, `artistLocked` single-credit store, graceful sidecar-outbox drain + `flush()` WAL checkpoint. Green at cut: `cargo` 16/16, `desktopTest`, `compileAndroidMain`.
+- **`0.5.3`** — cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut:** T14/T15 sidecar outbox + Settings backup; **`0494c6f`** Convert-or-Quit + title/album seed from `local_tracks`; **`e21b2f7`** Android first redesign smoke (engine convert, JNA AAR+verify, SQL-only sidecar reads, Main-thread/ANR fixes, artist ⋮, compact album header, Wikipedia priority lane, album case-merge); **`1693c40`** T16 Settings restore one-shot + desktop window geometry + library tab memory; **`ed6b704`** T18 convert/migrator removal + relational MetaPlay; **`7ea6d43`** mode toasts / MetaPlay UX / artist lock / browse cache / shutdown flush. Green: `cargo`, `desktopTest`, `verifyAndroidNatives`. **Cut as `0.6.0`.**
 - **`0.5.2`** — cut from the `0.5.1` tip (`4ec32fc`) after redesign T1/T4 extractions (`TrackPanelService` in `metadata/`, `PlaybackFailureService`), **AppState → AppCoordinator** rename, and **dynamic balancing → `loudness/`** (`DynamicBalancing` + `DynamicBalancingAndroid`/`Linux`; `setVolume` stays master-only). User-verified on Linux; `desktopTest` + `compileAndroidMain` green. `env.sh` JAVA_HOME fixed for this host (`jdk-21.0.13+9`). **Post-cut on 0.5.2:** redesign T7–T12 rusqlite engine + repositories + cutover (see 0.5.3).
 - **`0.5.1`** — cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
 - **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
@@ -344,7 +345,7 @@ adb logcat -s SlotifyDyn:I
 
 - Original authoring host: Manjaro x86_64, KDE Wayland; Floorp; ffmpeg n9.0.1; yt-dlp 2026.08.19; VLC 3.0.23.
 - Previous host (CachyOS): yt-dlp 2026.08.19, ffmpeg n9.0.2, libvlc 3.0.23 + `vlc-plugins-base`. JDK 21 at `~/tools/jdk-21.0.13+9`; Android SDK at `~/tools/android-sdk` with `platforms;android-37.0` + `build-tools;35.0.0`.
-- This host (re-measured 2026-12-12, workstation move onto `0.5.1`): **KDE KWin Wayland**. JDK **`~/tools/jdk-21.0.13+9`** (Temurin 21.0.13+9) — `env.sh` was committed with `jdk-21.0.13.1+2` from another machine and **does not exist here**; fixed in the worktree. Always confirm `$JAVA_HOME/bin/java` exists after a station switch. Android SDK `~/tools/android-sdk` with `platforms;android-37.0`. Branch **`0.5.3`**. APK ~66MB (yt-dlp/ffmpeg natives) — **rebuild after pull**; last on-disk APK may predate tip.
+- This host (re-measured 2026-12-14): **KDE KWin Wayland**. JDK **`~/tools/jdk-21.0.13.1+2`** (`env.sh` probes `+2` then `+9`). Always confirm `$JAVA_HOME/bin/java` exists after a station switch. Android SDK `~/tools/android-sdk` with `platforms;android-37.0`. Branch **`0.6.0`**. APK ~66MB (yt-dlp/ffmpeg natives) — **rebuild after pull**; last on-disk APK may predate tip.
 - Library: `/home/owner/Music` (~98 files post-whitelist on original host; 40 `.m4a` excluded by design). Android default root `/sdcard/Music` (single path — do not also add `/storage/emulated/0/Music` or files double-count before canonicalization).
 
 Do **not** commit: `spotify-app.txt`, `~/.local/share/slotify/*` / Android `filesDir` JSON, cookies, Client IDs in notes if avoidable (Client ID in Settings is public-ish for PKCE but still machine state). The **shared debug keystore** (`androidApp/signing/debug.keystore`, passwords in `androidApp/build.gradle.kts`) **is committed on purpose** (user 2026-11-28, repo private) so all workstations sign identically — **rotate it before the repo ever goes public**. Do **not** commit a **release** keystore without asking.
