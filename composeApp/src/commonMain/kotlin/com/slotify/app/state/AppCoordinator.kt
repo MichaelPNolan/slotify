@@ -197,6 +197,20 @@ class AppCoordinator(
      */
     var onQuitRequest: (() -> Unit)? = null
 
+    /**
+     * In-app quit (close icon → confirm). Prefers [onQuitRequest] (wired by
+     * the entry point to graceful shutdown + hard exit); falls back to
+     * [beginGracefulShutdown] with no hard exit so the drain still runs.
+     */
+    fun requestQuit() {
+        val hook = onQuitRequest
+        if (hook != null) {
+            hook()
+        } else {
+            beginGracefulShutdown(onExit = {})
+        }
+    }
+
     /** Status line for Settings → full sidecar backup (null = never run this session). */
     private val _sidecarBackupStatus = MutableStateFlow<String?>(null)
     val sidecarBackupStatus: StateFlow<String?> = _sidecarBackupStatus.asStateFlow()
@@ -2899,6 +2913,16 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 _shutdownMessage.value = "Saving database…"
                 withContext(Dispatchers.IO) {
                     runCatching { com.slotify.app.db.SlotifyDb.sharedDb().flush() }
+                }
+
+                // Shrink oversized browse_art thumbs (Android pass; desktop no-op).
+                _shutdownMessage.value = "Compressing browse art…"
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.slotify.app.metadata.compressBrowseArtDirectory(
+                            timeBudgetMs = 4_000L,
+                        )
+                    }
                 }
 
                 withContext(Dispatchers.Default) {

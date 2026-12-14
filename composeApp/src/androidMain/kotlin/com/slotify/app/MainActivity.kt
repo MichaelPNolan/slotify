@@ -133,6 +133,10 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val state = rememberAppCoordinator()
+            // Close icon → confirm → graceful drain → finish (not process kill).
+            state.onQuitRequest = {
+                state.beginGracefulShutdown { finish() }
+            }
             App(state = state)
         }
     }

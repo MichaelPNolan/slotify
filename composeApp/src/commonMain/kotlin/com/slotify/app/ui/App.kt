@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -22,7 +25,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,6 +63,7 @@ private val SlotifyColors = darkColorScheme(
 /**
  * Root composable.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun App(state: AppCoordinator) {
     val ui by state.ui.collectAsState()
@@ -69,6 +76,8 @@ fun App(state: AppCoordinator) {
 
     // Graceful close (T4): status while batch jobs drain before exit.
     val shutdownMessage by state.shutdownMessage.collectAsState()
+    // Close icon → “are you sure” gate before requestQuit / graceful drain.
+    var showQuitConfirm by remember { mutableStateOf(false) }
 
     // ── Desktop cold-start gate (user 2026-12-06) — DO NOT CHANGE without
     // express permission. Splash holds until BOTH storesReady AND a ≥2s floor.
@@ -132,6 +141,22 @@ fun App(state: AppCoordinator) {
                     Scaffold(
                         modifier = Modifier.fillMaxSize(),
                         snackbarHost = { SnackbarHost(snackbarHostState) },
+                        topBar = {
+                            TopAppBar(
+                                title = {},
+                                actions = {
+                                    IconButton(
+                                        onClick = { showQuitConfirm = true },
+                                        enabled = shutdownMessage == null,
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Close,
+                                            contentDescription = "Quit",
+                                        )
+                                    }
+                                },
+                            )
+                        },
                 bottomBar = {
                     Column {
                         PlayerBar(state)
@@ -201,6 +226,31 @@ fun App(state: AppCoordinator) {
                                 state.updateSettings { it.copy(disclaimerAccepted = true) }
                             }
                         })
+                    }
+                    if (showQuitConfirm) {
+                        AlertDialog(
+                            onDismissRequest = { showQuitConfirm = false },
+                            title = { Text("Quit Slotify?") },
+                            text = {
+                                Text(
+                                    "Background work will finish and data will be saved " +
+                                        "before the app closes.",
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(
+                                    onClick = {
+                                        showQuitConfirm = false
+                                        state.requestQuit()
+                                    },
+                                ) { Text("Quit") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showQuitConfirm = false }) {
+                                    Text("Cancel")
+                                }
+                            },
+                        )
                     }
                     val pendingPick by state.pendingResetPick.collectAsState()
                     pendingPick?.let {

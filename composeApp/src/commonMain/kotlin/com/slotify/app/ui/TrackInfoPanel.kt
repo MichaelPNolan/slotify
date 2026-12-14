@@ -1,6 +1,8 @@
 package com.slotify.app.ui
 
 import com.slotify.app.metadata.TrackMetadata
+import com.slotify.app.metadata.allAlbumBans
+import com.slotify.app.metadata.isAlbumBanned
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -184,17 +186,38 @@ fun TrackInfoPanel(
                     if (dragAmount > 24f) onClose()
                 }
             }
-            .padding(8.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        // Thin header: “Track info” + folder path of the matched file.
+        val folderPath = localPath?.let { p ->
+            p.removePrefix("content://").substringBeforeLast('/', "")
+        }.orEmpty()
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Text(
-                text = "Track info",
-                style = MaterialTheme.typography.titleSmall,
-                fontSize = 13.sp,
+                text = if (folderPath.isEmpty()) {
+                    "Track info"
+                } else {
+                    "Track info  ·  $folderPath"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            IconButton(onClick = onClose, modifier = Modifier.width(32.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Close track info")
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Close track info",
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
         if (batchStatus != null) {
@@ -256,9 +279,9 @@ fun TrackInfoPanel(
                                 maxLines = 2,
                                 modifier = Modifier.padding(bottom = 1.dp),
                             )
-                        meta.albumRejected ->
+                        meta.album.isBlank() && meta.allAlbumBans().isNotEmpty() ->
                             Text(
-                                text = "Album rejected",
+                                text = "Album name rejected — search keeps looking",
                                 style = MaterialTheme.typography.bodySmall,
                                 fontSize = 10.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -425,7 +448,12 @@ private fun TrackInfoActionsMenu(
                 },
             )
         }
-        if (meta.album.isNotBlank() && !meta.albumRejected) {
+        // Reject = ban list (track_album_rejects / albumRejectedNames), not a
+        // status flag. Lock needs a real non-banned name; search runs while
+        // there is no acceptable display name yet.
+        val albumName = meta.album.trim()
+        val albumUsable = albumName.isNotEmpty() && !meta.isAlbumBanned(albumName)
+        if (meta.albumLocked || albumUsable) {
             DropdownMenuItem(
                 text = {
                     Text(
@@ -438,6 +466,8 @@ private fun TrackInfoActionsMenu(
                     state.toggleAlbumLock(row)
                 },
             )
+        }
+        if (albumUsable) {
             DropdownMenuItem(
                 text = { Text("Reject album", fontSize = 13.sp) },
                 onClick = {
@@ -446,14 +476,15 @@ private fun TrackInfoActionsMenu(
                 },
             )
         }
-        if (!meta.albumLocked && (meta.albumRejected || meta.album.isBlank())) {
+        if (!meta.albumLocked && !albumUsable) {
             val searching = albumSearchStatus?.startsWith("Album search") == true
+            val hasBans = meta.allAlbumBans().isNotEmpty()
             DropdownMenuItem(
                 text = {
                     Text(
                         when {
                             searching -> "Searching…"
-                            meta.albumRejected -> "Search album"
+                            hasBans -> "Search album"
                             else -> "Find album"
                         },
                         fontSize = 13.sp,

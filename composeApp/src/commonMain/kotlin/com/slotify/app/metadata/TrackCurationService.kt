@@ -606,8 +606,10 @@ class TrackCurationService(
             emit("Album locked — “${meta.album}”")
             return
         }
-        // Need a search when rejected, or when no album name yet.
-        if (!meta.albumRejected && meta.album.isNotBlank()) {
+        // Need a search when there is no *acceptable* display name yet
+        // (blank, or the current text is on the reject ban list).
+        val current = meta.album.trim()
+        if (current.isNotEmpty() && !meta.isAlbumBanned(current)) {
             _albumSearchStatus.value = null
             emit("Album already set: ${meta.album}")
             return
@@ -715,8 +717,8 @@ class TrackCurationService(
                         "Thai track — set a Thai Music Timeline API key in Settings to find the album"
                     isThai ->
                         "No album from Thai Music Timeline — try Edit album"
-                    meta.albumRejected ->
-                        "No usable album from Last.fm · Deezer · MusicBrainz · LRCLIB — still rejected"
+                    meta.allAlbumBans().isNotEmpty() ->
+                        "No usable album from Last.fm · Deezer · MusicBrainz · LRCLIB — rejected names skipped"
                     else ->
                         "No album from Last.fm · Deezer · MusicBrainz · LRCLIB — try Edit album"
                 },
@@ -790,10 +792,22 @@ class TrackCurationService(
         scope.launch(Dispatchers.IO) {
             val meta = host.getMeta(row) ?: TrackMetadata(trackKey = host.storageKey(row))
             // Manual edit keeps an existing lock; a new name starts unlocked
-            // until the user presses Lock album.
+            // until the user presses Lock album. Reject stays a ban list —
+            // only unban the name being set; other rejected names remain.
+            val remainingNames = meta.albumRejectedNames.filterNot {
+                it.equals(cleaned, ignoreCase = true)
+            }
+            val remainingSingle = if (meta.albumRejectedName.equals(cleaned, ignoreCase = true)) {
+                null
+            } else {
+                meta.albumRejectedName
+            }
             val next = meta.copy(
                 album = cleaned,
-                albumRejected = false,
+                albumRejectedName = remainingSingle,
+                albumRejectedNames = remainingNames,
+                // Derived sidecar flag only — never a search stop signal.
+                albumRejected = (remainingNames + listOfNotNull(remainingSingle)).isNotEmpty(),
                 fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
             )
             host.putMeta(row, next)

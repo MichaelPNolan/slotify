@@ -67,6 +67,7 @@ fun importLocalBrowseArt(key: String, bytes: ByteArray): String? {
     return runCatching {
         file.parentFile?.mkdirs()
         file.writeBytes(bytes)
+        runCatching { com.slotify.app.metadata.compressBrowseArtImage(file) }
         "file://${file.absolutePath}"
     }.getOrNull()
 }
@@ -100,6 +101,10 @@ suspend fun loadBrowseBitmap(url: String): ImageBitmap? {
                         if (raw.isNotEmpty()) {
                             file.parentFile?.mkdirs()
                             file.writeBytes(raw)
+                            // Keep new downloads ≤50KB (Android; desktop no-op).
+                            runCatching {
+                                com.slotify.app.metadata.compressBrowseArtImage(file)
+                            }
                         }
                     }
                 }.getOrNull()

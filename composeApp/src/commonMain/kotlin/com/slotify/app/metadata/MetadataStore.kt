@@ -49,11 +49,16 @@ data class TrackMetadata(
     val artworkUrl: String? = null,
     /** Provider that supplied [artworkUrl] (e.g. "coverartarchive", "itunes"). */
     val artworkProvider: String? = null,
-    /** User rejected the album name — never display or query with it again. */
+    /**
+     * User rejected the album name — never display or query with it again.
+     * **Legacy derived flag only** (sidecar format 2). SQL has no boolean —
+     * rejects live in `track_album_rejects`. Search must use [isAlbumBanned]
+     * / [allAlbumBans], never this flag as a stop signal.
+     */
     val albumRejected: Boolean = false,
     /**
-     * The title the user rejected (kept after [albumRejected] clears the
-     * display name) so a later search cannot accept the same name twice.
+     * The title the user rejected (kept after the display name clears)
+     * so a later search cannot accept the same name twice.
      * Prefer [albumRejectedNames] when checking bans — multiple FPs are stored there.
      */
     val albumRejectedName: String? = null,

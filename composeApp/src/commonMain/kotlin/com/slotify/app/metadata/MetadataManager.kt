@@ -124,6 +124,9 @@ class MetadataManager(
                 val src = MetadataSource.fromId(st.id) ?: return@filter true
                 sourceHasKey(src, k.lastfmApiKey, k.discogsToken, k.thaimusApiKey)
             }
+            // Lyrics only come from LRCLIB — run it first when asked so the
+            // enrich credit budget is not burned on art/genre sources first.
+            .sortedBy { st -> if (query.wantLyrics && st.id == MetadataSource.LRCLIB.id) 0 else 1 }
         val hits = mutableListOf<ProviderFetch>()
         for (state in ordered) {
             val provider = providers[state.id] ?: continue
@@ -192,7 +195,6 @@ class MetadataManager(
             val artist = knownArtistName(base.artist) ?: fields.artist.ifEmpty { base.artist }
             val album = when {
                 base.albumLocked -> base.album
-                base.albumRejected -> base.album
                 base.album.isNotBlank() -> base.album
                 else -> fields.album
             }
