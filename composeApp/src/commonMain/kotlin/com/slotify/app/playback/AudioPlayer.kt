@@ -77,10 +77,10 @@ interface AudioPlayer {
     val dynamicsStatus: StateFlow<String>
 
     /**
-     * Live gain reduction 0f..1f for the volume-row bar — how far the monitored
-     * peak sits past the limiter threshold, converted to attenuation at the
-     * limiter ratio (REDUCTION_METER_FULL_DB = full bar). Desktop RUST:
-     * combined GR from the slotify_dynamic_processor plugin.
+     * Live gain reduction 0f..1f for the volume-row bar.
+     * **Android PLATFORM:** always 0 (no Visualizer / no `RECORD_AUDIO`).
+     * **Android RUST / desktop RUST:** combined GR from `slotify_dynamic_processor`.
+     * Desktop PLATFORM: 0 (VLC compressor has no app-facing GR).
      */
     val reductionMeter: StateFlow<Float>
 

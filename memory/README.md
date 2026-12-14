@@ -41,7 +41,7 @@ cp -a "$SLOTIFY/memory/global/MEMORY.md" "$MEM/global/MEMORY.md"
 # cp -a "$SLOTIFY/memory/sessions/$SID/." "$MEM/sessions/$SID/"
 ```
 
-Then start MiMoCode from the project root. **Remaining work is `HANDOFF.md` → “Redesign workstream”** — **T1–T15 DONE; next = T16** (rebuild DB from sidecars) → T17 benchmarks → T18 delete obsolete JSON. Session-local task IDs from the old machine do not transfer — recreate from that table.
+Then start MiMoCode from the project root. **Status (HANDOFF 2026-12-14, branch `0.6.2`):** redesign **T1–T18 DONE** (closed). **Current phase: Rust audio processing** with custom **`slotify-dynamic-processor`** / `slotify_dynamics` — works on **Linux/VLC** (user-verified; do not break). **Plan:** (1) Linux verify build + operational JSONs gone + VLC plugin still works; (2) **optional Android Rust mode** — default stays MediaPlayer + DynamicsProcessing; enabling Rust switches to Media3 ExoPlayer + `AudioProcessor` → existing `sdp_*` (**same plugin, different linking, no plugin edits**); GR from Rust (no mic for metering). **Proposal:** `reports/2026-12-14-rust-dynamics-android-optional.md`. Obsolete planning docs deleted (`plans/2026-11-27-loudness-balance.md`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Session-local task IDs from older machines do not transfer.
 
 ## What is new since 2026-12-13 (this host: `38612d39-…`)
 

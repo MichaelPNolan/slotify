@@ -17,7 +17,7 @@ expect fun usesAndroidDynamicsEngine(): Boolean
 
 /**
  * Push [engine] ([DYNAMICS_ENGINE_PLATFORM] / [DYNAMICS_ENGINE_RUST]) to the
- * desktop host (VLC filter selection). Android: no-op until the ExoPlayer path.
+ * platform host (desktop VLC filter selection; Android player router swap).
  */
 expect fun notifyDynamicsEngine(engine: String)
 

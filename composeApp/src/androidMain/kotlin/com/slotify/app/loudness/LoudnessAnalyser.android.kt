@@ -13,7 +13,8 @@ actual fun supportsLoudnessBalance(): Boolean = Build.VERSION.SDK_INT >= 28
 actual fun usesAndroidDynamicsEngine(): Boolean = true
 
 actual fun notifyDynamicsEngine(engine: String) {
-    // Android RUST host (ExoPlayer AudioProcessor) is a later phase.
+    // Phase 3: drive AndroidPlayerRouter swap (PLATFORM MediaPlayer ↔ RUST ExoPlayer).
+    com.slotify.app.playback.AndroidPlayerBackend.applyEngine(engine)
 }
 
 actual fun desktopDynamicsGainReductionDb(): Float = 0f

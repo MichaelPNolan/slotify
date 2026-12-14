@@ -35,7 +35,16 @@ Rebuild the APK after any pull — an old APK is stale.
 
 ## Phase
 
-**Rust DSP hardening + Wikipedia artist browse.** Redesign T1–T18 is done (T17 irrelevant). Large SD-card library (`/storage/<uuid>/…`) smoke-tested. User-verified desktop RUST dynamics on stereo opus 48kHz (makeup/limit audible, GR meter readable). No open task list.
+**Redesign T1–T18 is done** — that workstream is closed. **Current phase (user 2026-12-14): Rust audio processing** via the custom **`slotify-dynamic-processor`** / `slotify_dynamics` plugin.
+
+**How the plugin is hosted today:** Linux desktop = VLC audio-filter (`vlc/slotify_dynamics.c` + `libslotify_dynamic_processor.so`). **User-verified** on stereo opus 48kHz (makeup/limit audible, GR meter readable). **Do not break this Linux/VLC path.**
+
+**Plan — in order:**
+
+1. **Linux verify on this host:** test-build desktop here; confirm operational JSONs are deleted (only `settings.json` + directory audio sidecars remain); Rust `slotify_dynamics` via VLC still works (`FILTER_OPEN`→`PROCESS`).
+2. **Android optional Rust mode (not a wholesale player replace):** keep **MediaPlayer + DynamicsProcessing as default/fallback**. When user enables **Rust Dynamic Balancing**, switch Android backend to **Media3 ExoPlayer** + custom `AudioProcessor` → existing `sdp_*` (same crate; **different linking only** — **no plugin edits**). True GR from Rust atomics (no `RECORD_AUDIO` for metering in Rust mode). Desktop/VLC unchanged. **Plan:** `reports/2026-12-14-rust-dynamics-android-optional.md` (revises Option C framing in `reports/2026-12-13-rust-audio-processing-proposal.md`). Research Media3 first inside that plan’s Phase 2.
+
+Obsolete planning docs removed 2026-12-14: `plans/2026-11-27-loudness-balance.md`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`.
 
 ## Recent commits (`0.6.2`)
 
@@ -53,8 +62,8 @@ Rebuild the APK after any pull — an old APK is stale.
 ## Hard rules (short)
 
 - **Push = user** unless they explicitly say push in-session. Never stage `BuildInfo.kt` / `.mimocode/**`.
-- **Rust DSP (`engine/slotify-dynamic-processor`):** mono/stereo only (reject ch>2). No heap in `sdp_process_*`. Audio `sdp_sync_global_params` is `try_lock` only. GR UI reads atomics (`sdp_gain_reduction_db` / `sdp_last_gain_reduction_db`).
-- **VLC attach:** `NativeDiscovery().discover()` **before** `VLC_PLUGIN_PATH` setenv + `libvlc_new`. RUST attach = `var_Set` on media-player + `:audio-filter=slotify_dynamics`. Plugin install: `make -C engine/slotify-dynamic-processor/vlc install` (includes `vlc-cache-gen`).
+- **Rust DSP (`engine/slotify-dynamic-processor`):** mono/stereo only (reject ch>2). No heap in `sdp_process_*`. Audio `sdp_sync_global_params` is `try_lock` only. GR UI reads atomics (`sdp_gain_reduction_db` / `sdp_last_gain_reduction_db`). **Do not change the plugin crate for Android** — Android = different linking + host code only; never regress the working Linux/VLC path.
+- **VLC attach (Linux — protect this):** `NativeDiscovery().discover()` **before** `VLC_PLUGIN_PATH` setenv + `libvlc_new`. RUST attach = `var_Set` on media-player + `:audio-filter=slotify_dynamics`. Plugin install: `make -C engine/slotify-dynamic-processor/vlc install` (includes `vlc-cache-gen`).
 - **Wikipedia artist bio/photo:** structured REST summary + media-list + Commons `imageinfo` only (no HTML scrape). Exact title first; never drop a bio for a photo-only score win. Per-source errors isolated in `fetchArtistLookup`.
 - **Sidecar reads:** scan enrich for **new files only** + Settings T16 restore. Not on play/UI hot paths.
 - **Loudness:** never from album/metadata views (ANR) — playback / explicit Analyse only.

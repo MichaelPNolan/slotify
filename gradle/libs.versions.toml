@@ -15,6 +15,7 @@ ytDlpAndroid = "2.0.2"
 ffmpegKitAudio = "8.1.9"
 gobley = "0.3.7"
 uniffi = "0.29.4"
+media3 = "1.5.1"
 
 [libraries]
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
@@ -36,6 +37,9 @@ androidx-activity-compose = { module = "androidx.activity:activity-compose", ver
 # Android yt-dlp (Chaquopy / Python 3.13) + ffmpeg for stream-copy remux. Desktop uses system yt-dlp — unchanged.
 yt-dlp-android = { module = "dev.ffmpegkit-maintained:yt-dlp-android", version.ref = "ytDlpAndroid" }
 ffmpeg-kit-audio = { module = "dev.ffmpegkit-maintained:ffmpeg-kit-audio", version.ref = "ffmpegKitAudio" }
+# Optional Android RUST dynamics host (Phase 2+): ExoPlayer + custom AudioProcessor.
+media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
+media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

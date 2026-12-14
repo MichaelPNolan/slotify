@@ -386,11 +386,12 @@ fun loudnessTargetPlaylistId(
  * “Analyse loudness” button instead of Neutral/Boost/Limiting text.
  *
  * Playing → remedy text; paused / not playing → the button (when balance is
- * supported and there is an active playlist to analyse).
+ * supported and there is an **analysable source**: open/active playlist **or**
+ * a live non-playlist session — album / artist / library).
  */
 fun showLoudnessAnalyseButton(
     isPlaying: Boolean,
-    hasActivePlaylist: Boolean,
+    hasAnalysableSource: Boolean,
     loudnessSupported: Boolean,
 ): Boolean =
-    loudnessSupported && hasActivePlaylist && !isPlaying
+    loudnessSupported && hasAnalysableSource && !isPlaying

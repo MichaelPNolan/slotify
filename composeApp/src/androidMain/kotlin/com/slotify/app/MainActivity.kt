@@ -295,12 +295,7 @@ class MainActivity : ComponentActivity() {
         if (ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED) {
             permissionLauncher.launch(permission)
         }
-        // Visualizer metering for the loudness limiter bar (playback session).
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        // No RECORD_AUDIO — GR metering is Rust/ExoPlayer only (never Visualizer).
     }
 
     /** Media notification (lock-screen controls) needs this grant on API 33+. */

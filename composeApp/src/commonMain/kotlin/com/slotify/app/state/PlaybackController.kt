@@ -82,6 +82,7 @@ class PlaybackController(
         val healMissingMatches: (playlistId: String?) -> Unit,
         val applyLoudnessToPlayer: (path: String) -> Unit,
         val recomputeSessionLoudnessMean: suspend () -> Unit,
+        val recomputeActivePlaylistMean: () -> Unit,
         val playlistMeanLufs: (id: String) -> Double?,
         val onModeSaved: () -> Unit,
     )
@@ -749,22 +750,21 @@ class PlaybackController(
 
     /**
      * Queue loudness prep worker: keep filling the next [RADIO_LOOKAHEAD] tracks
-     * with loudness (then light metadata). Runs for **Radio** and for an
-     * **active playlist** (linear/shuffle) — same window policy.
+     * with loudness (then light metadata). Runs for **Radio**, an **active
+     * playlist**, and any **live queue session** (album / artist / library
+     * window) so Up Next chips + corrections work outside Radio too.
      *
      * Policy: one bad file → count and **move to the next file immediately**;
      * after [RADIO_MAX_PATH_FAILS] hard-skip that path only. Never abort the
      * window; the watchdog restarts this job if it dies or stalls.
      */
     private fun kickRadioLookahead() {
-        val playlistActive = _activePlaylistId.value != null
-        if (!_isRadioMode.value && !playlistActive) return
         if (!supportsLoudnessBalance()) return
         if (radioLookaheadJob?.isActive == true) return
         // IO: FFmpeg decode + loudness persist must never share Main
         // (or starve Default while the player/UI need CPU).
         radioLookaheadJob = scope.launch(Dispatchers.IO) {
-            while (isActive && (_isRadioMode.value || _activePlaylistId.value != null)) {
+            while (isActive && loudnessLookaheadSessionActive()) {
                 try {
                     // Upcoming only — never analyse the playing track first
                     // (play must not wait on ffmpeg). Each next song has a full
@@ -789,7 +789,7 @@ class PlaybackController(
                     }
 
                     // Status line only for Radio (VolumeControl gates on isRadio);
-                    // playlist play analyses silently — chips appear via revision.
+                    // playlist / album / artist play analyses silently — chips via revision.
                     fun setStatus(s: String?) {
                         if (_isRadioMode.value) _radioLoudnessStatus.value = s
                     }
@@ -808,7 +808,7 @@ class PlaybackController(
 
                     var progressed = false
                     for (path in todo) {
-                        if ((!_isRadioMode.value && _activePlaylistId.value == null) || !isActive) break
+                        if (!loudnessLookaheadSessionActive() || !isActive) break
                         if (path in radioSkipPaths) continue
                         if (host.loudnessStore.track(path) != null) continue
 
@@ -829,6 +829,9 @@ class PlaybackController(
                         val stored = runCatching {
                             host.loudnessStore.putTrack(path, r)
                             runCatching { host.fingerprintsStore.ensure(path) }
+                            // Partial means: incomplete playlist / session profile
+                            // must pick up each new chip (like Radio).
+                            host.recomputeActivePlaylistMean()
                             host.recomputeSessionLoudnessMean()
                         }.isSuccess
                         if (stored) {
@@ -848,7 +851,7 @@ class PlaybackController(
                         delay(LOUDNESS_ANALYSE_GAP_MS)
                     }
 
-                    if (!_isRadioMode.value && _activePlaylistId.value == null) break
+                    if (!loudnessLookaheadSessionActive()) break
 
                     // Loudness window full → fill one missing metadata row per idle tick.
                     if (!progressed && todo.all { host.loudnessStore.track(it) != null || it in radioSkipPaths }) {
@@ -866,12 +869,21 @@ class PlaybackController(
                     delay(RADIO_LOOKAHEAD_RETRY_MS)
                 }
             }
-            if (!_isRadioMode.value) {
+            if (!loudnessLookaheadSessionActive()) {
                 _radioLoudnessStatus.value = null
                 _radioLookaheadPaths.value = emptySet()
             }
         }
     }
+
+    /**
+     * True while a loudness-lookahead session is live: Radio, active playlist,
+     * or any materialized queue with now-playing (album / artist / library).
+     */
+    fun loudnessLookaheadSessionActive(): Boolean =
+        _isRadioMode.value ||
+            _activePlaylistId.value != null ||
+            (_nowPlaying.value != null && queue.isNotEmpty())
 
     private fun pathNeedsRadioMeta(path: String): Boolean {
         val track = _library.value.find { t ->
@@ -912,9 +924,11 @@ class PlaybackController(
 
 
     /**
-     * Background-fill loudness for a visible list (album / folder) without a
-     * full-library batch. Skip-if-analysed; one file at a time; never blocks UI.
-     * Entire body runs on IO — the caller is often a Main LaunchedEffect.
+     * Background-fill loudness for a visible list or current source (album /
+     * artist / library) without a full-library batch. Skip-if-analysed; one
+     * file at a time; never blocks UI. Entire body runs on IO — callers are
+     * often Main (volume-row Analyse, explicit triggers). **Not** called on
+     * album/artist *open* (that ANR’d — rule: no ensure on view open).
      */
     fun ensureLoudnessForTracks(tracks: List<LocalTrack>) {
         if (!supportsLoudnessBalance()) return
@@ -924,7 +938,12 @@ class PlaybackController(
                 .map { it.filePath }
                 .distinct()
                 .filter { host.loudnessStore.track(it) == null }
-            if (todo.isEmpty()) return@launch
+            if (todo.isEmpty()) {
+                // Still refresh means — stored profile may lag analysed members.
+                runCatching { host.recomputeSessionLoudnessMean() }
+                runCatching { host.recomputeActivePlaylistMean() }
+                return@launch
+            }
             for (path in todo) {
                 if (!isActive) break
                 if (host.loudnessStore.track(path) != null) continue
@@ -932,10 +951,16 @@ class PlaybackController(
                 runCatching {
                     host.loudnessStore.putTrack(path, r)
                     runCatching { host.fingerprintsStore.ensure(path) }
+                    host.recomputeActivePlaylistMean()
+                    host.recomputeSessionLoudnessMean()
                 }
                 // Gap between files so album open / playback is not starved.
                 delay(LOUDNESS_ANALYSE_GAP_MS)
             }
+            runCatching { host.recomputeSessionLoudnessMean() }
+            runCatching { host.recomputeActivePlaylistMean() }
+            val np = _nowPlaying.value?.path
+            if (np != null) runCatching { host.applyLoudnessToPlayer(np) }
         }
     }
 
@@ -959,7 +984,8 @@ class PlaybackController(
         listOfNotNull(ensureLoudnessJob, radioLookaheadJob).filter { !it.isCompleted }
 
     /** Play the local library starting at [fromIndex] (search-filtered view passes its own index).
-     *  [enableRadio=false] plays a non-Radio queue (album-as-playlist) without lookahead. */
+     *  [enableRadio=false] plays a non-Radio queue (album-as-playlist); loudness
+     *  lookahead still runs on the materialized queue (Up Next chips). */
     fun playLibrary(tracks: List<LocalTrack>, fromIndex: Int = 0, enableRadio: Boolean = true) {
         if (tracks.isEmpty()) return
         // Queue build resolves every path (symlinks) — off the click/Main thread.
@@ -1007,13 +1033,16 @@ class PlaybackController(
         playAt(0)
         if (_isRadioMode.value && _radioLoudnessStatus.value == null) {
             _radioLoudnessStatus.value = "Radio · preparing loudness…"
-            kickRadioLookahead()
         }
+        // Kick for Radio **and** non-Radio materialized queues (album/artist).
+        kickRadioLookahead()
 
         // Fill the rest of the queue off the critical path (loudness analysis
         // and Up Next never block the first track).
         if (mode.isArtistMode()) {
             prefillArtistUpcoming()
+            // Artist session just filled Up Next — start loudness window too.
+            kickRadioLookahead()
             return
         }
         scope.launch(Dispatchers.Default) {
@@ -1054,11 +1083,10 @@ class PlaybackController(
                     }
                 }
             }
-            if (_isRadioMode.value) {
-                kickRadioLookahead()
-                if (_radioLoudnessStatus.value == null) {
-                    _radioLoudnessStatus.value = "Radio · preparing loudness…"
-                }
+            // Queue has Up Next — start loudness for Radio, playlist, album, library.
+            kickRadioLookahead()
+            if (_isRadioMode.value && _radioLoudnessStatus.value == null) {
+                _radioLoudnessStatus.value = "Radio · preparing loudness…"
             }
         }
     }

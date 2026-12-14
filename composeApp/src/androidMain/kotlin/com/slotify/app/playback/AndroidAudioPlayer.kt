@@ -7,17 +7,13 @@ import com.slotify.app.loudness.LoudnessBar
 import android.media.MediaPlayer
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.DynamicsProcessing
-import android.media.audiofx.Visualizer
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import com.slotify.app.loudness.LIMITER_ATTACK_MS
 import com.slotify.app.loudness.LIMITER_POST_GAIN_DB
-import com.slotify.app.loudness.LIMITER_RATIO
 import com.slotify.app.loudness.LIMITER_RELEASE_MS
-import com.slotify.app.loudness.REDUCTION_METER_FULL_DB
-import com.slotify.app.loudness.gainReductionDb
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,7 +28,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-actual fun createAudioPlayer(): AudioPlayer = AndroidAudioPlayer()
+// Phase 3: always return the router (swaps MediaPlayer ↔ ExoPlayer+Rust).
+actual fun createAudioPlayer(): AudioPlayer = AndroidPlayerBackend.create()
 
 /**
  * Android player over android.media.MediaPlayer — handles mp3/flac/ogg/m4a/wav
@@ -45,6 +42,9 @@ actual fun createAudioPlayer(): AudioPlayer = AndroidAudioPlayer()
  * Dynamics: Android's built-in [DynamicsProcessing] (input gain + optional
  * limiter) attached to the MediaPlayer session. Attach outcomes are non-silent:
  * logcat tag `SlotifyDyn` + [dynamicsStatus].
+ *
+ * **GR meter:** always 0 on this backend — no Visualizer / no `RECORD_AUDIO`.
+ * True gain-reduction metering only exists on ExoPlayer + Rust (`sdp_*`).
  */
 class AndroidAudioPlayer : AudioPlayer {
 
@@ -52,7 +52,6 @@ class AndroidAudioPlayer : AudioPlayer {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var pollJob: Job? = null
-    private var meterJob: Job? = null
     private var pendingPlay = true
     private var pendingBoostDb = 0f
     private var pendingLimiter = false
@@ -60,9 +59,8 @@ class AndroidAudioPlayer : AudioPlayer {
     private val dynamicBalancing = DynamicBalancingAndroid(log = { dynLog(it) })
     // DynamicsProcessing state lives in DynamicBalancingAndroid
     private var dynamics: DynamicsProcessing? = null
-    private val dynamicsRef get() = dynamicBalancing // keep for meter pending* reads
+    private val dynamicsRef get() = dynamicBalancing // keep for pending* reads
     private var dynamicsLimiterOn = false
-    private var visualizer: Visualizer? = null
     /** Bumped on every [load] so late native errors cannot blame the next track. */
     private var loadGen = 0
     private var loadPath: String? = null
@@ -88,7 +86,10 @@ class AndroidAudioPlayer : AudioPlayer {
     override val events: SharedFlow<PlayerEvent> = _events.asSharedFlow()
 
     private val _reductionMeter = MutableStateFlow(0f)
-    /** 0..1 — how far the monitored peak sits above the limiter threshold. */
+    /**
+     * Always 0 on PLATFORM — no Visualizer. Enable Rust dynamics (ExoPlayer)
+     * for a live GR bar from `sdp_*`.
+     */
     override val reductionMeter: StateFlow<Float> = _reductionMeter.asStateFlow()
 
     private val _dynamicsStatus = MutableStateFlow("Dynamics: idle")
@@ -137,12 +138,10 @@ class AndroidAudioPlayer : AudioPlayer {
                     "thr=${fmtDb(pendingLimiterThresholdDb)}",
             )
             applyDynamics()
-            ensureMeter()
             startPositionPolling()
         }
         player.setOnCompletionListener {
             stopPositionPolling()
-            stopMeter()
             _snapshot.value = _snapshot.value.copy(
                 isPlaying = false,
                 positionMs = _snapshot.value.durationMs,
@@ -163,7 +162,6 @@ class AndroidAudioPlayer : AudioPlayer {
         player.setOnErrorListener { _, what, extra ->
             if (gen != loadGen) return@setOnErrorListener true
             stopPositionPolling()
-            stopMeter()
             val message = "Playback failed (what=$what extra=$extra)"
             _snapshot.value = _snapshot.value.copy(isPlaying = false, error = message)
             _events.tryEmit(PlayerEvent.Failed(message, path))
@@ -184,7 +182,6 @@ class AndroidAudioPlayer : AudioPlayer {
         seekHoldTarget = null
         seekDebounceJob?.cancel()
         stopPositionPolling()
-        stopMeter()
         clearDynamics("load")
         installErrorListener()
         runCatching {
@@ -235,7 +232,6 @@ class AndroidAudioPlayer : AudioPlayer {
                 player.start()
                 _snapshot.value = _snapshot.value.copy(isPlaying = true)
                 startPositionPolling()
-                ensureMeter()
             }.onFailure {
                 _snapshot.value = _snapshot.value.copy(isPlaying = false)
             }
@@ -248,7 +244,6 @@ class AndroidAudioPlayer : AudioPlayer {
             runCatching { player.pause() }
             _snapshot.value = _snapshot.value.copy(isPlaying = false)
             stopPositionPolling()
-            stopMeter()
         }
     }
 
@@ -295,11 +290,6 @@ class AndroidAudioPlayer : AudioPlayer {
             pendingBoostDb = plan.boostDb
             pendingLimiter = plan.enableLimiter
             pendingLimiterThresholdDb = plan.limiterThresholdDb
-            if (pendingLimiter && _snapshot.value.isPlaying) {
-                ensureMeter()
-            } else if (!pendingLimiter) {
-                stopMeter()
-            }
         }
     }
 
@@ -329,57 +319,11 @@ class AndroidAudioPlayer : AudioPlayer {
         dynamicsLimiterOn = false
     }
 
-    // ── Reduction meter (Visualizer peak vs limiter threshold) ──
-
-    private fun ensureMeter() {
-        if (!pendingLimiter) return
-        if (meterJob?.isActive == true) return
-        val sid = safeSid()
-        if (sid <= 0) return
-        runCatching {
-            val v = Visualizer(sid)
-            v.setMeasurementMode(Visualizer.MEASUREMENT_MODE_PEAK_RMS)
-            v.setEnabled(true)
-            visualizer = v
-        }.onFailure {
-            visualizer = null
-            _reductionMeter.value = 0f
-            return
-        }
-        val v = visualizer ?: return
-        meterJob = scope.launch {
-            val m = Visualizer.MeasurementPeakRms()
-            while (true) {
-                delay(50)
-                val code = runCatching { v.getMeasurementPeakRms(m) }.getOrDefault(-1)
-                if (code != Visualizer.SUCCESS) continue
-                // mPeak is millibels (100 mB = 1 dB) below full scale.
-                val peakDb = m.mPeak / 100f
-                if (!pendingLimiter) {
-                    _reductionMeter.value = 0f
-                    continue
-                }
-                _reductionMeter.value =
-                    (gainReductionDb(peakDb, pendingLimiterThresholdDb, LIMITER_RATIO) /
-                        REDUCTION_METER_FULL_DB).coerceIn(0f, 1f)
-            }
-        }
-    }
-
-    private fun stopMeter() {
-        meterJob?.cancel()
-        meterJob = null
-        runCatching { visualizer?.release() }
-        visualizer = null
-        _reductionMeter.value = 0f
-    }
-
     override fun stop() {
         onPlayerThread {
             seekHoldTarget = null
             seekDebounceJob?.cancel()
             stopPositionPolling()
-            stopMeter()
             clearDynamics("stop")
             runCatching {
                 player.stop()
@@ -394,7 +338,6 @@ class AndroidAudioPlayer : AudioPlayer {
         onPlayerThread {
             seekDebounceJob?.cancel()
             stopPositionPolling()
-            stopMeter()
             clearDynamics("release")
             runCatching { player.release() }
             _snapshot.value = PlayerSnapshot()

@@ -146,6 +146,9 @@ kotlin {
                 implementation(libs.yt.dlp.android)
                 // Stream-copy remux into whitelist extensions (opus/mp4) — never re-encode.
                 implementation(libs.ffmpeg.kit.audio)
+                // Optional ExoPlayer backend for Rust dynamics (not default until Phase 3).
+                implementation(libs.media3.exoplayer)
+                implementation(libs.media3.common)
             }
         }
     }

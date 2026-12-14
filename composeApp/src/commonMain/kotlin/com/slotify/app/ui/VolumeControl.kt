@@ -43,7 +43,7 @@ import kotlinx.coroutines.delay
  * (tap to reveal, auto-hides after ~4s idle) so stray taps cannot drag the
  * volume down. Right of the slider:
  * - Playing → loudness remedy text with a live “reduction” bar behind it
- *   (Android Visualizer peak vs limiter threshold; 0 when idle).
+ *   (Rust/ExoPlayer GR from `sdp_*`; always 0 on Android PLATFORM — no mic).
  * - Paused → Analyse loudness / Stop analysis.
  */
 @Composable
@@ -84,9 +84,14 @@ fun VolumeControl(state: AppCoordinator) {
         !loudnessStatus!!.startsWith("Loudness failed") &&
         !loudnessStatus!!.startsWith("All tracks")
     val stopping = loudnessStatus?.startsWith("Stopping analysis") == true
+    // Playlist **or** live non-playlist session (album / artist / library source).
+    val hasAnalysable = analyseTargetId != null ||
+        activePlaylistId != null ||
+        playerSnap.currentPath != null ||
+        state.currentSourceHasLoudnessTracks()
     val showAnalyse = showLoudnessAnalyseButton(
         isPlaying = playerSnap.isPlaying,
-        hasActivePlaylist = analyseTargetId != null,
+        hasAnalysableSource = hasAnalysable,
         loudnessSupported = supportsLoudnessBalance(),
     )
     val isRadio by state.isRadioMode.collectAsState()
@@ -143,9 +148,13 @@ fun VolumeControl(state: AppCoordinator) {
                 TextButton(
                     onClick = {
                         if (stopping) return@TextButton
-                        val id = analyseTargetId ?: return@TextButton
-                        if (analysisRunning) state.cancelLoudnessBackfill()
-                        else state.startLoudnessBackfill(id)
+                        if (analysisRunning) {
+                            state.cancelLoudnessBackfill()
+                        } else {
+                            val id = analyseTargetId
+                            if (id != null) state.startLoudnessBackfill(id)
+                            else state.startCurrentSourceLoudnessAnalysis()
+                        }
                     },
                     enabled = !stopping,
                     modifier = Modifier.weight(1f),
@@ -178,7 +187,7 @@ fun VolumeControl(state: AppCoordinator) {
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    // Live GR (Rust engine) or Android Visualizer estimate.
+                    // Live GR from Rust/ExoPlayer only (PLATFORM stays 0 — no RECORD_AUDIO).
                     // Show whenever there is reduction — not only when “Limiting”.
                     if (reduction > 0.01f) {
                         Box(

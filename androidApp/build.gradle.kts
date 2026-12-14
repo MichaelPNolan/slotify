@@ -180,12 +180,56 @@ val slotifyFfiCopyAndroid = tasks.register<Copy>("slotifyFfiCopyAndroid") {
     }
 }
 
+// ── Rust dynamics: cross-compile slotify-dynamic-processor → jniLibs ──
+// Same crate as the desktop VLC filter; Android packages only the cdylib.
+// Release for RT audio. Outputs gitignored under engine/target/*-android/.
+val slotifyDynBuildAndroid = tasks.register<Exec>("slotifyDynBuildAndroid") {
+    group = "rust"
+    description = "cargo build -p slotify-dynamic-processor for Android ABIs"
+    val cargo = file("${System.getProperty("user.home")}/.cargo/bin/cargo")
+    workingDir = rootProject.layout.projectDirectory.dir("engine").asFile
+    commandLine(
+        cargo.absolutePath, "build", "-p", "slotify-dynamic-processor",
+        "--release",
+        "--target", "aarch64-linux-android",
+        "--target", "x86_64-linux-android",
+    )
+    inputs.files(
+        fileTree("${rootProject.projectDir}/engine/slotify-dynamic-processor/src"),
+        file("${rootProject.projectDir}/engine/slotify-dynamic-processor/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/Cargo.lock"),
+        file("${rootProject.projectDir}/engine/.cargo/config.toml"),
+    )
+    outputs.files(
+        file("${rootProject.projectDir}/engine/target/aarch64-linux-android/release/libslotify_dynamic_processor.so"),
+        file("${rootProject.projectDir}/engine/target/x86_64-linux-android/release/libslotify_dynamic_processor.so"),
+    )
+}
+
+val slotifyDynCopyAndroid = tasks.register<Copy>("slotifyDynCopyAndroid") {
+    group = "rust"
+    description = "Copy Android libslotify_dynamic_processor.so into androidApp jniLibs"
+    dependsOn(slotifyDynBuildAndroid)
+    into(layout.projectDirectory.dir("src/main/jniLibs"))
+    from("${rootProject.projectDir}/engine/target/aarch64-linux-android/release") {
+        include("libslotify_dynamic_processor.so")
+        into("arm64-v8a")
+    }
+    from("${rootProject.projectDir}/engine/target/x86_64-linux-android/release") {
+        include("libslotify_dynamic_processor.so")
+        into("x86_64")
+    }
+}
+
 tasks.matching { it.name == "assembleDebug" || it.name == "slotifyApk" }.configureEach {
     dependsOn(slotifyFfiCopyAndroid)
+    dependsOn(slotifyDynCopyAndroid)
 }
 // AGP reads jniLibs/ here — declare the dependency explicitly (Gradle 9 validation).
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
     dependsOn(slotifyFfiCopyAndroid)
+    dependsOn(slotifyDynCopyAndroid)
 }
 
 // Convenience: copy the debug APK to `slotify.apk` at the repo root so
@@ -201,11 +245,11 @@ tasks.register("slotifyApk") {
     }
 }
 
-// ── Build-time check: JNA + engine natives present, correct ELF arch, 16 KB ──
+// ── Build-time check: JNA + engine + dynamics natives, correct ELF arch, 16 KB ──
 // Fails packageDebug if a required .so is missing, wrong machine, or not 16 KB-aligned.
 val verifyAndroidNatives = tasks.register("verifyAndroidNatives") {
     group = "verification"
-    description = "Assert libjnidispatch + libslotify_engine per ABI (ELF + 16KB PT_LOAD)"
+    description = "Assert jnidispatch + slotify_engine + slotify_dynamic_processor per ABI (ELF + 16KB)"
     val apkProvider = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk")
     inputs.file(apkProvider)
     doLast {
@@ -214,8 +258,10 @@ val verifyAndroidNatives = tasks.register("verifyAndroidNatives") {
         val required = mapOf(
             "lib/arm64-v8a/libjnidispatch.so" to 0xb7,      // EM_AARCH64
             "lib/arm64-v8a/libslotify_engine.so" to 0xb7,
+            "lib/arm64-v8a/libslotify_dynamic_processor.so" to 0xb7,
             "lib/x86_64/libjnidispatch.so" to 0x3e,         // EM_X86_64
             "lib/x86_64/libslotify_engine.so" to 0x3e,
+            "lib/x86_64/libslotify_dynamic_processor.so" to 0x3e,
         )
         ZipFile(apk).use { zip ->
             val entries = zip.entries().asSequence().map { it.name }.toSet()

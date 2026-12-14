@@ -38,8 +38,9 @@ data class AppSettings(
     /**
      * Dynamics implementation: [DYNAMICS_ENGINE_PLATFORM] (default — Android
      * DynamicsProcessing / VLC gain+compressor) or [DYNAMICS_ENGINE_RUST]
-     * (slotify-dynamic-processor via VLC `slotify_dynamics` filter on desktop;
-     * Android RUST host is a later phase). Loudness chips still decide boost/limit.
+     * (slotify-dynamic-processor via VLC `slotify_dynamics` on desktop;
+     * Android: Media3 ExoPlayer + AudioProcessor host). Loudness chips still
+     * decide boost/limit. Platform remains the fallback when Rust is off.
      */
     val dynamicsEngine: String = DYNAMICS_ENGINE_PLATFORM,
     /** Absolute folder for Export playlists (playlists.json + manual_links.json).

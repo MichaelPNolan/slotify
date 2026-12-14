@@ -1194,7 +1194,8 @@ private val metaplayManager: MetaplaylistManager by lazy {
 
     /**
      * End Radio and play [tracks] as a playlist-like queue (album order from
-     * the caller) starting at [fromIndex]. Lookahead stops; stored chips stay.
+     * the caller) starting at [fromIndex]. Radio status clears; loudness
+     * lookahead still runs on the materialized album queue (Up Next chips).
      */
     fun playAlbumEndingRadio(tracks: List<LocalTrack>, fromIndex: Int) {
         if (tracks.isEmpty()) {
@@ -1283,6 +1284,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
             healMissingMatches = { id -> pathRebind.healMissingMatches(id) },
             applyLoudnessToPlayer = { path -> applyLoudnessToPlayer(path) },
             recomputeSessionLoudnessMean = { recomputeSessionLoudnessMean() },
+            recomputeActivePlaylistMean = { recomputeActivePlaylistProfileIfActive() },
             playlistMeanLufs = { id -> playlistMeanLufs(id) },
             onModeSaved = { /* mode persisted inside controller */ },
         ),
@@ -1348,8 +1350,9 @@ private val metaplayManager: MetaplaylistManager by lazy {
             while (isActive) {
                 delay(1_000)
                 // Keep queue loudness prep alive even if the job completed/cancelled
-                // quietly — Radio **or** an active playlist (linear/shuffle).
-                if ((playback.isRadioModeValue || playback.activePlaylistIdValue != null) &&
+                // quietly — Radio, playlist, **or** album/artist/library queue.
+                if (supportsLoudnessBalance() &&
+                    playback.loudnessLookaheadSessionActive() &&
                     playback.radioLookaheadActive() != true
                 ) {
                     playback.kickRadioLookaheadPublic()
@@ -1401,7 +1404,8 @@ private val metaplayManager: MetaplaylistManager by lazy {
         scope.launch {
             while (isActive) {
                 delay(RADIO_WATCHDOG_MS)
-                if (!playback.isRadioModeValue || !supportsLoudnessBalance()) continue
+                if (!supportsLoudnessBalance()) continue
+                if (!playback.loudnessLookaheadSessionActive()) continue
                 val jobAlive = playback.radioLookaheadActive() == true
                 val analysing = playback.radioLoudnessStatusValue?.startsWith("Analysing") == true
                 val stalled = jobAlive && analysing &&
@@ -2678,19 +2682,19 @@ private val metaplayManager: MetaplaylistManager by lazy {
      * Updates [loudnessBar] for the volume-row status.
      */
     private fun applyLoudnessToPlayer(path: String) {
-        // Library-window sessions (Radio or MetaPlay) share SESSION_LOUDNESS_ID mean;
-        // a playlist owns its own mean. Without a mean, Recommended boost is 0.
+        // Playlist owns its mean; Radio/MetaPlay/album/artist/library share
+        // SESSION_LOUDNESS_ID. Without a mean, Recommended boost is 0.
         val radioActive = playback.isRadioModeValue && playback.activePlaylistIdValue == null
         val metaActive = metaplayManager.isActive && playback.activePlaylistIdValue == null
-        val sessionMean = radioActive || metaActive
+        val activePl = playback.activePlaylistIdValue
         val sessionLabel = when {
             metaActive -> "MetaPlay"
             radioActive -> "Radio"
             else -> null
         }
         val mean = when {
-            sessionMean -> playlistMeanLufs(SESSION_LOUDNESS_ID)
-            else -> playback.activePlaylistIdValue?.let { playlistMeanLufs(it) }
+            activePl != null -> playlistMeanLufs(activePl)
+            else -> playlistMeanLufs(SESSION_LOUDNESS_ID)
         }
         val plan = computeCorrectionPlan(
             path = path,
@@ -2705,7 +2709,8 @@ private val metaplayManager: MetaplaylistManager by lazy {
         println(
             "TRACE applyLoudness: engine=${_settings.value.dynamicsEngine} " +
                 "boost=${plan.boostDb} limiter=${plan.enableLimiter} " +
-                "thr=${plan.limiterThresholdDb} neutral=${plan.isNeutral}",
+                "thr=${plan.limiterThresholdDb} neutral=${plan.isNeutral} " +
+                "mean=$mean pl=$activePl",
         )
         player.setLoudnessCorrection(
             plan.boostDb,
@@ -2799,8 +2804,39 @@ private val metaplayManager: MetaplaylistManager by lazy {
         job.cancel()
     }
 
-    fun playlistMeanLufs(playlistId: String): Double? =
-        loudnessStore.playlist(playlistId)?.meanLufs
+    fun playlistMeanLufs(playlistId: String): Double? {
+        loudnessStore.playlist(playlistId)?.meanLufs?.let { return it }
+        // Incomplete playlist (lookahead / partial Analyse): mean of analysed
+        // members only — same policy as Radio’s session profile.
+        if (!supportsLoudnessBalance()) return null
+        val playlist = _playlists.value.find { it.id == playlistId } ?: return null
+        val lufs = playlist.resolvedTracks
+            .mapNotNull { it.match?.local?.filePath }
+            .distinct()
+            .mapNotNull { loudnessStore.track(it)?.integratedLufs }
+        return radioMeanLufs(lufs)
+    }
+
+    /** Refresh stored playlist mean from currently analysed members (no-op if none). */
+    private fun recomputeActivePlaylistProfileIfActive() {
+        val id = playback.activePlaylistIdValue ?: return
+        recomputePlaylistProfile(id)
+    }
+
+    /** Analyse the live non-playlist source (album / artist / library window). */
+    fun startCurrentSourceLoudnessAnalysis() {
+        if (!supportsLoudnessBalance()) return
+        val tracks = playback.librarySourceSnapshot()
+        if (tracks.isEmpty()) {
+            emit("No tracks to analyse — play an album or artist first")
+            return
+        }
+        ensureLoudnessForTracks(tracks)
+    }
+
+    /** True when the volume-row Analyse action has a non-playlist source. */
+    fun currentSourceHasLoudnessTracks(): Boolean =
+        supportsLoudnessBalance() && playback.librarySourceSnapshot().isNotEmpty()
 
     /** True when [playlistId] still has playable rows without a stored analysis. */
     fun playlistNeedsLoudnessAnalysis(playlistId: String?): Boolean {
@@ -2831,19 +2867,32 @@ private val metaplayManager: MetaplaylistManager by lazy {
     }
 
     /**
-     * Mean over the active library-window session (Radio or MetaPlay) or
-     * fallback full library. Drives Recommended boost under [SESSION_LOUDNESS_ID].
+     * Mean over the active **non-playlist** session (Radio, MetaPlay, album,
+     * artist, bare library window). Playlist means use [recomputePlaylistProfile].
+     * Drives Recommended boost under [SESSION_LOUDNESS_ID].
      */
     private fun recomputeSessionLoudnessMean() {
         val meta = metaplayManager.isActive
-        if (!playback.isRadioModeValue && !meta) return
+        // Playlist owns its mean — do not overwrite with session profile.
+        if (playback.activePlaylistIdValue != null && !meta) return
+        // Need a live non-playlist session (playing or Radio/MetaPlay).
+        if (!meta && !playback.isRadioModeValue && _nowPlaying.value == null) return
         val paths: List<String> = if (meta) {
             // MetaPlay: mean of the live queue (current + upcoming members).
             queue.map { it.path }.distinct()
         } else {
-            playback.librarySourceSnapshot().ifEmpty { _library.value.filter { it.mark == null } }
+            // Radio / album / artist / library: source window first (album tracks
+            // or artist session), not always the full library.
+            val source = playback.librarySourceSnapshot()
                 .map { it.filePath }
                 .distinct()
+            if (source.isNotEmpty()) {
+                source
+            } else {
+                _library.value.filter { it.mark == null }
+                    .map { it.filePath }
+                    .distinct()
+            }
         }
         if (paths.isEmpty()) return
         val lufs = paths.mapNotNull { loudnessStore.track(it)?.integratedLufs }

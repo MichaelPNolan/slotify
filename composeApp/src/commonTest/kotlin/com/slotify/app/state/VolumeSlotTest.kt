@@ -13,7 +13,7 @@ class VolumeSlotTest {
         assertTrue(
             showLoudnessAnalyseButton(
                 isPlaying = false,
-                hasActivePlaylist = true,
+                hasAnalysableSource = true,
                 loudnessSupported = true,
             ),
         )
@@ -24,26 +24,38 @@ class VolumeSlotTest {
         assertFalse(
             showLoudnessAnalyseButton(
                 isPlaying = true,
-                hasActivePlaylist = true,
+                hasAnalysableSource = true,
                 loudnessSupported = true,
             ),
         )
     }
 
     @Test
-    fun noButtonWithoutPlaylistOrSupport() {
+    fun noButtonWithoutSourceOrSupport() {
         assertFalse(
             showLoudnessAnalyseButton(
                 isPlaying = false,
-                hasActivePlaylist = false,
+                hasAnalysableSource = false,
                 loudnessSupported = true,
             ),
         )
         assertFalse(
             showLoudnessAnalyseButton(
                 isPlaying = false,
-                hasActivePlaylist = true,
+                hasAnalysableSource = true,
                 loudnessSupported = false,
+            ),
+        )
+    }
+
+    @Test
+    fun buttonWhenPausedWithNonPlaylistSession() {
+        // Album / artist / library source — no playlist id required.
+        assertTrue(
+            showLoudnessAnalyseButton(
+                isPlaying = false,
+                hasAnalysableSource = true,
+                loudnessSupported = true,
             ),
         )
     }

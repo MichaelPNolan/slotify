@@ -542,48 +542,55 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
         )
     }
 
-    // Desktop only: optional Rust dynamics (slotify-dynamic-processor). Android
-    // keeps DynamicsProcessing until the ExoPlayer host lands.
-    if (!usesAndroidDynamicsEngine()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = "Rust dynamics (experimental)",
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f),
-            )
-            Switch(
-                checked = usesRustDynamics(settings.dynamicsEngine),
-                onCheckedChange = { on ->
-                    state.updateSettings { s ->
-                        s.copy(
-                            dynamicsEngine = if (on) {
-                                DYNAMICS_ENGINE_RUST
-                            } else {
-                                DYNAMICS_ENGINE_PLATFORM
-                            },
-                        )
-                    }
-                    state.refreshLoudnessForCurrentTrack()
-                },
-            )
-        }
+    // Optional Rust dynamics — desktop VLC filter / Android ExoPlayer+Rust host.
+    // Default PLATFORM stays available as fallback on both platforms.
+    Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text = if (usesRustDynamics(settings.dynamicsEngine)) {
-                "Rust: makeup → compress → limit with live gain-reduction meter."
-            } else {
-                "Platform: VLC gain + compressor (or Android DynamicsProcessing)."
+            text = "Rust dynamics (experimental)",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = usesRustDynamics(settings.dynamicsEngine),
+            onCheckedChange = { on ->
+                state.updateSettings { s ->
+                    s.copy(
+                        dynamicsEngine = if (on) {
+                            DYNAMICS_ENGINE_RUST
+                        } else {
+                            DYNAMICS_ENGINE_PLATFORM
+                        },
+                    )
+                }
+                state.refreshLoudnessForCurrentTrack()
             },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+    Text(
+        text = when {
+            usesRustDynamics(settings.dynamicsEngine) && usesAndroidDynamicsEngine() ->
+                "Rust: ExoPlayer + Rust DSP; gain-reduction from real processing (no mic)."
+            usesRustDynamics(settings.dynamicsEngine) ->
+                "Rust: makeup → compress → limit with live gain-reduction meter."
+            usesAndroidDynamicsEngine() ->
+                "Platform: Android DynamicsProcessing (boost + limiter)."
+            else ->
+                "Platform: VLC gain + compressor."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
-    // Android DynamicsProcessing diagnostics — not on desktop VLC.
+    // Android backend diagnostics (Platform DynamicsProcessing or ExoPlayer+Rust).
     if (usesAndroidDynamicsEngine()) {
         HorizontalDivider()
         SectionTitle("Dynamics engine (Android)")
         Text(
-            text = "Built-in Android DynamicsProcessing (boost + limiter).",
+            text = if (usesRustDynamics(settings.dynamicsEngine)) {
+                "Optional mode: Media3 ExoPlayer + custom AudioProcessor → Rust DSP."
+            } else {
+                "Default: built-in Android DynamicsProcessing (boost + limiter)."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
