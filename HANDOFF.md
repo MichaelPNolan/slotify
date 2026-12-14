@@ -1,6 +1,6 @@
 # Slotify — development handoff
 
-**Branch:** `0.6.0` · **VERSION:** `0.6.0` · Remote: `https://github.com/MichaelPNolan/slotify.git`  
+**Branch:** `0.6.1` · **VERSION:** `0.6.1` · Remote: `https://github.com/MichaelPNolan/slotify.git`  
 Older lines and full history live in git / portable `memory/` — not here. Push is the user’s job.
 
 ## Setup
@@ -22,15 +22,15 @@ Rebuild the APK after any pull — an old APK is stale.
 
 **UI polish.** Redesign T1–T18 is done (T17 irrelevant). Large SD-card library (`/storage/<uuid>/…`) smoke-tested: radio playback + sidecar/tag metadata intact. No open task list.
 
-## Recent commits (`0.6.0`)
+## Recent commits (`0.6.1`)
 
 | Commit | What |
 |--------|------|
+| `9c60d18` | Album reject = ban list in UI (not boolean status); LRCLIB first for lyrics; Android browse_art ≤50KB uniform scale + shutdown sweep; top-bar quit confirm → graceful drain. |
 | `e8147bb` | **Scan sidecar enrich for new files only** (existing rows stay SQL-only). Settings **Browse…** folder picker for library roots; picker climbs to `/storage` + **Volumes** shortcut for SD cards. `findByFingerprint` prefers a **live** path so internal → SD moves rebind. |
 | `9f95209` | **Cut 0.6.0** — VERSION + user-agents `Slotify/0.6.0`. |
 | `7ea6d43` | Mode toasts replace immediately; MetaPlay dynamics label (`sessionLabel`); delete-marked removes SQL rows; MetaPlay rows show `Artist · Album`; Artists browse cache survives tab switches; `artistLocked` single-credit store; graceful shutdown drains sidecar outbox + `flush()` WAL checkpoint. |
 | `ed6b704` | **T18** — Convert-or-Quit / migrators / shard API deleted; migration JSON purged at startup; **relational MetaPlay** (header + members + tracks, no JSON document). |
-| `1693c40` | T16 Settings sidecar restore (confirm + 10s cancel); desktop window geometry; library tab memory. |
 
 ## Hard rules (short)
 
