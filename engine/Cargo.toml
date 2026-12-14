@@ -1,5 +1,5 @@
 [workspace]
-members = ["slotify-db", "slotify-ffi", "uniffi-gen"]
+members = ["slotify-db", "slotify-ffi", "slotify-dynamic-processor", "uniffi-gen"]
 resolver = "2"
 
 [workspace.package]

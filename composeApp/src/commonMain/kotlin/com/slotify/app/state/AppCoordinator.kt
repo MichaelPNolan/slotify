@@ -78,6 +78,7 @@ import com.slotify.app.loudness.appLoudnessStore
 import com.slotify.app.loudness.loudnessKey
 import com.slotify.app.loudness.recommendedBoostDb
 import com.slotify.app.loudness.supportsLoudnessBalance
+import com.slotify.app.loudness.notifyDynamicsEngine
 import com.slotify.app.waveform.analyseFileWaveform
 import com.slotify.app.waveform.appWaveformStore
 import com.slotify.app.match.Matcher
@@ -176,6 +177,13 @@ class AppCoordinator(
     })
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
+    init {
+        // Apply persisted dynamics engine **before** the first player.load(),
+        // otherwise the first track always attaches PLATFORM filters even when
+        // settings say RUST (useRustEngine defaults to false).
+        notifyDynamicsEngine(_settings.value.dynamicsEngine)
+    }
+
     /**
      * App-private playlists, with fallback to `Music/Slotify/playlists.json`.
      * **Loaded off the main thread** after first frame (see bootstrapStores).
@@ -197,12 +205,26 @@ class AppCoordinator(
      */
     var onQuitRequest: (() -> Unit)? = null
 
+    /** True while the “Quit Slotify?” confirm dialog is open (header ✕). */
+    private val _quitConfirmOpen = MutableStateFlow(false)
+    val quitConfirmOpen: StateFlow<Boolean> = _quitConfirmOpen.asStateFlow()
+
+    fun openQuitConfirm() {
+        if (_shutdownMessage.value != null) return
+        _quitConfirmOpen.value = true
+    }
+
+    fun closeQuitConfirm() {
+        _quitConfirmOpen.value = false
+    }
+
     /**
-     * In-app quit (close icon → confirm). Prefers [onQuitRequest] (wired by
+     * In-app quit (header ✕ → confirm). Prefers [onQuitRequest] (wired by
      * the entry point to graceful shutdown + hard exit); falls back to
      * [beginGracefulShutdown] with no hard exit so the drain still runs.
      */
     fun requestQuit() {
+        _quitConfirmOpen.value = false
         val hook = onQuitRequest
         if (hook != null) {
             hook()
@@ -1585,8 +1607,12 @@ private val metaplayManager: MetaplaylistManager by lazy {
         // (possibly stale) in-memory snapshot — otherwise an out-of-band file
         // edit (e.g. a client ID provisioned externally) is clobbered by the
         // next unrelated save such as a volume drag.
-        val next = transform(repository.loadSettings())
+        val prev = repository.loadSettings()
+        val next = transform(prev)
         _settings.value = next
+        if (next.dynamicsEngine != prev.dynamicsEngine) {
+            notifyDynamicsEngine(next.dynamicsEngine)
+        }
         scope.launch { repository.saveSettings(next) }
     }
 
@@ -2673,6 +2699,13 @@ private val metaplayManager: MetaplaylistManager by lazy {
             sessionLabel = sessionLabel,
             supported = supportsLoudnessBalance(),
             settings = _settings.value,
+        )
+        // Desktop: select PLATFORM vs Rust VLC filter before pushing the plan.
+        notifyDynamicsEngine(_settings.value.dynamicsEngine)
+        println(
+            "TRACE applyLoudness: engine=${_settings.value.dynamicsEngine} " +
+                "boost=${plan.boostDb} limiter=${plan.enableLimiter} " +
+                "thr=${plan.limiterThresholdDb} neutral=${plan.isNeutral}",
         )
         player.setLoudnessCorrection(
             plan.boostDb,

@@ -14,6 +14,13 @@ actual fun supportsLoudnessBalance(): Boolean = true
 
 actual fun usesAndroidDynamicsEngine(): Boolean = false
 
+actual fun notifyDynamicsEngine(engine: String) {
+    DynamicBalancingLinux.useRustEngine = usesRustDynamics(engine)
+}
+
+actual fun desktopDynamicsGainReductionDb(): Float =
+    DynamicBalancingLinux.rustGainReductionDb()
+
 actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
     val src = File(path)
     if (!src.isFile || src.length() == 0L) return null

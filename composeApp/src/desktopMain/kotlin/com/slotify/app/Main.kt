@@ -136,7 +136,11 @@ fun main() = application {
     DisposableEffect(state) {
         state.onQuitRequest = {
             state.beginGracefulShutdown {
-                javax.swing.SwingUtilities.invokeLater { exitApplication() }
+                javax.swing.SwingUtilities.invokeLater {
+                    exitApplication()
+                    // Compose exit may leave vlcj/JNA non-daemon threads — force JVM exit.
+                    kotlin.system.exitProcess(0)
+                }
             }
         }
         onDispose { state.onQuitRequest = null }
@@ -149,7 +153,11 @@ fun main() = application {
             state.flushDesktopWindowGeometry()
             // Drain batches with overlay, then exit on the EDT (T4).
             state.beginGracefulShutdown {
-                javax.swing.SwingUtilities.invokeLater { exitApplication() }
+                javax.swing.SwingUtilities.invokeLater {
+                    exitApplication()
+                    // Compose exit may leave vlcj/JNA non-daemon threads — force JVM exit.
+                    kotlin.system.exitProcess(0)
+                }
             }
         },
         title = "Slotify",

@@ -1,0 +1,12 @@
+[package]
+name = "slotify-dynamic-processor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Real-time makeup / compressor / limiter with combined gain-reduction metering"
+
+[lib]
+name = "slotify_dynamic_processor"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[dependencies]

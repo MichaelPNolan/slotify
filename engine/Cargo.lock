@@ -512,6 +512,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "slotify-dynamic-processor"
+version = "0.1.0"
+
+[[package]]
 name = "slotify-ffi"
 version = "0.1.0"
 dependencies = [

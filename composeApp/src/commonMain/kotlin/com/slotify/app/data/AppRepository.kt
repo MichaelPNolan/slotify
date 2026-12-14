@@ -1,5 +1,6 @@
 package com.slotify.app.data
 
+import com.slotify.app.loudness.DYNAMICS_ENGINE_PLATFORM
 import com.slotify.app.model.AppPlaylist
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.model.PlaylistSource
@@ -34,6 +35,13 @@ data class AppSettings(
     val loudnessDefaultThresholdDb: Float = 0f,
     /** Show 0–99 loudness chips on playlist rows once a track is analysed. */
     val showLoudnessChips: Boolean = true,
+    /**
+     * Dynamics implementation: [DYNAMICS_ENGINE_PLATFORM] (default — Android
+     * DynamicsProcessing / VLC gain+compressor) or [DYNAMICS_ENGINE_RUST]
+     * (slotify-dynamic-processor via VLC `slotify_dynamics` filter on desktop;
+     * Android RUST host is a later phase). Loudness chips still decide boost/limit.
+     */
+    val dynamicsEngine: String = DYNAMICS_ENGINE_PLATFORM,
     /** Absolute folder for Export playlists (playlists.json + manual_links.json).
      * Blank = default ([portableJsonExportDir] — first Music library root).
      */

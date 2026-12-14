@@ -719,7 +719,15 @@ class MusicMetaService(
         }
 
         // ── Photo: remaining sources not already filled/tried ──
-        for (src in photoSourceOrder()) {
+        // Photo-only pass (Find photo / no bio work): Wikipedia first so a
+        // Last.fm key cannot short-circuit before the wiki portrait runs.
+        val photoOnly = bioSourceOrder().all { it in skipBioSources }
+        val photoOrder = if (photoOnly) {
+            photoSourceOrder().sortedBy { if (it == "wikipedia") 0 else 1 }
+        } else {
+            photoSourceOrder()
+        }
+        for (src in photoOrder) {
             if (src in skipPhotoSources || src in photoTried) continue
             if (!photo.isNullOrBlank()) break
             photoTried += src

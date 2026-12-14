@@ -365,6 +365,7 @@ fun LibraryScreen(state: AppCoordinator) {
         }
 
         LibraryHeader(
+            state = state,
             mode = mode,
             base = base,
             query = query,
@@ -975,6 +976,7 @@ fun LibraryScreen(state: AppCoordinator) {
 
 @Composable
 private fun LibraryHeader(
+    state: com.slotify.app.state.AppCoordinator,
     mode: LibraryMode,
     base: List<LocalTrack>,
     query: String,
@@ -990,10 +992,11 @@ private fun LibraryHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f, fill = true)) {
+        com.slotify.app.ui.QuitCloseIcon(state)
+        Column(modifier = Modifier.weight(1f, fill = true).padding(start = 4.dp)) {
             Text(
                 text = "Library",
                 style = MaterialTheme.typography.headlineSmall,
@@ -2159,6 +2162,7 @@ private fun ArtistList(
                         contentDescription = null,
                         placeholder = BrowseArtPlaceholder.Artist,
                         modifier = Modifier.size(52.dp),
+                        fileLabel = artist.name,
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -2233,6 +2237,7 @@ private fun ArtistHeader(
                     contentDescription = "Photo of $name",
                     placeholder = BrowseArtPlaceholder.Artist,
                     modifier = Modifier.size(128.dp),
+                    fileLabel = name,
                 )
                 Box {
                     IconButton(
@@ -2727,6 +2732,7 @@ private fun AlbumHeader(
                 contentDescription = "Photo of $artist",
                 placeholder = BrowseArtPlaceholder.Artist,
                 modifier = Modifier.size(88.dp),
+                fileLabel = artist,
             )
             if (!artistBio.isNullOrBlank()) {
                 Text(

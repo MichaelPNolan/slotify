@@ -1,9 +1,11 @@
 package com.slotify.app.playback
 
 import com.slotify.app.loudness.DynamicBalancingLinux
-
+import com.slotify.app.loudness.REDUCTION_METER_FULL_DB
 import com.slotify.app.loudness.vlcDynamicsMediaOptions
 import com.slotify.app.loudness.vlcDynamicsStatus
+import com.slotify.app.loudness.vlcRustDynamicsMediaOptions
+import com.slotify.app.loudness.vlcRustDynamicsStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -17,28 +19,99 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import com.sun.jna.Native
 import uk.co.caprica.vlcj.factory.MediaPlayerFactory
+import uk.co.caprica.vlcj.factory.discovery.NativeDiscovery
 import uk.co.caprica.vlcj.player.base.MediaPlayer
 import uk.co.caprica.vlcj.player.base.MediaPlayerEventAdapter
+import java.io.File
 
 actual fun createAudioPlayer(): AudioPlayer = VlcAudioPlayer()
 
 /**
  * Desktop player backed by system VLC via vlcj.
  *
- * Dynamics: [DynamicBalancingLinux] sets `audio-filter` + gain/compressor params on
- * the media-player object (same as libvlc equalizer). Media options stay as a
- * belt-and-suspenders attach on load. Live Custom-slider changes debounce then
- * reload once (avoids mjpeg demux “cannot peek”).
+ * Dynamics PLATFORM: [DynamicBalancingLinux] sets `audio-filter` + gain/compressor.
+ * Dynamics RUST: same host, filter `slotify_dynamics` → slotify-dynamic-processor
+ * (combined GR polled into [reductionMeter]).
  */
 class VlcAudioPlayer : AudioPlayer {
 
-    private val factory = MediaPlayerFactory()
+    private val factory = createVlcFactory()
     private val player: MediaPlayer = factory.mediaPlayers().newMediaPlayer()
     // Desktop has no Dispatchers.Main (no kotlinx-coroutines-android / swing).
     // Same choice as Main.kt: Default is the UI-safe fallback here.
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var reapplyJob: Job? = null
+    private var grJob: Job? = null
+
+    private companion object {
+        /**
+         * VLC 3 dropped `--plugin-path`. User plugins live under
+         * `~/.local/lib/vlc/plugins`; expose them via `VLC_PLUGIN_PATH`
+         * **before** the first libvlc init (setenv on this process).
+         */
+        fun ensureVlcPluginEnv() {
+            val home = System.getProperty("user.home") ?: ""
+            val userPlugins = File(home, ".local/lib/vlc/plugins").absolutePath
+            val audioFilterDir = File(userPlugins, "audio_filter").absolutePath
+            if (!File(userPlugins).isDirectory) return
+            // Include both the plugins root (category dirs) and audio_filter
+            // (direct .so) — VLC 3 scans either layout depending on build.
+            val wanted = listOf(userPlugins, audioFilterDir).filter { File(it).isDirectory }
+            val existing = System.getenv("VLC_PLUGIN_PATH")
+            val parts = buildList {
+                wanted.forEach { add(it) }
+                existing?.split(':')?.filter { it.isNotBlank() }?.forEach { add(it) }
+            }.distinct()
+            val path = parts.joinToString(":")
+            runCatching {
+                val libc = Native.load("c", LibC::class.java)
+                libc.setenv("VLC_PLUGIN_PATH", path, 1)
+                println("VLC_PLUGIN_PATH=$path")
+                // Confirm VLC can see the module name after env is set.
+                val so = File(audioFilterDir, "libslotify_dynamics_plugin.so")
+                println(
+                    "slotify_dynamics plugin: " +
+                        (if (so.isFile) "found ${so.absolutePath}" else "MISSING"),
+                )
+                // Fresh log per process — never mix with tests/old sessions.
+                runCatching { File("/tmp/slotify_dyn.log").writeText("") }
+            }.onFailure {
+                println("VLC_PLUGIN_PATH setenv failed: ${it.message}")
+            }
+        }
+
+        private interface LibC : com.sun.jna.Library {
+            fun setenv(name: String, value: String, overwrite: Int): Int
+        }
+
+        fun createVlcFactory(): MediaPlayerFactory {
+            // Order is load-bearing (proven: VlcNoDiscoveryFirstTest vs RustPathTest):
+            // 1) NativeDiscovery().discover() FIRST (vlcj binds native VLC)
+            // 2) then setenv VLC_PLUGIN_PATH
+            // 3) then MediaPlayerFactory()/libvlc_new
+            // Reversing (1) and (2) leaves module_find(slotify_dynamics)=false
+            // and aout logs "cannot add user audio filter".
+            runCatching { NativeDiscovery().discover() }.onFailure {
+                VlcAttachTrace.log("stage0_discover", "failed: ${it.message}")
+            }
+            VlcAttachTrace.log("stage1_env", "before ensureVlcPluginEnv")
+            ensureVlcPluginEnv()
+            val home = System.getProperty("user.home") ?: ""
+            val so = File(home, ".local/lib/vlc/plugins/audio_filter/libslotify_dynamics_plugin.so")
+            VlcAttachTrace.log(
+                "stage2_plugin",
+                "exists=${so.isFile} path=${so.absolutePath} " +
+                    "java getenv VLC_PLUGIN_PATH=${System.getenv("VLC_PLUGIN_PATH")}",
+            )
+            VlcAttachTrace.log("stage3_factory", "MediaPlayerFactory() starting")
+            val f = MediaPlayerFactory()
+            VlcAttachTrace.log("stage3_factory", "MediaPlayerFactory() done")
+            VlcAttachTrace.moduleInBank("slotify_dynamics")
+            return f
+        }
+    }
 
     private val _snapshot = MutableStateFlow(PlayerSnapshot())
     override val snapshot: StateFlow<PlayerSnapshot> = _snapshot.asStateFlow()
@@ -108,18 +181,105 @@ class VlcAudioPlayer : AudioPlayer {
     }
 
     private fun pushDynamicsConfig() {
+        val ptr = player.mediaPlayerInstance().pointer
+        VlcAttachTrace.log(
+            "stage5_push",
+            "mpPtr=$ptr rust=${DynamicBalancingLinux.useRustEngine} " +
+                "rustAvail=${DynamicBalancingLinux.isRustAvailable} " +
+                "boost=$pendingBoostDb limiter=$pendingLimiter thr=$pendingThresholdDb",
+        )
         val ok = DynamicBalancingLinux.apply(
-            player.mediaPlayerInstance().pointer,
+            ptr,
             pendingBoostDb,
             pendingLimiter,
             pendingThresholdDb,
         )
-        val base = vlcDynamicsStatus(
-            pendingBoostDb,
-            pendingLimiter,
-            pendingThresholdDb,
+        VlcAttachTrace.log("stage5_push", "apply=$ok")
+        val rustOn = DynamicBalancingLinux.useRustEngine
+        _dynamicsStatus.value = when {
+            rustOn && !DynamicBalancingLinux.isRustAvailable ->
+                vlcRustDynamicsStatus(
+                    pendingBoostDb,
+                    pendingLimiter,
+                    pendingThresholdDb,
+                    pluginAvailable = false,
+                )
+            rustOn -> {
+                val base = vlcRustDynamicsStatus(
+                    pendingBoostDb,
+                    pendingLimiter,
+                    pendingThresholdDb,
+                    pluginAvailable = true,
+                )
+                if (ok) {
+                    // Live GR in the status line so metering is visible in Settings.
+                    val gr = DynamicBalancingLinux.rustGainReductionDb()
+                    if (gr > 0.05f) "$base · GR ${"%.1f".format(gr)}dB" else base
+                } else {
+                    "$base · plan not applied"
+                }
+            }
+            else -> {
+                val base = vlcDynamicsStatus(
+                    pendingBoostDb,
+                    pendingLimiter,
+                    pendingThresholdDb,
+                )
+                if (ok) base else "$base · vars unavailable"
+            }
+        }
+        ensureGrPolling()
+    }
+
+    /** Poll Rust combined GR into [reductionMeter] while playing (platform = 0). */
+    private fun ensureGrPolling() {
+        if (grJob?.isActive == true) return
+        grJob = scope.launch {
+            while (true) {
+                delay(50)
+                if (!DynamicBalancingLinux.useRustEngine) {
+                    if (_reductionMeter.value != 0f) _reductionMeter.value = 0f
+                    continue
+                }
+                val gr = DynamicBalancingLinux.rustGainReductionDb()
+                val norm = (gr / REDUCTION_METER_FULL_DB).coerceIn(0f, 1f)
+                _reductionMeter.value = norm
+                // Keep Settings status showing live GR (user confirmation path).
+                if (gr > 0.05f) {
+                    val base = vlcRustDynamicsStatus(
+                        pendingBoostDb,
+                        pendingLimiter,
+                        pendingThresholdDb,
+                        pluginAvailable = DynamicBalancingLinux.isRustAvailable,
+                    )
+                    val line = "$base · GR ${"%.1f".format(gr)}dB"
+                    if (_dynamicsStatus.value != line) {
+                        _dynamicsStatus.value = line
+                    }
+                }
+            }
+        }
+    }
+
+    private fun mediaDynamicsOptions(): Array<String> {
+        val opts = if (DynamicBalancingLinux.useRustEngine) {
+            vlcRustDynamicsMediaOptions(
+                pendingBoostDb,
+                pendingLimiter,
+                pendingThresholdDb,
+            ).toTypedArray()
+        } else {
+            vlcDynamicsMediaOptions(
+                pendingBoostDb,
+                pendingLimiter,
+                pendingThresholdDb,
+            ).toTypedArray()
+        }
+        VlcAttachTrace.log(
+            "stage6_opts",
+            "rust=${DynamicBalancingLinux.useRustEngine} opts=${opts.toList()}",
         )
-        _dynamicsStatus.value = if (ok) base else "$base · vars unavailable"
+        return opts
     }
 
     override fun load(path: String, startPaused: Boolean) {
@@ -130,16 +290,24 @@ class VlcAudioPlayer : AudioPlayer {
         errorPath = path
         errorGen = loadGen
         _snapshot.value = PlayerSnapshot(currentPath = path)
+        VlcAttachTrace.log("stage7_load", "path=$path startPaused=$startPaused")
+        // Must run before play: var_Set audio-filter while the aout is created.
         pushDynamicsConfig()
-        val opts = vlcDynamicsMediaOptions(
-            pendingBoostDb,
-            pendingLimiter,
-            pendingThresholdDb,
-        ).toTypedArray()
+        val opts = mediaDynamicsOptions()
+        VlcAttachTrace.log("stage7_play", "play opts=${opts.toList()}")
         if (startPaused) {
             player.media().startPaused(path, *opts)
         } else {
             player.media().play(path, *opts)
+        }
+        ensureGrPolling()
+        // Surface filter attach on the app console (not only VLC stderr).
+        scope.launch {
+            delay(800)
+            val dyn = runCatching { File("/tmp/slotify_dyn.log").readText() }.getOrDefault("")
+            if (dyn.isNotBlank()) {
+                println("SlotifyDyn log:\n$dyn")
+            }
         }
     }
 
@@ -168,11 +336,10 @@ class VlcAudioPlayer : AudioPlayer {
         pendingBoostDb = boostDb
         pendingLimiter = enableLimiter
         pendingThresholdDb = limiterThresholdDb.coerceIn(-24f, 0f)
-        _dynamicsStatus.value = vlcDynamicsStatus(
-            pendingBoostDb,
-            pendingLimiter,
-            pendingThresholdDb,
-        )
+        // Live push: Custom gain must reach the Rust global params **now**,
+        // not only after the debounced media reload.
+        pushDynamicsConfig()
+        ensureGrPolling()
     }
 
     /** Debounced so a Custom gain drag applies once after the finger settles. */
@@ -191,11 +358,7 @@ class VlcAudioPlayer : AudioPlayer {
         val wasPlaying = _snapshot.value.isPlaying
         runCatching { player.controls().stop() }
         pushDynamicsConfig()
-        val opts = vlcDynamicsMediaOptions(
-            pendingBoostDb,
-            pendingLimiter,
-            pendingThresholdDb,
-        ).toTypedArray()
+        val opts = mediaDynamicsOptions()
         _snapshot.value = PlayerSnapshot(currentPath = path, positionMs = 0)
         if (wasPlaying) {
             player.media().play(path, *opts)
@@ -230,6 +393,8 @@ class VlcAudioPlayer : AudioPlayer {
     override fun release() {
         reapplyJob?.cancel()
         reapplyJob = null
+        grJob?.cancel()
+        grJob = null
         runCatching { player.release() }
         runCatching { factory.release() }
         loadedPath = null

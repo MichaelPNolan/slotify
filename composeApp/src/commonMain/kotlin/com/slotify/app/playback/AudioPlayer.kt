@@ -79,8 +79,8 @@ interface AudioPlayer {
     /**
      * Live gain reduction 0f..1f for the volume-row bar — how far the monitored
      * peak sits past the limiter threshold, converted to attenuation at the
-     * limiter ratio (REDUCTION_METER_FULL_DB = full bar). Desktop: 0f (no peak
-     * meter on VLC compressor).
+     * limiter ratio (REDUCTION_METER_FULL_DB = full bar). Desktop RUST:
+     * combined GR from the slotify_dynamic_processor plugin.
      */
     val reductionMeter: StateFlow<Float>
 

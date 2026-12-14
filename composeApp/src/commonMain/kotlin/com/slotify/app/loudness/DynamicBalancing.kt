@@ -6,14 +6,23 @@ import kotlin.math.pow
 
 // ── Limiter / meter constants (shared Android DynamicsProcessing + VLC) ──
 
+/** Platform DSP (Android DynamicsProcessing / VLC gain+compressor) — default. */
+const val DYNAMICS_ENGINE_PLATFORM = "PLATFORM"
+
+/** Optional Rust chain (`slotify-dynamic-processor` via VLC filter on desktop). */
+const val DYNAMICS_ENGINE_RUST = "RUST"
+
 /** Limiter stage constants (Android DynamicsProcessing; mirrored on VLC). */
 const val LIMITER_RATIO = 1.5f
 const val LIMITER_ATTACK_MS = 5f
 const val LIMITER_RELEASE_MS = 50f
 const val LIMITER_POST_GAIN_DB = -3f
 
-/** Full scale of the volume-row reduction bar: this much gain reduction fills it. */
-const val REDUCTION_METER_FULL_DB = 3f
+/**
+ * Full scale of the volume-row reduction bar: this much gain reduction fills it.
+ * 3dB pegged on any real material; 12dB leaves headroom so moderate GR is readable.
+ */
+const val REDUCTION_METER_FULL_DB = 12f
 
 /**
  * Gain reduction (dB) a [ratio] compressor applies to a peak past [thresholdDb]:
@@ -308,6 +317,57 @@ fun vlcDynamicsStatus(
         }
     }
 }
+
+// ── Optional Rust dynamics (slotify-dynamic-processor) on desktop VLC ──
+
+/** True when settings ask for the Rust engine (desktop host only for now). */
+fun usesRustDynamics(engine: String): Boolean =
+    engine.equals(DYNAMICS_ENGINE_RUST, ignoreCase = true)
+
+/** VLC filter chain for the Rust engine — empty when the plan is neutral. */
+fun vlcRustDynamicsFilterChain(
+    boostDb: Float,
+    enableLimiter: Boolean,
+): String {
+    val need = abs(boostDb.coerceIn(-24f, 24f)) > 0.01f || enableLimiter
+    return if (need) RUST_DYNAMICS_FILTER else ""
+}
+
+/** VLC media options for RUST engine (filter name only; params go via C ABI). */
+fun vlcRustDynamicsMediaOptions(
+    boostDb: Float,
+    enableLimiter: Boolean,
+    limiterThresholdDb: Float,
+): List<String> {
+    val chain = vlcRustDynamicsFilterChain(boostDb, enableLimiter)
+    if (chain.isEmpty()) return emptyList()
+    return listOf(":audio-filter=$chain")
+}
+
+/** Settings/status line for the Rust desktop path. */
+fun vlcRustDynamicsStatus(
+    boostDb: Float,
+    enableLimiter: Boolean,
+    limiterThresholdDb: Float,
+    pluginAvailable: Boolean,
+): String {
+    if (!pluginAvailable) {
+        return "Rust dynamics: plugin not found (make -C …/vlc && make install)"
+    }
+    val boost = boostDb.coerceIn(-24f, 24f)
+    if (abs(boost) <= 0.01f && !enableLimiter) {
+        return "Desktop Rust dynamics: neutral"
+    }
+    val thr = limiterThresholdDb.coerceIn(-24f, 0f)
+    return buildString {
+        append("Desktop Rust dynamics")
+        if (abs(boost) > 0.01f) append(" makeup=${boost}dB")
+        if (enableLimiter) append(" limit thr=${thr}dB")
+    }
+}
+
+/** VLC module shortcut for the Rust audio filter. */
+const val RUST_DYNAMICS_FILTER = "slotify_dynamics"
 
 // ── Volume-row UX helpers ──
 

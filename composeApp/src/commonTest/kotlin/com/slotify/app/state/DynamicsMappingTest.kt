@@ -1,13 +1,21 @@
 package com.slotify.app.state
 
+import com.slotify.app.loudness.DYNAMICS_ENGINE_PLATFORM
+import com.slotify.app.loudness.DYNAMICS_ENGINE_RUST
+import com.slotify.app.loudness.RUST_DYNAMICS_FILTER
 import com.slotify.app.loudness.vlcDynamicsMediaOptions
 import com.slotify.app.loudness.vlcDynamicsStatus
+import com.slotify.app.loudness.vlcRustDynamicsFilterChain
+import com.slotify.app.loudness.vlcRustDynamicsMediaOptions
+import com.slotify.app.loudness.vlcRustDynamicsStatus
+import com.slotify.app.loudness.usesRustDynamics
 import com.slotify.app.loudness.LIMITER_RATIO
 import com.slotify.app.loudness.LIMITER_ATTACK_MS
 import com.slotify.app.loudness.LIMITER_RELEASE_MS
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class DynamicsMappingTest {
@@ -17,6 +25,10 @@ class DynamicsMappingTest {
         assertEquals(
             emptyList(),
             vlcDynamicsMediaOptions(boostDb = 0f, enableLimiter = false, limiterThresholdDb = 0f),
+        )
+        assertEquals(
+            emptyList(),
+            vlcRustDynamicsMediaOptions(boostDb = 0f, enableLimiter = false, limiterThresholdDb = 0f),
         )
     }
 
@@ -71,5 +83,26 @@ class DynamicsMappingTest {
         assertTrue(s.contains("makeup=6.0dB"))
         assertTrue(s.contains("thr=-1.0dB"))
         assertTrue(s.contains("ratio=$LIMITER_RATIO"))
+    }
+
+    @Test
+    fun rustEngineFlagAndFilterChain() {
+        assertFalse(usesRustDynamics(DYNAMICS_ENGINE_PLATFORM))
+        assertTrue(usesRustDynamics(DYNAMICS_ENGINE_RUST))
+        assertTrue(usesRustDynamics("rust"))
+        assertEquals("", vlcRustDynamicsFilterChain(0f, false))
+        assertEquals(RUST_DYNAMICS_FILTER, vlcRustDynamicsFilterChain(6f, false))
+        assertEquals(RUST_DYNAMICS_FILTER, vlcRustDynamicsFilterChain(0f, true))
+        val opts = vlcRustDynamicsMediaOptions(6f, true, -1f)
+        assertEquals(listOf(":audio-filter=$RUST_DYNAMICS_FILTER"), opts)
+    }
+
+    @Test
+    fun rustStatusReportsMissingPlugin() {
+        val s = vlcRustDynamicsStatus(6f, true, -1f, pluginAvailable = false)
+        assertTrue(s.contains("plugin not found"))
+        val ok = vlcRustDynamicsStatus(6f, true, -1f, pluginAvailable = true)
+        assertTrue(ok.contains("Rust dynamics"))
+        assertTrue(ok.contains("makeup=6.0dB"))
     }
 }

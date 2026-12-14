@@ -52,8 +52,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.slotify.app.loudness.DYNAMICS_ENGINE_PLATFORM
+import com.slotify.app.loudness.DYNAMICS_ENGINE_RUST
 import com.slotify.app.loudness.supportsLoudnessBalance
 import com.slotify.app.loudness.usesAndroidDynamicsEngine
+import com.slotify.app.loudness.usesRustDynamics
 import com.slotify.app.metadata.MetadataManager
 import com.slotify.app.metadata.MetadataSource
 import com.slotify.app.metadata.mergeMetadataSourceStates
@@ -80,11 +83,19 @@ fun SettingsScreen(state: AppCoordinator) {
     val markedForDelete = library.count { it.mark == RowMark.DELETE }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Text(
-            text = "Settings",
-            style = MaterialTheme.typography.headlineSmall,
-            modifier = Modifier.padding(16.dp, 16.dp, 16.dp, 0.dp),
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            com.slotify.app.ui.QuitCloseIcon(state)
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.padding(start = 4.dp),
+            )
+        }
 
         Box(modifier = Modifier.fillMaxSize()) {
             CoverBackdrop(state)
@@ -528,6 +539,42 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
             onCheckedChange = { on ->
                 state.updateSettings { s -> s.copy(showLoudnessChips = on) }
             },
+        )
+    }
+
+    // Desktop only: optional Rust dynamics (slotify-dynamic-processor). Android
+    // keeps DynamicsProcessing until the ExoPlayer host lands.
+    if (!usesAndroidDynamicsEngine()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "Rust dynamics (experimental)",
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
+            )
+            Switch(
+                checked = usesRustDynamics(settings.dynamicsEngine),
+                onCheckedChange = { on ->
+                    state.updateSettings { s ->
+                        s.copy(
+                            dynamicsEngine = if (on) {
+                                DYNAMICS_ENGINE_RUST
+                            } else {
+                                DYNAMICS_ENGINE_PLATFORM
+                            },
+                        )
+                    }
+                    state.refreshLoudnessForCurrentTrack()
+                },
+            )
+        }
+        Text(
+            text = if (usesRustDynamics(settings.dynamicsEngine)) {
+                "Rust: makeup → compress → limit with live gain-reduction meter."
+            } else {
+                "Platform: VLC gain + compressor (or Android DynamicsProcessing)."
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
 

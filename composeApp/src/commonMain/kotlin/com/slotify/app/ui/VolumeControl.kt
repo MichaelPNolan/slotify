@@ -178,7 +178,9 @@ fun VolumeControl(state: AppCoordinator) {
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
                     contentAlignment = Alignment.CenterStart,
                 ) {
-                    if (reduction > 0.01f && loudness.limiting) {
+                    // Live GR (Rust engine) or Android Visualizer estimate.
+                    // Show whenever there is reduction — not only when “Limiting”.
+                    if (reduction > 0.01f) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.CenterStart)

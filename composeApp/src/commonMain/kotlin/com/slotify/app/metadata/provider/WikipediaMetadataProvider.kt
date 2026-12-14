@@ -107,12 +107,13 @@ class WikipediaMetadataProvider(
         }
 
         val summary = best
-        var photo = summary?.photo
         val title = summary?.title ?: exact?.title ?: n
-        if (photo.isNullOrBlank()) {
-            photo = fetchLeadPhoto(title, priority)
-                ?: if (title != n) fetchLeadPhoto(n, priority) else null
-        }
+        val photo = pickArtistPhoto(
+            artistName = n,
+            summaryPhoto = summary?.photo,
+            articleTitles = listOfNotNull(title, exact?.title, n).distinct(),
+            priority = priority,
+        )
         val bio = summary?.bio
         if (bio.isNullOrBlank() && photo.isNullOrBlank()) return null
         return ArtistWikiPage(bio = bio?.takeIf { it.isNotBlank() }, photo = photo?.takeIf { it.isNotBlank() }, title = summary?.title ?: title.takeIf { it.isNotBlank() })
@@ -213,40 +214,175 @@ class WikipediaMetadataProvider(
     }
 
     /**
-     * Lead photo from REST `page/media-list` (landofoz `getPageMediaList`):
-     * `leadImage` first, else first article-order photo. Drops SVG/icon/logo
-     * and anything whose largest rendering is &lt; 100px. No HTML scrape.
+     * Best artist photo: summary lead + full media-list walk + Commons
+     * `imageinfo` spider on `File:` titles (size/mime) — score, then pick.
+     * Never settles for the first hit when a better portrait is one hop away.
      */
-    suspend fun fetchLeadPhoto(
-        title: String,
+    suspend fun pickArtistPhoto(
+        artistName: String,
+        summaryPhoto: String?,
+        articleTitles: List<String>,
         priority: MetadataPriority = MetadataPriority.Background,
     ): String? {
+        val candidates = linkedMapOf<String, WikiPhotoCandidate>()
+        fun add(c: WikiPhotoCandidate?) {
+            val url = c?.url?.takeIf { it.isNotBlank() } ?: return
+            if (isRejectedWikiPhotoTitle(c.fileTitle) && c.source != "summary") return
+            val prev = candidates[url]
+            candidates[url] = if (prev == null) {
+                c
+            } else {
+                prev.copy(
+                    lead = prev.lead || c.lead,
+                    fileTitle = prev.fileTitle.ifBlank { c.fileTitle },
+                    width = maxOf(prev.width ?: 0, c.width ?: 0).takeIf { it > 0 },
+                    height = maxOf(prev.height ?: 0, c.height ?: 0).takeIf { it > 0 },
+                    source = if (c.source == "commons") "commons" else prev.source,
+                )
+            }
+        }
+
+        summaryPhoto?.takeIf { it.isNotBlank() }?.let { raw ->
+            val url = shippableUrl(raw)
+            add(
+                WikiPhotoCandidate(
+                    url = url,
+                    fileTitle = fileNameFromUrl(url),
+                    lead = true,
+                    source = "summary",
+                ),
+            )
+        }
+
+        // Spider every article title’s media-list (not only when summary is empty).
+        val fileTitles = mutableListOf<String>()
+        for (article in articleTitles) {
+            for (item in mediaListItems(article, priority)) {
+                add(item)
+                val ft = item.fileTitle
+                if (ft.isNotBlank() && ft !in fileTitles) fileTitles += ft
+            }
+        }
+
+        // Enrich File: candidates with Commons dimensions / clean originals.
+        if (fileTitles.isNotEmpty()) {
+            for (enriched in commonsImageInfos(fileTitles, priority)) {
+                add(enriched)
+            }
+        }
+
+        if (candidates.isEmpty()) return null
+        return candidates.values
+            .maxByOrNull { scoreWikiPhoto(it, artistName) }
+            ?.takeIf { scoreWikiPhoto(it, artistName) > 0.0 }
+            ?.url
+    }
+
+    /**
+     * REST `page/media-list` → scored photo candidates (lead first in list
+     * order; drops SVG/icon/logo/signature junk and tiny renderings).
+     */
+    private suspend fun mediaListItems(
+        title: String,
+        priority: MetadataPriority,
+    ): List<WikiPhotoCandidate> {
         val url = "$BASE/api/rest_v1/page/media-list/${encodePath(title)}"
         val body = limiter.execute(priority) {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
-        val text = (body as? MetadataHttpResult.Ok)?.body ?: return null
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
-        val items = json.optJSONArray("items") ?: return null
-        val candidates = mutableListOf<Pair<Boolean, String>>() // lead → url
+        val text = (body as? MetadataHttpResult.Ok)?.body ?: return emptyList()
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
+        val items = json.optJSONArray("items") ?: return emptyList()
+        val out = mutableListOf<WikiPhotoCandidate>()
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
             if (item.optString("type", "") != "image") continue
             val fileTitle = item.optString("title", "")
-            if (fileTitle.endsWith(".svg", ignoreCase = true)) continue
-            if (fileTitle.contains("icon", ignoreCase = true)) continue
-            if (fileTitle.contains("logo", ignoreCase = true)) continue
+            if (isRejectedWikiPhotoTitle(fileTitle)) continue
             val srcset = item.optJSONArray("srcset") ?: continue
             val largest = renderingsLargestFirst(srcset).firstOrNull() ?: continue
             val width = renderedWidthOf(largest)
             if (width != null && width < MIN_IMAGE_WIDTH) continue
-            val lead = item.optBoolean("leadImage", false)
-            candidates.add(lead to largest)
+            out.add(
+                WikiPhotoCandidate(
+                    url = largest,
+                    fileTitle = fileTitle,
+                    lead = item.optBoolean("leadImage", false),
+                    width = width,
+                    source = "media",
+                ),
+            )
         }
-        if (candidates.isEmpty()) return null
-        candidates.sortByDescending { it.first }
-        return candidates.first().second
+        return out
     }
+
+    /**
+     * Spider Commons `imageinfo` for `File:` titles — real pixel size + mime
+     * so logos/sprites can be dropped and portraits scored properly.
+     * Host is commons.wikimedia.org (not the en.wikipedia limiter lane).
+     */
+    private suspend fun commonsImageInfos(
+        fileTitles: List<String>,
+        priority: MetadataPriority,
+        limit: Int = 8,
+    ): List<WikiPhotoCandidate> {
+        val batch = fileTitles
+            .filter { it.startsWith("File:", ignoreCase = true) }
+            .filter { !isRejectedWikiPhotoTitle(it) }
+            .distinct()
+            .take(limit)
+        if (batch.isEmpty()) return emptyList()
+        // Pipe-join raw File: titles, then encode the whole titles value once.
+        val titled = encodeQueryValue(batch.joinToString("|"))
+        val url = "$COMMONS_BASE/w/api.php?action=query&format=json&formatversion=2" +
+            "&prop=imageinfo&iiprop=url|size|mime&titles=$titled"
+        val body = commonsLimiter.execute(priority) {
+            http.getText(url, mapOf("User-Agent" to USER_AGENT))
+        }
+        val text = (body as? MetadataHttpResult.Ok)?.body ?: return emptyList()
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
+        val pages = json.optJSONObject("query")?.optJSONArray("pages") ?: return emptyList()
+        val out = mutableListOf<WikiPhotoCandidate>()
+        for (i in 0 until pages.length()) {
+            val page = pages.optJSONObject(i) ?: continue
+            if (page.optBoolean("missing", false)) continue
+            val info = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: continue
+            val mime = info.optString("mime")
+            if (mime.isNotBlank() && !mime.startsWith("image/")) continue
+            if (mime == "image/svg+xml") continue
+            val w = info.optInt("width", 0)
+            val h = info.optInt("height", 0)
+            if (w in 1 until MIN_IMAGE_WIDTH) continue
+            val raw = info.optString("source").takeIf { it.isNotBlank() }
+                ?: info.optString("url").takeIf { it.isNotBlank() }
+                ?: continue
+            val fileTitle = page.optString("title")
+            if (isRejectedWikiPhotoTitle(fileTitle)) continue
+            out.add(
+                WikiPhotoCandidate(
+                    url = shippableUrl(raw),
+                    fileTitle = fileTitle,
+                    width = w.takeIf { it > 0 },
+                    height = h.takeIf { it > 0 },
+                    source = "commons",
+                ),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Lead photo from REST `page/media-list` (legacy single-shot path).
+     * Prefer [pickArtistPhoto] — this remains for callers that only need a
+     * quick lead without Commons spider.
+     */
+    suspend fun fetchLeadPhoto(
+        title: String,
+        priority: MetadataPriority = MetadataPriority.Background,
+    ): String? =
+        mediaListItems(title, priority)
+            .filter { !isRejectedWikiPhotoTitle(it.fileTitle) }
+            .maxByOrNull { if (it.lead) 1 else 0 }?.url
 
     /** srcset entries sorted by scale (`2x` > `1.5x` > `1x`); missing scale last. */
     private fun renderingsLargestFirst(srcset: org.json.JSONArray): List<String> {
@@ -280,8 +416,12 @@ class WikipediaMetadataProvider(
 
     companion object {
         const val BASE = "https://en.wikipedia.org"
+        const val COMMONS_BASE = "https://commons.wikimedia.org"
         const val USER_AGENT = "Slotify/0.6.1 (local music player; metadata)"
         const val MIN_IMAGE_WIDTH = 100
+
+        /** Commons spider lane — separate host from [WikipediaHostLimiter]. */
+        val commonsLimiter: MetadataRateLimiter = MetadataRateLimiter(150)
 
         /** Music-biased search suffixes when the plain query looks non-music. */
         val MUSIC_SEARCH_SUFFIXES = listOf("band", "singer", "musician")
@@ -310,3 +450,91 @@ data class ArtistWikiPage(
     /** Resolved article title when search redirected (else blank). */
     val title: String? = null,
 )
+
+/** One image candidate from summary / media-list / Commons imageinfo. */
+data class WikiPhotoCandidate(
+    val url: String,
+    val fileTitle: String = "",
+    val lead: Boolean = false,
+    val width: Int? = null,
+    val height: Int? = null,
+    /** `summary` | `media` | `commons`. */
+    val source: String = "media",
+)
+
+/**
+ * Drop non-photos: SVG, icons, logos, signatures, maps, sound placeholders,
+ * Commons UI chrome, and other graphic junk that shows up in media-lists.
+ */
+fun isRejectedWikiPhotoTitle(fileTitle: String): Boolean {
+    val t = fileTitle.trim().lowercase()
+    if (t.isEmpty()) return false
+    if (t.endsWith(".svg")) return true
+    val name = t.removePrefix("file:")
+    val banned = listOf(
+        "icon", "logo", "signature", "wordmark", "banner", "flag",
+        "coat of arms", "coat_of_arms", "map", "sound", "audio", "mime",
+        "wiki.png", "commons-logo", "edit", "magnify", "folder",
+        "question", "symbol", "stamp", "postage", "chart", "graph",
+        "diagram", "plot", "relief", "blank", "nuvola", "gnome-",
+        "arrow", "padlock", "crystal", "app.", "application",
+        "openclipart", "star_of_", "heart.svg", "barnstar",
+        "ambox", "question_book", "disambig", "periodic",
+    )
+    if (banned.any { name.contains(it) }) return true
+    // Bare Commons utility files.
+    if (name.startsWith("commons-logo") || name.startsWith("symbol")) return true
+    return false
+}
+
+/** Path basename from a URL (`…/Foo_bar.jpg?x` → `foo_bar.jpg`). */
+fun fileNameFromUrl(url: String): String =
+    url.substringBefore('?').substringAfterLast('/').lowercase()
+
+/**
+ * Score one candidate for “artist photo” duty. Higher is better;
+ * [Double.NEGATIVE_INFINITY] = reject. Lead + artist-name match + portrait
+ * + real pixel size beat an arbitrary first media-list hit.
+ */
+fun scoreWikiPhoto(candidate: WikiPhotoCandidate, artistName: String): Double {
+    if (isRejectedWikiPhotoTitle(candidate.fileTitle)) return Double.NEGATIVE_INFINITY
+    var score = 0.0
+    if (candidate.lead) score += 40.0
+    score += when (candidate.source) {
+        "summary" -> 25.0
+        "commons" -> 18.0
+        else -> 10.0
+    }
+    val hay = (candidate.fileTitle + " " + candidate.url).lowercase()
+    for (token in artistNameTokens(artistName)) {
+        if (token.length >= 3 && hay.contains(token)) score += 30.0
+    }
+    val w = candidate.width
+    val h = candidate.height
+    if (w != null && h != null && w > 0 && h > 0) {
+        score += when {
+            h > w -> 22.0 // portrait — typical person shot
+            w > h * 1.4 -> 6.0 // landscape stage/group
+            else -> 12.0
+        }
+        score += when {
+            w >= 800 -> 15.0
+            w >= 400 -> 8.0
+            else -> 0.0
+        }
+        if (w < 200 && h < 200) score -= 40.0
+    }
+    return score
+}
+
+/** Lowercase name tokens (letters/digits), length ≥ 3, ASCII-folded. */
+fun artistNameTokens(name: String): List<String> =
+    name.lowercase()
+        .split(Regex("""[^\p{L}\p{N}]+"""))
+        .filter { it.isNotEmpty() }
+        .map { foldDiacritics(it) }
+        .filter { it.length >= 3 }
+
+private fun foldDiacritics(value: String): String =
+    java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
+        .replace(Regex("""\p{M}"""), "")

@@ -12,6 +12,12 @@ actual fun supportsLoudnessBalance(): Boolean = Build.VERSION.SDK_INT >= 28
 
 actual fun usesAndroidDynamicsEngine(): Boolean = true
 
+actual fun notifyDynamicsEngine(engine: String) {
+    // Android RUST host (ExoPlayer AudioProcessor) is a later phase.
+}
+
+actual fun desktopDynamicsGainReductionDb(): Float = 0f
+
 actual fun analyseFileLoudness(path: String): LoudnessResult? = runCatching {
     val src = File(path)
     if (!src.isFile || src.length() == 0L) {
