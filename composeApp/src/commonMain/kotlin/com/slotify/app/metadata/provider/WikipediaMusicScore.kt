@@ -44,6 +44,14 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
         "r&b", "r and b", "soul singer", "jazz", "indie rock",
         "music duo", "electronic music", "music group", "music project",
         "is a french electronic", "is an american rock", "is a british rock",
+        // Common Wikipedia lead shapes (Depeche Mode: "English electronic band").
+        "english electronic", "american electronic", "french electronic",
+        "german electronic", "british electronic", "electronic band",
+        "music band", "band formed", "boy band", "girl group", "jazz band",
+        "pop band", "indie band", "metal band", "folk band", "rock group",
+        "music act", "debut album", "studio albums", "and songwriter",
+        "are a band", "are an english", "are an american", "are a british",
+        "are a swedish", "are a canadian", "the band", "the duo", "the group",
     )
 
     for (m in musicTitleMarkers) {

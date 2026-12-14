@@ -27,9 +27,15 @@ pub struct DynamicsProcessor {
 }
 
 impl DynamicsProcessor {
+    /// Slotify supports **mono (1) and stereo (2) only**. Host must downmix
+    /// or bypass for 5.1+; we never remap or drop channels here.
     pub fn new(sample_rate: f32, channels: usize, params: DynamicsParams) -> Self {
         let sr = if sample_rate > 0.0 { sample_rate } else { 48_000.0 };
-        let ch = channels.max(1);
+        debug_assert!(
+            (1..=2).contains(&channels),
+            "slotify DSP is mono/stereo only (got {channels} ch) — downmix or bypass at the host",
+        );
+        let ch = if channels < 1 { 1 } else { channels.min(2) };
         Self {
             params,
             sample_rate: sr,
@@ -84,24 +90,30 @@ impl DynamicsProcessor {
     /// Process interleaved PCM **in place**. Length must be a multiple of channels.
     pub fn process_interleaved(&mut self, samples: &mut [f32]) {
         let ch = self.channels;
-        if ch == 0 || samples.is_empty() {
+        // Mono/stereo only — never treat multichannel as N independent streams.
+        if ch == 0 || ch > 2 || samples.is_empty() {
             return;
         }
         let frames = samples.len() / ch;
         let makeup = db_to_amp(self.params.makeup_db);
 
-        let comp = self.params.compressor.clone();
-        let lim = self.params.limiter.clone();
+        // Scalar copies once per block — no Clone/heap in the sample loop.
+        let comp_on = self.params.compressor.enabled;
+        let comp_thr = self.params.compressor.threshold_db;
+        let comp_ratio = self.params.compressor.ratio;
+        let comp_knee = self.params.compressor.knee_db;
+        let lim_on = self.params.limiter.enabled;
+        let lim_ceiling_db = self.params.limiter.ceiling_db;
 
-        let comp_attack = coeff(self.sample_rate, comp.attack_ms);
-        let comp_release = coeff(self.sample_rate, comp.release_ms);
-        let lim_attack = coeff(self.sample_rate, lim.attack_ms);
-        let lim_release = coeff(self.sample_rate, lim.release_ms);
+        let comp_attack = coeff(self.sample_rate, self.params.compressor.attack_ms);
+        let comp_release = coeff(self.sample_rate, self.params.compressor.release_ms);
+        let lim_attack = coeff(self.sample_rate, self.params.limiter.attack_ms);
+        let lim_release = coeff(self.sample_rate, self.params.limiter.release_ms);
         let gr_attack = coeff(self.sample_rate, self.params.gr_attack_ms);
         let gr_release = coeff(self.sample_rate, self.params.gr_release_ms);
 
-        let ceiling_amp = if lim.enabled {
-            db_to_amp(lim.ceiling_db)
+        let ceiling_amp = if lim_on {
+            db_to_amp(lim_ceiling_db)
         } else {
             f32::INFINITY
         };
@@ -118,8 +130,8 @@ impl DynamicsProcessor {
 
             // Shared peak envelope when both stages are on.
             let (det_attack, det_release) = select_detector_coeffs(
-                comp.enabled,
-                lim.enabled,
+                comp_on,
+                lim_on,
                 comp_attack,
                 comp_release,
                 lim_attack,
@@ -136,8 +148,8 @@ impl DynamicsProcessor {
             }
 
             // Compressor static curve → smoothed gain.
-            let target_comp = if comp.enabled && comp.ratio > 1.0 {
-                compressor_gain(self.envelope, comp.threshold_db, comp.ratio, comp.knee_db)
+            let target_comp = if comp_on && comp_ratio > 1.0 {
+                compressor_gain(self.envelope, comp_thr, comp_ratio, comp_knee)
             } else {
                 1.0
             };
@@ -163,7 +175,7 @@ impl DynamicsProcessor {
                     post_peak = a;
                 }
             }
-            let target_lim = if lim.enabled && post_peak > ceiling_amp && post_peak > 0.0 {
+            let target_lim = if lim_on && post_peak > ceiling_amp && post_peak > 0.0 {
                 ceiling_amp / post_peak
             } else {
                 1.0
@@ -178,7 +190,7 @@ impl DynamicsProcessor {
 
             // Hard catch-up so this sample never exceeds the ceiling.
             let mut g_lim = self.lim_gain;
-            if lim.enabled && post_peak > 0.0 {
+            if lim_on && post_peak > 0.0 {
                 let max_ok = ceiling_amp / post_peak;
                 if post_peak * g_lim > ceiling_amp {
                     g_lim = max_ok.min(g_lim);

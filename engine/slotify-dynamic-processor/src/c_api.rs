@@ -3,6 +3,10 @@
 //!
 //! Design notes for Android (future):
 //! - `sdp_process_i16` matches Media3 `AudioProcessor` int16 ByteBuffers.
+//! - **Real-time:** `sdp_process_f32` / `sdp_process_i16` do not allocate
+//!   (i16 uses a 1KB stack scratch). Call `sdp_set_params` between blocks only.
+//!   Channels: mono (1) and stereo (2) only — `sdp_create` rejects > 2.
+//!   `sdp_sync_global_params` uses try_lock — never blocks on the audio thread.
 //! - `sdp_process_f32` matches float PCM / f32 sinks.
 //! - Params are copied into the instance (slot-in): host can push a new
 //!   `SdpParams` between blocks without recreating the chain.
@@ -102,6 +106,14 @@ static LAST_GR_BITS: AtomicU32 = AtomicU32::new(0);
 
 /// Process-wide CorrectionPlan params (shared by VLC plugin + Kotlin JNA).
 /// Lives in **this** cdylib so every dlopen of the plugin shares one copy.
+///
+/// Locking model (keep it this simple):
+/// - **Control / UI:** `sdp_set_global_from_plan` / `sdp_get_global_plan` use `lock()`
+///   — rare (slider / track change), blocking is fine.
+/// - **Audio:** `sdp_sync_global_params` uses `try_lock()` only — if the control
+///   thread holds the mutex, the callback keeps last params instead of waiting.
+/// Uncontended `try_lock` is a single CAS; no allocation, no priority inversion
+/// from a blocked audio thread.
 static GLOBAL_PARAMS: Mutex<SdpParams> = Mutex::new(SdpParams {
     makeup_db: 0.0,
     compressor_enabled: 0,
@@ -147,16 +159,21 @@ pub extern "C" fn sdp_set_global_from_plan(
 }
 
 /// Copy process-wide params into [p] (called every audio block by the VLC filter).
+///
+/// **Never blocks the audio thread.** Uses `try_lock`: if Kotlin is mid-update,
+/// this block keeps the previous params and returns 0. One stale block (~10ms)
+/// is inaudible; waiting on a mutex in the callback is not.
 #[no_mangle]
 pub extern "C" fn sdp_sync_global_params(p: *mut DynamicsProcessor) -> c_int {
     if p.is_null() {
         return -1;
     }
-    let g = match GLOBAL_PARAMS.lock() {
-        Ok(g) => *g,
-        Err(_) => return -1,
+    let Ok(g) = GLOBAL_PARAMS.try_lock() else {
+        return 0; // contended — skip this block, do not wait
     };
-    unsafe { &mut *p }.set_params(g.to_dynamics());
+    let copy = *g;
+    drop(g);
+    unsafe { &mut *p }.set_params(copy.to_dynamics());
     0
 }
 
@@ -183,10 +200,11 @@ pub extern "C" fn sdp_get_global_plan(
     0
 }
 
-/// Create a processor. `channels` ≥ 1. Null on OOM.
+/// Create a processor. **Mono (1) or stereo (2) only** — else NULL.
+/// Multichannel hosts must downmix to stereo first or bypass the DSP.
 #[no_mangle]
 pub extern "C" fn sdp_create(sample_rate: f32, channels: c_int, params: *const SdpParams) -> *mut DynamicsProcessor {
-    if channels < 1 {
+    if channels < 1 || channels > 2 {
         return std::ptr::null_mut();
     }
     let p = if params.is_null() {
@@ -273,12 +291,19 @@ pub extern "C" fn sdp_process_i16(p: *mut DynamicsProcessor, samples: *mut i16, 
     if buf.len() % proc.channels() != 0 {
         return -2;
     }
-    // Convert → f32 → process → convert back (scratch on stack per chunk).
-    const CHUNK: usize = 1024;
-    let mut scratch = vec![0f32; CHUNK];
+    // Convert → f32 → process → convert back. Scratch is **stack** only
+    // (no heap in the audio callback). CHUNK is a multiple of 1 and 2; we
+    // still shrink each step to a whole frame count so stereo never splits.
+    const CHUNK: usize = 256;
+    let ch = proc.channels();
+    let mut scratch = [0f32; CHUNK];
     let mut i = 0;
     while i < buf.len() {
-        let n = (buf.len() - i).min(CHUNK);
+        let mut n = (buf.len() - i).min(CHUNK);
+        n -= n % ch; // complete interleaved frames only
+        if n == 0 {
+            return -2;
+        }
         for j in 0..n {
             scratch[j] = buf[i + j] as f32 / 32768.0;
         }

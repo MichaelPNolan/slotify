@@ -31,8 +31,13 @@ class WikipediaMetadataProvider(
 
     override suspend fun fetch(query: MetadataFetchQuery): ProviderFetch? {
         if (query.wantArtistBio && query.artist.isNotBlank() && query.title.isBlank()) {
-            fetchArtistPage(query.artist) ?: return null
-            return null
+            val page = fetchArtistPage(query.artist) ?: return null
+            return ProviderFetch(
+                sourceId = id,
+                artist = query.artist,
+                artworkUrl = page.photo,
+                artistBio = page.bio,
+            )
         }
         return null
     }
@@ -145,7 +150,13 @@ class WikipediaMetadataProvider(
             if (bestPage != null && pre + SUMMARY_FETCH_SLACK < bestScore) continue
             val page = fetchSummary(hit.title, priority) ?: continue
             val score = musicRelevanceScore(page.title ?: hit.title, page.bio, query)
-            if (score > localBestScore) {
+            // Never trade a real bio for a photo-only (or empty) hit unless the
+            // current page has no text either — empty extract is common on
+            // media-list-only pages and used to wipe Depeche Mode-scale bios.
+            val betterText = !page.bio.isNullOrBlank() &&
+                (bestPage?.bio.isNullOrBlank() || score > localBestScore + 1.0)
+            val betterAny = bestPage?.bio.isNullOrBlank() && score > localBestScore
+            if (betterText || betterAny) {
                 localBestScore = score
                 localBestPage = page
                 improved = score to page
@@ -168,6 +179,7 @@ class WikipediaMetadataProvider(
         // REST summary `type` is a string ("standard" | "disambiguation").
         if (json.optString("type") == "disambiguation") return null
         val extract = json.optString("extract").takeIf { it.isNotBlank() }
+            ?: json.optString("description").takeIf { it.isNotBlank() }
         val photo = json.optJSONObject("originalimage")?.optString("source")
             ?.takeIf { it.isNotBlank() }
             ?: json.optJSONObject("thumbnail")?.optString("source")

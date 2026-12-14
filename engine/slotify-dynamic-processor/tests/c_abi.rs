@@ -84,3 +84,35 @@ fn c_abi_null_safety() {
     assert_eq!(rc, 0);
     let _ = 0 as c_int;
 }
+
+#[test]
+fn sdp_create_rejects_multichannel() {
+    let params = SdpParams::default();
+    assert!(sdp_create(48_000.0, 3, &params).is_null());
+    assert!(sdp_create(48_000.0, 6, &params).is_null());
+    assert!(sdp_create(48_000.0, 8, &params).is_null());
+    assert!(!sdp_create(48_000.0, 1, &params).is_null());
+    assert!(!sdp_create(48_000.0, 2, &params).is_null());
+    // leak-free create/destroy of valid handles
+    let m = sdp_create(48_000.0, 1, &params);
+    assert!(!m.is_null());
+    sdp_destroy(m);
+    let s = sdp_create(48_000.0, 2, &params);
+    assert!(!s.is_null());
+    sdp_destroy(s);
+}
+
+#[test]
+fn sdp_process_i16_keeps_stereo_frames_whole() {
+    let params = SdpParams::default();
+    let p = sdp_create(48_000.0, 2, &params);
+    assert!(!p.is_null());
+    // Odd-looking length that is still a multiple of 2 (complete frames).
+    let mut buf: Vec<i16> = vec![1000; 2 * 257];
+    let rc = sdp_process_i16(p, buf.as_mut_ptr(), buf.len());
+    assert_eq!(rc, 0, "len is whole frames of stereo");
+    // Buffer length not multiple of channels → error, no partial frame work.
+    let mut bad: Vec<i16> = vec![0; 3];
+    assert_eq!(sdp_process_i16(p, bad.as_mut_ptr(), bad.len()), -2);
+    sdp_destroy(p);
+}

@@ -20,6 +20,8 @@ data class ProviderFetch(
     val disambiguation: String? = null,
     val lyrics: String? = null,
     val artworkUrl: String? = null,
+    /** Artist lead / bio (Wikipedia extract). Not stored on tracks. */
+    val artistBio: String? = null,
     /** Suggested years from identity/search (origin-year preference uses max when no releaseDate). */
     val suggestionYears: List<Int> = emptyList(),
     /** Extra provenance for the façade (e.g. thai source URL). */

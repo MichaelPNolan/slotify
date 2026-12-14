@@ -160,8 +160,10 @@ static int Open(vlc_object_t *p_this)
 
     unsigned channels = in->audio.i_channels;
     unsigned rate = in->audio.i_rate;
-    if (channels < 1 || channels > 8 || rate < 8000) {
-        snprintf(buf, sizeof(buf), "FAIL bad ch=%u rate=%u", channels, rate);
+    /* Mono/stereo only. Multichannel: host downmixes or the DSP is skipped
+     * (VLC “cannot add user audio filter”) — we never remap channels. */
+    if (channels < 1 || channels > 2 || rate < 8000) {
+        snprintf(buf, sizeof(buf), "FAIL ch=%u rate=%u (need mono/stereo; downmix or bypass)", channels, rate);
         slotify_log(buf);
         msg_Err(p_filter, "slotify_dynamics: %s", buf);
         return VLC_EGENERIC;

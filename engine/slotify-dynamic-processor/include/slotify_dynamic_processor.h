@@ -38,6 +38,7 @@ typedef struct SdpParams {
 /* Opaque processor handle */
 typedef struct SdpProcessor SdpProcessor;
 
+/** Mono (1) or stereo (2) only. Multichannel: downmix at the host or return NULL / bypass. */
 SdpProcessor *sdp_create(float sample_rate, int channels, const SdpParams *params);
 void sdp_destroy(SdpProcessor *p);
 void sdp_set_params(SdpProcessor *p, const SdpParams *params);
@@ -45,7 +46,7 @@ void sdp_reset(SdpProcessor *p);
 float sdp_gain_reduction_db(const SdpProcessor *p);
 int sdp_is_neutral(const SdpProcessor *p);
 
-/* Interleaved PCM. len = frames * channels. Returns 0 ok, <0 error. */
+/* Interleaved PCM mono/stereo. len = frames * channels. Returns 0 ok, <0 error. */
 int sdp_process_f32(SdpProcessor *p, float *samples, size_t len);
 int sdp_process_i16(SdpProcessor *p, short *samples, size_t len);
 
@@ -54,6 +55,10 @@ float sdp_last_gain_reduction_db(void);
 
 /* Process-wide CorrectionPlan (shared by VLC filter + Kotlin JNA). */
 int sdp_set_global_from_plan(float boost_db, int enable_limiter, float ceiling_db);
+/**
+ * Copy global plan into p. Never blocks (try_lock). Call from the audio
+ * thread every block; if Kotlin is updating, this block keeps old params.
+ */
 int sdp_sync_global_params(SdpProcessor *p);
 int sdp_get_global_plan(float *boost_out, int *limiter_out, float *ceiling_out);
 

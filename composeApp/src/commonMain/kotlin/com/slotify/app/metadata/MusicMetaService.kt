@@ -679,42 +679,48 @@ class MusicMetaService(
         val photoTried = linkedSetOf<String>()
 
         // ── Bio: lastfm → wikipedia (only untried this cycle) ──
+        // Per-source try/catch: a Last.fm outage must not abort Wikipedia.
         for (src in bioSourceOrder()) {
             if (src in skipBioSources) continue
             if (!bio.isNullOrBlank()) break
             bioTried += src
             onProgress("bio: $src")
-            when (src) {
-                "lastfm" -> {
-                    val lf = browse.lastFmArtist(trimmed)
-                    val b = lf?.second?.takeIf { it.isNotBlank() }
-                    // b non-null implies lf non-null (b is derived from lf).
-                    if (lf != null && b != null) {
-                        bio = b
-                        bioSource = "lastfm"
+            try {
+                when (src) {
+                    "lastfm" -> {
+                        val lf = browse.lastFmArtist(trimmed)
+                        val b = lf?.second?.takeIf { it.isNotBlank() }
+                        if (lf != null && b != null) {
+                            bio = b
+                            bioSource = "lastfm"
+                            if (photo.isNullOrBlank()) {
+                                lf.first?.takeIf { it.isNotBlank() }?.let {
+                                    photo = it
+                                    photoSource = "lastfm"
+                                    photoTried += "lastfm"
+                                }
+                            }
+                        }
+                    }
+                    "wikipedia" -> {
+                        val wiki = browse.wikipediaPage(trimmed, priority)
+                        wiki?.bio?.takeIf { it.isNotBlank() }?.let {
+                            bio = it
+                            bioSource = "wikipedia"
+                        }
                         if (photo.isNullOrBlank()) {
-                            lf.first?.takeIf { it.isNotBlank() }?.let {
+                            wiki?.photo?.takeIf { it.isNotBlank() }?.let {
                                 photo = it
-                                photoSource = "lastfm"
-                                photoTried += "lastfm"
+                                photoSource = "wikipedia"
+                                photoTried += "wikipedia"
                             }
                         }
                     }
                 }
-                "wikipedia" -> {
-                    val wiki = browse.wikipediaPage(trimmed, priority)
-                    wiki?.bio?.takeIf { it.isNotBlank() }?.let {
-                        bio = it
-                        bioSource = "wikipedia"
-                    }
-                    if (photo.isNullOrBlank()) {
-                        wiki?.photo?.takeIf { it.isNotBlank() }?.let {
-                            photo = it
-                            photoSource = "wikipedia"
-                            photoTried += "wikipedia"
-                        }
-                    }
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Next source.
             }
         }
 
@@ -732,33 +738,39 @@ class MusicMetaService(
             if (!photo.isNullOrBlank()) break
             photoTried += src
             onProgress("photo: $src")
-            when (src) {
-                "lastfm" -> {
-                    if (lastfmApiKey().isNotBlank()) {
-                        browse.lastFmArtist(trimmed)?.first?.takeIf { it.isNotBlank() }?.let {
+            try {
+                when (src) {
+                    "lastfm" -> {
+                        if (lastfmApiKey().isNotBlank()) {
+                            browse.lastFmArtist(trimmed)?.first?.takeIf { it.isNotBlank() }?.let {
+                                photo = it
+                                photoSource = "lastfm"
+                            }
+                        }
+                    }
+                    "wikipedia" -> {
+                        browse.wikipediaPage(trimmed, priority)?.photo?.takeIf { it.isNotBlank() }?.let {
                             photo = it
-                            photoSource = "lastfm"
+                            photoSource = "wikipedia"
+                        }
+                    }
+                    "wikidata" -> {
+                        browse.wikidataPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
+                            photo = it
+                            photoSource = "wikidata"
+                        }
+                    }
+                    "deezer" -> {
+                        browse.deezerPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
+                            photo = it
+                            photoSource = "deezer"
                         }
                     }
                 }
-                "wikipedia" -> {
-                    browse.wikipediaPage(trimmed, priority)?.photo?.takeIf { it.isNotBlank() }?.let {
-                        photo = it
-                        photoSource = "wikipedia"
-                    }
-                }
-                "wikidata" -> {
-                    browse.wikidataPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
-                        photo = it
-                        photoSource = "wikidata"
-                    }
-                }
-                "deezer" -> {
-                    browse.deezerPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
-                        photo = it
-                        photoSource = "deezer"
-                    }
-                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Next photo source.
             }
         }
 
