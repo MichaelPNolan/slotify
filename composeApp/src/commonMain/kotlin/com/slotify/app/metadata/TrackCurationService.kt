@@ -191,7 +191,7 @@ class TrackCurationService(
             return null
         }
         _albumSearchStatus.value = null
-        // Unified dual-store write for the fetch result (canonical key + sidecar).
+        // SQL + sidecar write for the fetch result (canonical key).
         host.putMeta(row, meta)
         // Fold any leftover bootstrap remote row into the path key.
         row.match?.local?.filePath?.let { path ->

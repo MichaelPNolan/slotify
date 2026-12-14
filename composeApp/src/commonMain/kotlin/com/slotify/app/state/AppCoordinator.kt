@@ -52,8 +52,6 @@ import com.slotify.app.data.AppRepository
 import com.slotify.app.data.AppSettings
 import com.slotify.app.data.WindowGeom
 import com.slotify.app.data.AppFiles
-import com.slotify.app.data.migrateJsonToSqlite
-import com.slotify.app.data.archiveOperationalJsonToLegacy
 import com.slotify.app.data.ManualLinks
 import com.slotify.app.data.PlaybackStore
 import com.slotify.app.data.PlaylistProgress
@@ -192,21 +190,8 @@ class AppCoordinator(
     val storesReady: StateFlow<Boolean> = _storesReady.asStateFlow()
 
     /**
-     * Startup gate: operational JSON exists but has not been converted to
-     * SQLite (hard cutover). User must Convert or Quit — never auto-migrates,
-     * never “Not now” into an empty SQL store.
-     */
-    private val _jsonToSqlPrompt = MutableStateFlow(false)
-    val jsonToSqlPrompt: StateFlow<Boolean> = _jsonToSqlPrompt.asStateFlow()
-
-    /** True while a conversion the user accepted is running. */
-    private val _jsonToSqlRunning = MutableStateFlow(false)
-    val jsonToSqlRunning: StateFlow<Boolean> = _jsonToSqlRunning.asStateFlow()
-
-    /**
-     * Platform exit for the migration gate (desktop `exitApplication` /
-     * Android `finish`). Wired once from the entry point; null = gate Quit
-     * falls back to graceful shutdown without a hard exit.
+     * Platform exit hook (desktop `exitApplication` / Android `finish`).
+     * Wired once from the entry point; null = no hard exit available.
      */
     var onQuitRequest: (() -> Unit)? = null
 
@@ -378,12 +363,12 @@ class AppCoordinator(
     private val loudnessStore = appLoudnessStore()
     /** Content identity + tags per file — rebind (rename/move) and re-source. */
     val fingerprintsStore = appFingerprintsStore()
-    /** Non-mandatory track metadata (shards + portable sidecar). */
+    /** Non-mandatory track metadata — SQL `track_metadata` + portable sidecars. */
     private val metadataStore = appMetadataStore()
 
     /**
-     * **Only** dual-store write path for [TrackMetadata] (shards + sidecar,
-     * one timestamp). UI/façade call [putMetaForRow] / [putMetaWithSidecar];
+     * Canonical write path for [TrackMetadata] (SQL + sidecar outbox, one
+     * timestamp). UI/façade call [putMetaForRow] / [putMetaWithSidecar];
      * do not call [MetadataStore.put] from feature code.
      */
     private val metaWriter = TrackMetadataWriter(metadataStore)
@@ -391,7 +376,7 @@ class AppCoordinator(
     /** T15 outbox drain — pending sidecar writes after commit / crash. */
     private val sidecarDrain = SidecarOutboxDrain(db = { com.slotify.app.db.SlotifyDb.sharedDb() })
 
-    /** Single-key write (no row context) — still dual-store when [path] is a file. */
+    /** Single-key write (no row context) — SQL + sidecar when [path] is a file. */
     private fun putMetaWithSidecar(path: String?, meta: TrackMetadata): TrackMetadata =
         metaWriter.write(path, meta, listOf(meta.trackKey))
 
@@ -1394,13 +1379,9 @@ private val metaplayManager: MetaplaylistManager by lazy {
     private fun bootstrapStores() {
         scope.launch(Dispatchers.IO) {
             try {
-                // Gate first: unconverted JSON must Convert or Quit — do not
-                // scan/match into an empty SQL DB that migration will replace.
-                if (requiresJsonToSqlGate()) {
-                    _storesReady.value = true
-                    _jsonToSqlPrompt.value = true
-                    return@launch
-                }
+                // T18: drop leftover JSON→SQL migration sources (not settings.json,
+                // not music-dir sidecars). All installs are on SQL already.
+                purgeObsoleteMigrationJson()
 
                 val hadIndex = repository.hasLibraryIndex()
                 val fromMusicDir = publishStoresFromSql()
@@ -2495,73 +2476,40 @@ private val metaplayManager: MetaplaylistManager by lazy {
     fun ensureLoudnessForTracks(tracks: List<LocalTrack>) =
         playback.ensureLoudnessForTracks(tracks)
 
-    // ── Startup JSON → SQL gate (Convert or Quit) ──
-
-    private fun hasOperationalJson(): Boolean {
-        val dir = java.io.File(AppFiles.dataDirPath())
-        if (File(dir, AppRepository.LIBRARY_FILE).isFile) return true
-        val meta = File(dir, com.slotify.app.metadata.METADATA_DIR)
-        if (meta.isDirectory && (meta.listFiles()?.isNotEmpty() == true)) return true
-        return File(dir, AppRepository.PLAYLISTS_FILE).isFile
-    }
-
     /**
-     * Gate when unconverted operational JSON is present. Ignores
-     * `jsonToSqlDeclined` — Quit never marks declined; next launch gates again
-     * until Convert succeeds (or JSON is already archived).
+     * T18: delete operational JSON that only existed for the JSON→SQL
+     * migrator (and its `legacy_json/` archive). Keeps `settings.json`,
+     * `slotify.db*`, and music-dir sidecars / portable playlist mirrors.
      */
-    private fun requiresJsonToSqlGate(): Boolean {
-        if (_settings.value.jsonToSqlConverted) return false
-        return hasOperationalJson()
-    }
-
-    /** Migration gate Quit: leave the app without converting (no declined flag). */
-    fun quitFromMigrationGate() {
-        _jsonToSqlPrompt.value = false
-        val quit = onQuitRequest
-        if (quit != null) {
-            quit()
-        } else {
-            // Entry point did not wire an exit — still stop cleanly.
-            beginGracefulShutdown { /* no hard exit available */ }
+    private fun purgeObsoleteMigrationJson() {
+        val dir = File(AppFiles.dataDirPath())
+        if (!dir.isDirectory) return
+        val operationalFiles = listOf(
+            AppRepository.LIBRARY_FILE,
+            AppRepository.PLAYLISTS_FILE,
+            AppRepository.MANUAL_LINKS_FILE,
+            AppRepository.QUARANTINE_FILE,
+            AppRepository.PLAYBACK_FILE,
+            AppRepository.META_PLAY_FILE,
+            AppRepository.ALBUM_META_FILE,
+            "fingerprints.json",
+            "loudness.json",
+            "waveform.json",
+            "artists.json",
+            "albums.json",
+        )
+        var removed = 0
+        for (name in operationalFiles) {
+            val f = File(dir, name)
+            if (f.isFile && f.delete()) removed++
         }
-    }
-
-    /** User accepted: convert once, archive legacy JSON, reload stores from SQL. */
-    fun acceptJsonToSqlConversion() {
-        if (_jsonToSqlRunning.value) return
-        _jsonToSqlRunning.value = true
-        scope.launch(Dispatchers.IO) {
-            try {
-                val dataDir = File(AppFiles.dataDirPath())
-                val out = File(dataDir, "slotify.db")
-                // Drop the live handle first — migrate unlinks slotify.db; a
-                // kept connection would pin the old (empty) inode until restart.
-                com.slotify.app.db.SlotifyDb.closeShared()
-                val report = migrateJsonToSqlite(
-                    dataDir = dataDir,
-                    out = out,
-                    force = true,
-                    verify = true,
-                    log = { line -> println("SqlMigrate: $line") },
-                )
-                // T12: move operational JSON to legacy_json/ (settings.json stays).
-                archiveOperationalJsonToLegacy(dataDir) { line -> println("SqlMigrate: $line") }
-                updateSettings { it.copy(jsonToSqlConverted = true, jsonToSqlDeclined = false) }
-                // Fresh handle on the new file, then pull stores into the UI.
-                com.slotify.app.db.SlotifyDb.sharedDb()
-                publishStoresFromSql()
-                _storesReady.value = true
-                metadataStore.endBatch()
-                upgradeMetadataKeysNow()
-                emit("Converted to database · ${report.counts.size} tables verified")
-            } catch (e: Throwable) {
-                // UnsatisfiedLinkError / Errors from native loaders must not kill the process.
-                emit("Conversion failed: ${e.message ?: e::class.simpleName}")
-            } finally {
-                _jsonToSqlRunning.value = false
-                _jsonToSqlPrompt.value = false
-            }
+        // Legacy shard dir (name only — never a sidecar path).
+        val shards = File(dir, "metadata")
+        if (shards.isDirectory && shards.deleteRecursively()) removed++
+        val legacy = File(dir, "legacy_json")
+        if (legacy.isDirectory && legacy.deleteRecursively()) removed++
+        if (removed > 0) {
+            println("T18: purged $removed obsolete migration JSON entr${if (removed == 1) "y" else "ies"}")
         }
     }
 
@@ -2573,7 +2521,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
     /** Android limiter gain-reduction meter 0..1 (desktop 0). */
     val reductionMeter: StateFlow<Float> get() = player.reductionMeter
 
-    /** Bumped when metadata shards/sidecar change — UI recomposes rows. */
+    /** Bumped when SQL metadata / sidecars change — UI recomposes rows. */
     val metadataRevision: StateFlow<Int> get() = metadataStore.revision
 
     /** Stored metadata for a trackKey (null = never fetched). */

@@ -262,7 +262,7 @@ class PlaylistIoService(
             withContext(Dispatchers.IO) {
                 backup.trackExtras.values.forEach { extra ->
                     extra.metadata?.let { m ->
-                        // Preserve backup timestamps; dual-store when path is known.
+                        // Preserve backup timestamps; SQL + sidecar when path is known.
                         host.metaWriter.write(
                             audioPath = extra.sourcePath.ifBlank { null },
                             meta = m,

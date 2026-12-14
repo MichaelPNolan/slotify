@@ -195,9 +195,9 @@ class TrackPanelService(
     }
 
     /**
-     * Fill missing JSON artists (seed: remote → tags). Call from a launched
+     * Fill missing artists (seed: remote → tags). Call from a launched
      * effect, not composition. Returns rows written. Writes hop to IO —
-     * dual-store put is not safe on the Android main thread.
+     * SQL put is not safe on the Android main thread.
      */
     fun seedCanonicalArtistsAsync(tracks: List<LocalTrack>) {
         scope.launch(Dispatchers.IO) { seedCanonicalArtists(tracks) }

@@ -125,7 +125,7 @@ fun TrackInfoPanel(
             state.seedCanonicalArtistsAsync(listOf(local))
         }
         // Parse multi-artist display string → artists list + multiArtist flag
-        // (one chance per open; dual-store write when something changes).
+        // (one chance per open; SQL write when something changes).
         state.ensureArtistListParsed(row)
         // Disk/network work off Main — Android freezes if SQL/HTTP run here.
         diskStatus = DiskStatus.Loading

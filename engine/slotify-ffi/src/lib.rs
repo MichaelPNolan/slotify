@@ -8,14 +8,15 @@ use slotify_db::{
     complete_sidecar_outbox, count_sidecar_outbox, delete_track_metadata, fail_sidecar_outbox,
     get_app_document, get_loudness_track, get_playback_state, get_playlist_loudness, get_settings,
     get_track_metadata, insert_local_track, list_due_sidecar_outbox, list_fingerprints,
-    list_loudness_tracks, list_local_tracks, list_manual_links, list_playlist_loudness,
-    list_quarantine, list_track_metadata, list_waveforms, open_database, put_track_metadata,
-    put_track_metadata_with_sidecar, replace_fingerprints, replace_loudness_tracks,
-    replace_manual_links, replace_quarantine, replace_waveforms, save_app_document,
-    save_playback_state, search_track_metadata_fts, upsert_loudness_track,
-    upsert_playlist_loudness, upsert_settings, FingerprintRow, LoudnessRow, ManualLinkRow,
-    LocalTrackRow, PlaylistLoudnessRow, PlaybackStateRow, QuarantineRow, SettingsRow,
-    SidecarEnqueue, SidecarOutboxRow, TrackMetadataRow, WaveformRow,
+    list_loudness_tracks, list_local_tracks, list_manual_links, list_metaplaylists,
+    list_playlist_loudness, list_quarantine, list_track_metadata, list_waveforms, open_database,
+    put_track_metadata, put_track_metadata_with_sidecar, replace_fingerprints,
+    replace_loudness_tracks, replace_manual_links, replace_metaplaylists, replace_quarantine,
+    replace_waveforms, save_app_document, save_playback_state, search_track_metadata_fts,
+    upsert_loudness_track, upsert_playlist_loudness, upsert_settings, FingerprintRow, LoudnessRow,
+    ManualLinkRow, LocalTrackRow, MetaplaylistRow, MetaplayMemberRow, PlaylistLoudnessRow,
+    PlaybackStateRow, QuarantineRow, SettingsRow, SidecarEnqueue, SidecarOutboxRow,
+    TrackMetadataRow, WaveformRow,
 };
 use std::path::Path;
 use std::sync::Mutex;
@@ -378,6 +379,25 @@ impl SlotifyDatabase {
         let conn = self.conn.lock().unwrap();
         let rows = list_waveforms(&conn).map_err(err)?;
         let dto: Vec<WaveformDto> = rows.into_iter().map(waveform_dto).collect();
+        serde_json::to_string(&dto).map_err(|e| SlotifyError::Message(e.to_string()))
+    }
+
+    // ── Metaplaylists (relational v3 — JSON only as FFI wire format) ──
+
+    /// Replace all metaplaylists from a JSON array (`Metaplaylist` wire shape).
+    pub fn replace_metaplaylists(&self, lists_json: String) -> Result<(), SlotifyError> {
+        let dto: Vec<MetaplaylistDto> =
+            serde_json::from_str(&lists_json).map_err(|e| SlotifyError::Message(e.to_string()))?;
+        let conn = self.conn.lock().unwrap();
+        let owned: Vec<MetaplaylistRow> = dto.into_iter().map(metaplaylist_row).collect();
+        replace_metaplaylists(&conn, &owned).map_err(err)
+    }
+
+    /// All metaplaylists as a JSON array (`Metaplaylist` wire shape).
+    pub fn list_metaplaylists(&self) -> Result<String, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        let rows = list_metaplaylists(&conn).map_err(err)?;
+        let dto: Vec<MetaplaylistDto> = rows.into_iter().map(metaplaylist_dto).collect();
         serde_json::to_string(&dto).map_err(|e| SlotifyError::Message(e.to_string()))
     }
 }
@@ -838,6 +858,83 @@ fn waveform_row(d: WaveformDto) -> WaveformRow {
         freqs_json: d.freqs_json,
         duration_ms: d.duration_ms,
         analysed_at: d.analysed_at,
+    }
+}
+
+/// Wire shape matching Kotlin `Metaplaylist` (kotlinx defaults + camelCase).
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetaplaylistDto {
+    id: String,
+    name: String,
+    #[serde(default = "default_metaplay_mode")]
+    mode: String,
+    #[serde(default)]
+    members: Vec<MetaplayMemberDto>,
+    #[serde(default)]
+    #[serde(rename = "trackPaths")]
+    track_paths: Vec<String>,
+    #[serde(default)]
+    #[serde(rename = "createdAtEpochMs")]
+    created_at_epoch_ms: i64,
+    #[serde(default)]
+    #[serde(rename = "lastAddedAtEpochMs")]
+    last_added_at_epoch_ms: i64,
+}
+
+fn default_metaplay_mode() -> String {
+    "FOLD_LINEAR".into()
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MetaplayMemberDto {
+    kind: String,
+    r#ref: String,
+    label: String,
+    #[serde(default)]
+    album_artist: Option<String>,
+}
+
+fn metaplaylist_row(d: MetaplaylistDto) -> MetaplaylistRow {
+    MetaplaylistRow {
+        id: d.id,
+        name: d.name,
+        mode: d.mode,
+        created_at: d.created_at_epoch_ms,
+        last_added_at: d.last_added_at_epoch_ms,
+        members: d
+            .members
+            .into_iter()
+            .map(|m| MetaplayMemberRow {
+                kind: m.kind,
+                r#ref: m.r#ref,
+                label: m.label,
+                album_artist: m.album_artist,
+            })
+            .collect(),
+        track_paths: d.track_paths,
+    }
+}
+
+fn metaplaylist_dto(r: MetaplaylistRow) -> MetaplaylistDto {
+    MetaplaylistDto {
+        id: r.id,
+        name: r.name,
+        mode: r.mode,
+        members: r
+            .members
+            .into_iter()
+            .map(|m| MetaplayMemberDto {
+                kind: m.kind,
+                r#ref: m.r#ref,
+                label: m.label,
+                album_artist: m.album_artist,
+            })
+            .collect(),
+        track_paths: r.track_paths,
+        created_at_epoch_ms: r.created_at,
+        last_added_at_epoch_ms: r.last_added_at,
     }
 }
 

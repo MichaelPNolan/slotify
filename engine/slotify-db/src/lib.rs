@@ -17,7 +17,8 @@ pub const SCHEMA_V1: &str = include_str!("../../../schema/slotify-v1.sql");
 
 /// Schema version this crate understands (`PRAGMA user_version`).
 /// v2: adds `app_documents` (T10 full-fidelity playlists aggregate).
-pub const SCHEMA_VERSION: i64 = 2;
+/// v3: relational metaplaylists (header + members + tracks; no payload_json).
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Open (or create) the operational database at `path` and ensure schema v1.
 ///
@@ -44,6 +45,9 @@ pub fn migrate_to_latest(conn: &Connection) -> Result<(), DbError> {
     }
     // Script is IF NOT EXISTS — safe on fresh or partially created DBs.
     conn.execute_batch(SCHEMA_V1)?;
+    if version < 3 {
+        rebuild_metaplaylists_relational(conn)?;
+    }
     conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     // Bookkeeping row (schema_migrations is created by the script above).
     let now = std::time::SystemTime::now()
@@ -52,10 +56,64 @@ pub fn migrate_to_latest(conn: &Connection) -> Result<(), DbError> {
         .unwrap_or(0);
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations (version, applied_at, name) VALUES (?1, ?2, ?3)",
-        params![SCHEMA_VERSION, now, "slotify-v2"],
+        params![SCHEMA_VERSION, now, "slotify-v3"],
     )?;
     // One-shot: split legacy artists_json/genres_json into join tables.
     split_metadata_json_lists(conn)?;
+    Ok(())
+}
+
+/// v3: replace legacy `metaplaylists(payload_json)` with header + child rows.
+/// Old payload rows are **not** imported (no JSON repair path).
+fn rebuild_metaplaylists_relational(conn: &Connection) -> Result<(), DbError> {
+    let has_payload: bool = {
+        let mut stmt = conn.prepare("PRAGMA table_info(metaplaylists)")?;
+        let mut rows = stmt.query([])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "payload_json" {
+                found = true;
+                break;
+            }
+        }
+        found
+    };
+    if !has_payload {
+        // Fresh DB (or already relational) — SCHEMA_V1 IF NOT EXISTS is enough.
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DROP TABLE IF EXISTS metaplaylist_tracks", [])?;
+    tx.execute("DROP TABLE IF EXISTS metaplaylist_members", [])?;
+    tx.execute("DROP TABLE IF EXISTS metaplaylists", [])?;
+    tx.execute_batch(
+        "CREATE TABLE metaplaylists (
+  id            TEXT PRIMARY KEY,
+  name          TEXT NOT NULL,
+  mode          TEXT NOT NULL DEFAULT 'FOLD_LINEAR',
+  created_at    INTEGER NOT NULL DEFAULT 0,
+  last_added_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE metaplaylist_members (
+  metaplay_id  TEXT NOT NULL REFERENCES metaplaylists(id) ON DELETE CASCADE,
+  position     INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  ref          TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  album_artist TEXT,
+  PRIMARY KEY (metaplay_id, position)
+);
+CREATE TABLE metaplaylist_tracks (
+  metaplay_id TEXT NOT NULL REFERENCES metaplaylists(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  file_path   TEXT NOT NULL,
+  PRIMARY KEY (metaplay_id, position)
+);",
+    )?;
+    // Stale JSON aggregate must not be read after the cutover.
+    tx.execute("DELETE FROM app_documents WHERE name = 'metaplaylists'", [])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -905,6 +963,124 @@ pub fn save_playback_state(conn: &Connection, s: &PlaybackStateRow) -> Result<()
     Ok(())
 }
 
+// ── metaplaylists (v3 relational — header + members + tracks) ───────────
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaplayMemberRow {
+    pub kind: String,
+    pub r#ref: String,
+    pub label: String,
+    pub album_artist: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaplaylistRow {
+    pub id: String,
+    pub name: String,
+    pub mode: String,
+    pub created_at: i64,
+    pub last_added_at: i64,
+    pub members: Vec<MetaplayMemberRow>,
+    pub track_paths: Vec<String>,
+}
+
+/// Replace the entire metaplaylist set (single-writer operational store).
+pub fn replace_metaplaylists(conn: &Connection, lists: &[MetaplaylistRow]) -> Result<(), DbError> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM metaplaylist_tracks", [])?;
+    tx.execute("DELETE FROM metaplaylist_members", [])?;
+    tx.execute("DELETE FROM metaplaylists", [])?;
+    for m in lists {
+        tx.execute(
+            "INSERT INTO metaplaylists (id, name, mode, created_at, last_added_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![m.id, m.name, m.mode, m.created_at, m.last_added_at],
+        )?;
+        for (i, mem) in m.members.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO metaplaylist_members
+                   (metaplay_id, position, kind, ref, label, album_artist)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    m.id,
+                    i as i64,
+                    mem.kind,
+                    mem.r#ref,
+                    mem.label,
+                    mem.album_artist
+                ],
+            )?;
+        }
+        for (i, path) in m.track_paths.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO metaplaylist_tracks (metaplay_id, position, file_path)
+                 VALUES (?1, ?2, ?3)",
+                params![m.id, i as i64, path],
+            )?;
+        }
+    }
+    // Never leave the old JSON aggregate readable.
+    tx.execute("DELETE FROM app_documents WHERE name = 'metaplaylists'", [])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Every metaplaylist in creation order with members and manual tracks.
+pub fn list_metaplaylists(conn: &Connection) -> Result<Vec<MetaplaylistRow>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, mode, created_at, last_added_at
+         FROM metaplaylists ORDER BY created_at, id",
+    )?;
+    let headers: Vec<(String, String, String, i64, i64)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut out = Vec::with_capacity(headers.len());
+    for (id, name, mode, created_at, last_added_at) in headers {
+        let mut mstmt = conn.prepare(
+            "SELECT kind, ref, label, album_artist
+             FROM metaplaylist_members WHERE metaplay_id = ?1 ORDER BY position",
+        )?;
+        let members: Vec<MetaplayMemberRow> = mstmt
+            .query_map(params![id], |r| {
+                Ok(MetaplayMemberRow {
+                    kind: r.get(0)?,
+                    r#ref: r.get(1)?,
+                    label: r.get(2)?,
+                    album_artist: r.get(3)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+
+        let mut tstmt = conn.prepare(
+            "SELECT file_path FROM metaplaylist_tracks
+             WHERE metaplay_id = ?1 ORDER BY position",
+        )?;
+        let track_paths: Vec<String> = tstmt
+            .query_map(params![id], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+
+        out.push(MetaplaylistRow {
+            id,
+            name,
+            mode,
+            created_at,
+            last_added_at,
+            members,
+            track_paths,
+        });
+    }
+    Ok(out)
+}
+
 // ── quarantine (T11) ────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1232,6 +1408,105 @@ mod tests {
         migrate_to_latest(&conn).unwrap();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn metaplaylists_round_trip_relational() {
+        let (_dir, conn) = temp_db();
+        let sample = MetaplaylistRow {
+            id: "meta-1".into(),
+            name: "WomenRock".into(),
+            mode: "FOLD_SHUFFLE".into(),
+            created_at: 10,
+            last_added_at: 20,
+            members: vec![
+                MetaplayMemberRow {
+                    kind: "ALBUM".into(),
+                    r#ref: "Jagged Little Pill".into(),
+                    label: "Jagged Little Pill".into(),
+                    album_artist: Some("Alanis Morissette".into()),
+                },
+                MetaplayMemberRow {
+                    kind: "ARTIST".into(),
+                    r#ref: "Alicia Keys".into(),
+                    label: "Alicia Keys".into(),
+                    album_artist: None,
+                },
+            ],
+            track_paths: vec!["/music/a.mp3".into(), "/music/b.mp3".into()],
+        };
+        replace_metaplaylists(&conn, &[sample.clone()]).unwrap();
+        let got = list_metaplaylists(&conn).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0], sample);
+        // No JSON document left behind.
+        let doc: Option<String> = conn
+            .query_row(
+                "SELECT payload FROM app_documents WHERE name = 'metaplaylists'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert!(doc.is_none());
+        // Empty replace clears children too.
+        replace_metaplaylists(&conn, &[]).unwrap();
+        assert!(list_metaplaylists(&conn).unwrap().is_empty());
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM metaplaylist_members", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn rebuild_drops_legacy_payload_json_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE metaplaylists (
+                  id TEXT PRIMARY KEY,
+                  payload_json TEXT NOT NULL,
+                  created_at INTEGER NOT NULL DEFAULT 0,
+                  last_added_at INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE app_documents (
+                  name TEXT PRIMARY KEY,
+                  payload TEXT NOT NULL,
+                  updated_at INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO metaplaylists (id, payload_json) VALUES ('old', '[{}]');
+                INSERT INTO app_documents (name, payload) VALUES ('metaplaylists', '[]');
+                PRAGMA user_version = 2;",
+            )
+            .unwrap();
+        }
+        let conn = Connection::open(&path).unwrap();
+        migrate_to_latest(&conn).unwrap();
+        let cols: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(metaplaylists)").unwrap();
+            let mut rows = stmt.query([]).unwrap();
+            let mut out = Vec::new();
+            while let Some(r) = rows.next().unwrap() {
+                out.push(r.get::<_, String>(1).unwrap());
+            }
+            out
+        };
+        assert!(cols.contains(&"name".into()));
+        assert!(!cols.contains(&"payload_json".into()));
+        let n: i64 = conn
+            .query_row("SELECT COUNT(*) FROM metaplaylists", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "legacy payload rows are not imported");
+        let doc: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM app_documents WHERE name = 'metaplaylists'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(doc, 0);
     }
 
     #[test]

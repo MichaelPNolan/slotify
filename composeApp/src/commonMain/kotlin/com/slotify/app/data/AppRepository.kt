@@ -82,13 +82,6 @@ data class AppSettings(
      */
     val mprisEnabled: Boolean = false,
     /**
-     * One-shot JSON/shard → SQL conversion (redesign upgrade path).
-     * [jsonToSqlConverted] = done. [jsonToSqlDeclined] is legacy (old “Not now”);
-     * the startup gate no longer honors it — Convert or Quit until converted.
-     */
-    val jsonToSqlConverted: Boolean = false,
-    val jsonToSqlDeclined: Boolean = false,
-    /**
      * Desktop window geometry (physical px, AWT space) last seen on close.
      * `windowWidth`/`windowHeight` ≤ 0 means never saved → soft-open 1100×740.
      * Android ignores these (rule 43: still plain `settings.json`).
@@ -169,8 +162,6 @@ class AppRepository {
         runCatching {
             com.slotify.app.db.SlotifyDb.sharedDb().saveAppDocument(PLAYLISTS_DOC, encoded)
         }
-        // JSON-PATH SUPERSEDED by rusqlite app_documents('playlists') — remove after stable cutover (T18)
-        // AppFiles.writeText(PLAYLISTS_FILE, encoded)
         // Portable Music-root mirror stays (phone-copy backup feature, not operational store).
         runCatching { writePlaylistsToMusicDir(playlists, encoded) }
     }
@@ -214,8 +205,6 @@ class AppRepository {
             // Marks “index exists” even for an empty library (first-run scan gate).
             db.saveAppDocument(LIBRARY_INIT_DOC, "1")
         }
-        // JSON-PATH SUPERSEDED by rusqlite local_tracks — remove after stable cutover (T18)
-        // AppFiles.writeText(LIBRARY_FILE, json.encodeToString(library))
     }
 
     // ── Corrupt-file quarantine ──
@@ -242,8 +231,6 @@ class AppRepository {
             com.slotify.app.db.SlotifyDb.sharedDb()
                 .replaceManualLinksJson(manualLinksToWire(links))
         }
-        // JSON-PATH SUPERSEDED by rusqlite manual_links — remove after stable cutover (T18)
-        // AppFiles.writeText(MANUAL_LINKS_FILE, json.encodeToString(links))
         // Portable Music-root mirror stays (phone-copy backup feature, not operational store).
         runCatching { writePortableJson(MANUAL_LINKS_FILE, json.encodeToString(links)) }
     }
@@ -296,16 +283,17 @@ class AppRepository {
         com.slotify.app.db.OperationalSql.writePlayback(json.encodeToString(store))
     }
 
-    // ── Metaplaylists (MetaPlay) ──
+    // ── Metaplaylists (MetaPlay) — relational rows, not app_documents JSON ──
 
     fun loadMetaplaylists(): List<Metaplaylist> = runCatching {
-        com.slotify.app.db.OperationalSql.readDocument("metaplaylists")?.let {
+        com.slotify.app.db.SlotifyDb.sharedDb().listMetaplaylistsJson().let {
             json.decodeFromString<List<Metaplaylist>>(it)
-        } ?: emptyList()
+        }
     }.getOrDefault(emptyList())
 
     fun saveMetaplaylists(items: List<Metaplaylist>) {
-        com.slotify.app.db.OperationalSql.writeDocument("metaplaylists", json.encodeToString(items))
+        com.slotify.app.db.SlotifyDb.sharedDb()
+            .replaceMetaplaylistsJson(json.encodeToString(items))
     }
 
     // ── Playlist JSON import ──

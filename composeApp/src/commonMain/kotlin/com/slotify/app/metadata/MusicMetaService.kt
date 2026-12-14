@@ -612,7 +612,7 @@ class MusicMetaService(
     /**
      * Write a provider album only when the store still has no real name.
      * Re-reads first so an Edit album during the network pass is not overwritten
-     * by the [backfillAlbum] snapshot (same dual-store rules: lock/reject/stored win).
+     * by the [backfillAlbum] snapshot (lock/reject/stored win).
      */
     internal fun putAlbumUnlessEdited(trackKey: String, albumName: String, isThai: Boolean) {
         val fresh = store.get(trackKey) ?: return

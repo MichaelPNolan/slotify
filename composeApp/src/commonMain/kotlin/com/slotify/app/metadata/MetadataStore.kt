@@ -9,26 +9,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.Serializable
 
-/** Legacy shard directory name — **migrator / T18 archive only**, not runtime. */
-const val METADATA_DIR = "metadata"
-
-/** Legacy shard count — migrator only. */
-const val METADATA_SHARD_COUNT = 32
-
-/** Legacy shard path helper — migrator only; runtime never shards. */
-fun metadataShardName(trackKey: String, shardCount: Int = METADATA_SHARD_COUNT): String {
-    var h = 0
-    for (ch in trackKey) {
-        h = 31 * h + ch.code
-    }
-    val idx = (h % shardCount + shardCount) % shardCount
-    return "$METADATA_DIR/%02x.json".format(idx)
-}
-
 /**
  * Non-mandatory sidecar metadata for a track — fetched from MusicMeta
  * providers (keyless: MusicBrainz, Cover Art Archive, LRCLIB, iTunes).
  * Keyed by trackKey (not path) so it survives file swaps and re-downloads.
+ *
+ * Storage is **SQL only** (`track_metadata`). Portable copy = directory
+ * `slotify-metadata.json` sidecars (T14 write / T16 restore). Old sharded
+ * metadata-dir JSON runtime API removed at T18.
  */
 @Serializable
 data class TrackMetadata(
@@ -93,11 +81,6 @@ data class TrackMetadata(
     /** Credit/link for Thai Music Timeline when that source answered. */
     val thaiSourceUrl: String? = null,
     val fetchedAtEpochMs: Long = 0L,
-)
-
-@Serializable
-data class MetadataDocument(
-    val tracks: Map<String, TrackMetadata> = emptyMap(),
 )
 
 /** `sidecar_outbox.kind` for a directory `slotify-metadata.json` write. */
@@ -165,7 +148,7 @@ fun TrackMetadata.parsedForArtistList(): TrackMetadata? {
 
 /**
  * Track metadata store — **SQL only** (`track_metadata` via rusqlite).
- * No shard/JSON runtime path (hard cutover 2026-12-13).
+ * No shard/JSON runtime path (hard cutover + T18 shard API removal).
  *
  * [db] defaults to the process-wide [com.slotify.app.db.SlotifyDb.sharedDb];
  * tests pass a temp-file handle via [com.slotify.app.db.SlotifyDb.openDatabase].
@@ -283,7 +266,6 @@ class MetadataStore(
                 -1L
             }
         }.getOrDefault(-1L)
-        // JSON-PATH SUPERSEDED by rusqlite track_metadata — remove after stable cutover (T18)
         _revision.value = _revision.value + 1
         return stored to outboxId
     }

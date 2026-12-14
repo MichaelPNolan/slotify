@@ -19,9 +19,6 @@ import com.slotify.app.platform.nowEpochMs
  * 3. **Sidecar file** — `slotify-metadata.json` beside the audio file in the
  *    **music directory** (portable backup). **Read only by T16 recovery**.
  *
- * Monolithic shard JSON writers are **commented out** (rule 41) — deleted
- * at T18 once all installed apps migrate.
- *
  * **Durable key** is [canonicalTrackKey] (`lib:<resolved path>`) once a file
  * is known; unmatched remote rows use the playlist bootstrap key only until
  * match (then [upgradeSupersededMetadataKeys] folds + deletes the old key).

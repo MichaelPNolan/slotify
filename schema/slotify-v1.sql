@@ -270,12 +270,32 @@ CREATE TABLE IF NOT EXISTS album_meta (
   fetched_at   INTEGER NOT NULL DEFAULT 0
 );
 
--- ── Metaplaylists ──────────────────────────────────────────────────────
+-- ── Metaplaylists (relational — no payload_json) ───────────────────────
+-- Header row; members (playlist/artist/album) and manual tracks are child
+-- tables. Fold/expand stays in the app — these rows only store identity.
 CREATE TABLE IF NOT EXISTS metaplaylists (
   id            TEXT PRIMARY KEY,
-  payload_json  TEXT NOT NULL,
+  name          TEXT NOT NULL,
+  mode          TEXT NOT NULL DEFAULT 'FOLD_LINEAR',
   created_at    INTEGER NOT NULL DEFAULT 0,
   last_added_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS metaplaylist_members (
+  metaplay_id  TEXT NOT NULL REFERENCES metaplaylists(id) ON DELETE CASCADE,
+  position     INTEGER NOT NULL,
+  kind         TEXT NOT NULL,
+  ref          TEXT NOT NULL,
+  label        TEXT NOT NULL,
+  album_artist TEXT,
+  PRIMARY KEY (metaplay_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS metaplaylist_tracks (
+  metaplay_id TEXT NOT NULL REFERENCES metaplaylists(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,
+  file_path   TEXT NOT NULL,
+  PRIMARY KEY (metaplay_id, position)
 );
 
 -- ── Quarantine ─────────────────────────────────────────────────────────

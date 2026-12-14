@@ -27,9 +27,9 @@ source "$HOME/.cargo/env"   # cargo for slotifyFfiBuild / Android .so (if rustup
 # Device: adb install -r androidApp/build/outputs/apk/debug/androidApp-debug.apk
 ```
 
-**Workstation move + first Android redesign smoke (2026-12-13):** T1–T15 of the redesign series are **done** (table below). **Next redesign task = T16** (rebuild DB from sidecars). Restore MiMoCode project memory from in-repo **`memory/`** (`memory/README.md`); remaining work is authoritative in **`HANDOFF.md` → Redesign workstream**, not old session task IDs. Push after pull is **your job**.
+**Workstation move + first Android redesign smoke (2026-12-13):** T1–T16 + **T18** of the redesign series are **done**; **T17 irrelevant** (user). **Redesign series complete** for the planned T-list. Restore MiMoCode project memory from in-repo **`memory/`** (`memory/README.md`); remaining work is authoritative in **`HANDOFF.md` → Redesign workstream**, not old session task IDs. Push after pull is **your job**.
 
-**Commits this day (local, ahead 2 of `origin/0.5.3`):** `0494c6f` Convert-or-Quit + title/album seed; **`e21b2f7`** SQL-only runtime, Android JNA/engine, UI responsiveness, album grouping.
+**Commits on `0.5.3` (local; up to date with `origin/0.5.3` after pull):** `0494c6f` Convert-or-Quit + title/album seed; **`e21b2f7`** SQL-only runtime, Android JNA/engine, UI responsiveness, album grouping; `b184c19` HANDOFF + portable memory; **`1693c40`** Sidecar restore one-shot (T16), desktop window geometry, library tab memory (other workstation — HANDOFF updated here after pull). **Uncommitted T18:** Convert/migrator/shard API removal + migration-JSON purge.
 
 ### Android first test since redesign (2026-12-13) — what landed
 
@@ -49,14 +49,24 @@ Device smoke after hard cutover. **Convert + engine path + JNA work on phone**; 
 | **Wikipedia** | Shared `WikipediaHostLimiter` (artist browse + track enrich). `MetadataPriority.User` (UI buttons) vs `Background` (auto) — background waits while user pending. |
 | **APK** | `androidApp/build/outputs/apk/debug/androidApp-debug.apk` · **~78MB** · `verifyAndroidNatives` OK. Install: `adb install -r …`. |
 
-**Still open after device smoke:** full phone retest of convert + sidecar backup + metadata tools on latest APK; T16 recovery; YouTube/SAF/sibling still “only if user says so”; niri window shrink **not** touched this day (rule 14).
+**Still open after device smoke:** full phone retest of convert + sidecar backup + metadata tools on latest APK; YouTube/SAF/sibling still “only if user says so”; niri window shrink **not** touched this day (rule 14).
+
+### Pulled from other workstation (`1693c40`, 2026-12-13 23:32 +0700)
+
+| Area | What shipped |
+|------|----------------|
+| **T16 sidecar restore** | Settings → Sidecar backup → **Restore from sidecar.json** (user-gated one-shot). Confirm dialog (“could reset a lot of your metadata”) → **10s countdown with Cancel** → `AppCoordinator.runRestoreFromSidecars()` on IO. `metadata/SidecarRestore.kt`: sidecar **wins** for non-blank fields; user flags OR’d; playlists/pins/loudness/settings untouched (spec §6.5). Report: restored / unchanged / dirs / invalid / missing audio / failed. **Never auto-runs at startup** (rule 44 still: only this path reads sidecars in production). Tests: `SidecarRestoreTest`. |
+| **Desktop window geometry** | `settings.json` gains `windowX/Y/Width/Height` (AWT px; Android ignores — rule 43). Soft-open 1100×740 when never saved. `savedWindowGeometry` re-centres off-screen boxes (titlebar strip ≥80×20). AWT RESIZE+MOVE coalesce ~500ms → one settings write; **close path flushes synchronously** (`flushDesktopWindowGeometry` before graceful shutdown). No geometry poll (rule 14 / event-driven only). |
+| **Library tab memory** | `SaveableStateHolder.SaveableStateProvider("library")` + `rememberSaveable` for mode / selectedArtist / selectedAlbum / query / searchOpen / dirPath — survives visits to Playlists / Metaplay / Settings. Transient dialogs stay plain `remember`. |
+| **Host `env.sh`** | Other machine committed `JAVA_HOME=…jdk-21.0.13+9`. **This station only has `jdk-21.0.13.1+2`** — fixed back after pull (uncommitted worktree edit). Always confirm `$JAVA_HOME/bin/java` after a station switch. |
+| **Minor** | Duplicate `Icons.Default.Refresh` import removed (pulled copy had it twice). X11 `XGetWindowProperty` `longLength` Long→Int (JNA signature fix on other host). |
 
 ### History
 
 - **`0.1.2`** — tip before 0.1.3: artist shuffle, cover art, Bing search, batch score, quarantine, etc. (~48 commits from `5d08e0b`).
 - **`0.1.3`** — YouTube cookies.txt; event-driven desktop window sizing (JNA geometry poll removed on KWin).
 - **`0.1.4`** — Link file same-folder sibling fill; Thai filename match; link status (`fb645b0`).
-- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut:** T14/T15 sidecar outbox + Settings backup; **`0494c6f`** Convert-or-Quit + title/album seed from `local_tracks`; **`e21b2f7`** Android first redesign smoke (engine convert, JNA AAR+verify, SQL-only sidecar reads, Main-thread/ANR fixes, artist ⋮, compact album header, Wikipedia priority lane, album case-merge). Green: `cargo`, `desktopTest`, `verifyAndroidNatives`. **Next: T16** recovery rebuild from sidecars.
+- **`0.5.3`** — this line: cut from `0.5.2` (`8fd9cd0`) after rusqlite **hard cutover** (SQL-only operational stores; settings + sidecars stay JSON), schema purge (join tables for artists/genres/albums/rejects; no `remote_*` on playlist rows; `playlists.mean_lufs` 0=uncalculated), reject **ban-lists** (search keeps looking), typed loudness point I/O, graceful close with named batches, Android `libslotify_engine.so` packaging, wipe + reimport from `legacy_json` (counts verified). Bench B1/B2/B5 in `reports/bench-2026-12-13.md`. **Post-cut:** T14/T15 sidecar outbox + Settings backup; **`0494c6f`** Convert-or-Quit + title/album seed from `local_tracks`; **`e21b2f7`** Android first redesign smoke (engine convert, JNA AAR+verify, SQL-only sidecar reads, Main-thread/ANR fixes, artist ⋮, compact album header, Wikipedia priority lane, album case-merge); **`1693c40`** T16 Settings restore one-shot + desktop window geometry + library tab memory. Green: `cargo`, `desktopTest`, `verifyAndroidNatives`. **T18:** Convert gate + migrators + shard API removed; migration JSON purged at startup. **T17 irrelevant.**
 - **`0.5.2`** — cut from the `0.5.1` tip (`4ec32fc`) after redesign T1/T4 extractions (`TrackPanelService` in `metadata/`, `PlaybackFailureService`), **AppState → AppCoordinator** rename, and **dynamic balancing → `loudness/`** (`DynamicBalancing` + `DynamicBalancingAndroid`/`Linux`; `setVolume` stays master-only). User-verified on Linux; `desktopTest` + `compileAndroidMain` green. `env.sh` JAVA_HOME fixed for this host (`jdk-21.0.13+9`). **Post-cut on 0.5.2:** redesign T7–T12 rusqlite engine + repositories + cutover (see 0.5.3).
 - **`0.5.1`** — cut from the `0.5.0` tip (`df5ea65`) after progressive AppState extraction (`PlaybackQueue`, `PlaybackController`, `LibraryScanService`, `MatchService`, `PathRebindService`, `FixNamesService`, `AlbumPolicyService`, `AppModels`; AppState 6742→~4941) + redesign prep (`schema/slotify-v1.sql`, one-off `migrateJsonToSqlite`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`). Playback init-order NPE fixed (controller before `init`). Desktop playback modes verified. UAs bumped to 0.5.1 (were still 0.4.3). **Post-cut on this line (see Redesign workstream):** TrackCurationService (metadata/), PlaylistIoService, LinkFileService, PlaylistTrashService, MetaplaySessionService, PlaylistRowService — AppState **6742 → ~3161**.
 - **`0.5.0`** — cut from the `0.4.3` tip (`5c6e4c0`) after the comment audit `5c6e4c0`. Fresh architectural assessment on this line (code-as-authoritative): priority roadmap = durability fixes (atomic tmp / corrupt-file fail-loud / store locks), PlaybackController extraction (queue confinement), ownership-moving coordinator splits, metadata transport consolidation. Do **not**: MVI rewrite, DI/nav frameworks, SQLite for app data, new KMP targets. Post-cut: extract batch `df5ea65`.
@@ -248,9 +258,9 @@ Strategy (user): progressive extraction → small coordinator; SQLite exclusive 
 | **T13** | GATE: scan/match/play/edit/restart smoke both targets | **DONE** (user smoke 1–6; Linux desktop) |
 | **T14** | Sidecar outbox: enqueue in same txn as metadata writes | **DONE** — `put_track_metadata_with_sidecar`; Rule 41 not needed (sidecars stay JSON on purpose) |
 | **T15** | Outbox drain worker: unique tmp, hash skip, retry | **DONE** — kill-between-commit **10/10**; **full sidecar backup is Settings-only** (user: never auto-run; incremental writes on every metadata edit). Startup/shutdown only **drain pending outbox** (crash recovery). |
-| **T16** | Recovery: rebuild DB from `slotify-metadata.json` sidecars | **OPEN — next** — report conflicts; document recoverable fields (spec §6.4–6.5) |
-| **T17** | Benchmark-gated Rust hot paths only | **OPEN** — no merge without before/after numbers |
-| **T18** | Delete obsolete JSON stores/shards/dual-writes | **OPEN** — after stable N days. Also remove: `METADATA_DIR`, `metadataShardName`, `METADATA_SHARD_COUNT`, `MetadataDocument`, migrator shard loader, `hasOperationalJson()` metadata-dir probe. Keep sidecars + `settings.json` only. |
+| **T16** | Recovery: rebuild DB from `slotify-metadata.json` sidecars | **DONE** (`1693c40`) — Settings one-shot restore (confirm + 10s cancel); sidecar wins; report line; never auto-run. Recoverable fields documented in `SidecarRestore.kt` / spec §6.4–6.5. |
+| **T17** | Benchmark-gated Rust hot paths only | **IRRELEVANT** — user 2026-12-13: skip; no merge gate on Rust hot paths for now. |
+| **T18** | Delete obsolete JSON stores/shards/dual-writes | **DONE** — removed Convert-or-Quit gate, `JsonToSqliteMigrator`, desktop `MigrateJsonToSqlite` + Gradle task, `JsonToSqlConvertDialog`, shard API (`METADATA_DIR` / `metadataShardName` / `METADATA_SHARD_COUNT` / `MetadataDocument`). Startup **purges** leftover migration JSON (`legacy_json/`, `metadata/` shards, operational `*.json` in data dir). **Keeps** `settings.json`, music-dir sidecars, portable playlist/pin mirrors. All installs already on SQL. **MetaPlay (v3):** relational `metaplaylists` + `metaplaylist_members` + `metaplaylist_tracks` (no `payload_json` / no `app_documents` blob); schema rebuild drops legacy payload rows without import. |
 
 **T14/T15 shipped shape (do not redo):**
 - Rust: `SidecarEnqueue` / `put_track_metadata_with_sidecar` (one txn), `list_due_sidecar_outbox`, `fail_sidecar_outbox` (exp backoff, park after 8), `complete_sidecar_outbox`, `count_sidecar_outbox`.
@@ -265,13 +275,13 @@ Strategy (user): progressive extraction → small coordinator; SQLite exclusive 
 **Gotchas for the next session / workstation:**
 - `PlaybackController` **must** stay declared **before** any `init` that launches coroutines using it (NPE otherwise).
 - `metaplayManager` resolve lambdas use **local** methods on AppState (type-init cycle if they call `metaplaySession` during lazy create).
-- One-off migrator is **not** on app startup — only `./gradlew :composeApp:migrateJsonToSqlite`. **In-app convert:** Android = engine path; desktop CLI still JDBC. Convert gate is **Convert or Quit**.
-- **Sidecar reads = T16 only** (rule 44). Do not reintroduce scan/play/art/zip `readDirectorySidecar` on hot paths. Incremental **write** via outbox + Settings backup stay.
+- One-off migrator **deleted (T18)** — no `migrateJsonToSqlite` Gradle task. In-app Convert-or-Quit **removed** (all installs on SQL). Startup **purges** leftover migration JSON in the data dir (not `settings.json`, not music-dir sidecars).
+- **Sidecar reads = T16 only** (rule 44). Production reader is Settings → Restore (`restoreFromSidecars`). Do not reintroduce scan/play/art/zip `readDirectorySidecar` on hot paths. Incremental **write** via outbox + Settings backup stay.
 - **Never** call `ensureLoudnessForTracks` from album/metadata **views** (ANR on phone) — playback / explicit Analyse only.
 - **Android heap is ~256MB** regardless of 6GB device RAM — avoid multi‑MB JSON/base64 single allocations (sidecar art cap).
 - **JNA Android:** AAR natives via `syncJnaAndroidNatives` only — do **not** put `@aar` on the runtime classpath (duplicate classes). Keep `verifyAndroidNatives` green on every APK.
 - Untracked never-commit: `BuildInfo.kt`, `.mimocode/**`. **Do commit** `memory/` snapshot when updating for a move.
-- Full sidecar backup **never** runs at startup — only Settings button + incremental outbox on edits.
+- Full sidecar backup **never** runs at startup — only Settings button + incremental outbox on edits. T16 restore is also Settings-only (confirm + 10s countdown).
 - UniFFI: after FFI changes run `cargo run -p uniffi-gen -- engine/target/debug/libslotify_engine.so composeApp/src/commonMain/kotlin`. Generated Kotlin uses **camelCase** fields (`fileName`, `contentHash`).
 - `env.sh` JAVA_HOME must match **this** host (this station: `jdk-21.0.13.1+2` — confirm `$JAVA_HOME/bin/java` exists after a move).
 - Push is always the **user's job**.
@@ -375,6 +385,6 @@ cp -a "$SLOTIFY/memory/projects/$PID/." "$MEM/projects/$PID/"
 cp -a "$SLOTIFY/memory/global/MEMORY.md" "$MEM/global/MEMORY.md"
 ```
 
-Then start MiMoCode from the project root. **Remaining work:** this file’s **Redesign workstream T1–T18** (authoritative — recreate those tasks; old session task IDs do not transfer). Live memory under `…/mimocode/memory/` may be newer between moves — on a shared home dir prefer live files; when only the repo is copied, restore from `memory/`.
+Then start MiMoCode from the project root. **Remaining work:** this file’s **Redesign workstream** (T1–T16 + T18 done; T17 irrelevant — recreate only non-T open items). Live memory under `…/mimocode/memory/` may be newer between moves — on a shared home dir prefer live files; when only the repo is copied, restore from `memory/`.
 
 If `npm install` fails offline: use the lockfile’s resolved tarball URL or reinstall the plugin package version above only.

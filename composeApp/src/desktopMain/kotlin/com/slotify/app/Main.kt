@@ -132,7 +132,7 @@ fun main() = application {
     val appIcon = remember {
         loadAppIconImage()?.let { BitmapPainter(it) }
     }
-    // Migration-gate Quit (and any other onQuitRequest) exits after drain.
+    // Platform exit hook (graceful shutdown may still request a hard exit).
     DisposableEffect(state) {
         state.onQuitRequest = {
             state.beginGracefulShutdown {

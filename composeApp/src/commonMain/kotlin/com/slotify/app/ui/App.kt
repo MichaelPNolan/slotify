@@ -56,12 +56,9 @@ private val SlotifyColors = darkColorScheme(
 
 /**
  * Root composable.
- *
- * [onQuit] is required for the JSON→SQL startup gate (Convert or Quit);
- * desktop passes `exitApplication`, Android passes `Activity.finish`.
  */
 @Composable
-fun App(state: AppCoordinator, onQuit: () -> Unit = { state.quitFromMigrationGate() }) {
+fun App(state: AppCoordinator) {
     val ui by state.ui.collectAsState()
     val settings by state.settings.collectAsState()
     val storesReady by state.storesReady.collectAsState()
@@ -69,10 +66,6 @@ fun App(state: AppCoordinator, onQuit: () -> Unit = { state.quitFromMigrationGat
     val saveableStateHolder = rememberSaveableStateHolder()
     // First run shows the legal notice until acknowledged; Settings can re-open it.
     var showLegalNotice by remember { mutableStateOf(false) }
-
-    // One-shot JSON→SQL offer (upgrade path) — coordinator owns the flag.
-    val jsonToSqlPrompt by state.jsonToSqlPrompt.collectAsState()
-    val jsonToSqlRunning by state.jsonToSqlRunning.collectAsState()
 
     // Graceful close (T4): status while batch jobs drain before exit.
     val shutdownMessage by state.shutdownMessage.collectAsState()
@@ -204,13 +197,6 @@ fun App(state: AppCoordinator, onQuit: () -> Unit = { state.quitFromMigrationGat
                                 state.updateSettings { it.copy(disclaimerAccepted = true) }
                             }
                         })
-                    }
-                    if (jsonToSqlPrompt) {
-                        JsonToSqlConvertDialog(
-                            running = jsonToSqlRunning,
-                            onConvert = { state.acceptJsonToSqlConversion() },
-                            onQuit = onQuit,
-                        )
                     }
                     val pendingPick by state.pendingResetPick.collectAsState()
                     pendingPick?.let {

@@ -186,19 +186,6 @@ tasks.register<JavaExec>("populatePlaylist") {
     standardInput = System.`in`
 }
 
-// One-off: operational JSON → schema/slotify-v1.sql database (prep for SQLite cutover).
-//   ./gradlew :composeApp:migrateJsonToSqlite --args="--verify"
-tasks.register<JavaExec>("migrateJsonToSqlite") {
-    group = "slotify"
-    description = "Migrate app-private JSON stores into slotify-migrated.db (schema v1)"
-    val compilation = kotlin.targets.getByName("desktop")
-        .compilations.getByName("main")
-    dependsOn(compilation.compileTaskProvider)
-    classpath = compilation.output.allOutputs + configurations.getByName("desktopRuntimeClasspath")
-    mainClass.set("com.slotify.app.tools.MigrateJsonToSqliteKt")
-    workingDir = rootProject.projectDir
-}
-
 // T9 baselines B2/B5 (B1 via app SPLASH logs — see tool header).
 //   ./gradlew :composeApp:benchBaselines
 tasks.register<JavaExec>("benchBaselines") {
@@ -218,7 +205,12 @@ val slotifyFfiBuild = tasks.register<Exec>("slotifyFfiBuild") {
     group = "rust"
     description = "cargo build -p slotify-ffi (libslotify_engine.so)"
     workingDir = rootProject.layout.projectDirectory.dir("engine").asFile
-    commandLine("cargo", "build", "-p", "slotify-ffi")
+    // Absolute path: Gradle daemon PATH often lacks ~/.cargo/bin.
+    val cargo = listOf(
+        "${System.getProperty("user.home")}/.cargo/bin/cargo",
+        "/usr/bin/cargo",
+    ).firstOrNull { File(it).canExecute() } ?: "cargo"
+    commandLine(cargo, "build", "-p", "slotify-ffi")
     inputs.files(
         fileTree("engine/slotify-ffi/src"),
         fileTree("engine/slotify-db/src"),

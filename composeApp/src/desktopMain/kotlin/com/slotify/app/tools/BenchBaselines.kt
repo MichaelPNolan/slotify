@@ -17,7 +17,6 @@ import com.slotify.app.data.AppFiles
 import com.slotify.app.data.AppJson
 import com.slotify.app.data.AppSettings
 import com.slotify.app.data.AppRepository
-import com.slotify.app.metadata.METADATA_DIR
 import com.slotify.app.metadata.MetadataStore
 import com.slotify.app.model.LocalTrack
 import java.io.File
@@ -108,7 +107,7 @@ fun main(args: Array<String>) {
         appendLine("- data dir: `${dataDir.absolutePath}`")
         appendLine("- library.json rows: $libraryCount")
         appendLine("- playlists: $playlistCount")
-        appendLine("- metadata keys sampled: ${sampleKeys.size} / shards in `$METADATA_DIR/`")
+        appendLine("- metadata keys sampled: ${sampleKeys.size} / SQL track_metadata")
         appendLine("- host: linux-x64 desktop; rustc/cargo for engine, JSON still operational")
         appendLine()
         appendLine("## B1 note")

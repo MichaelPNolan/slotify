@@ -202,6 +202,11 @@ class OperationalDb internal constructor(
     fun replaceWaveforms(rowsJson: String) = db.replaceWaveforms(rowsJson)
     fun listWaveformsJson(): String = db.listWaveforms()
 
+    // ── Metaplaylists (relational v3 — JSON is FFI wire only) ──
+
+    fun replaceMetaplaylistsJson(listsJson: String) = db.replaceMetaplaylists(listsJson)
+    fun listMetaplaylistsJson(): String = db.listMetaplaylists()
+
     override fun close() = db.close()
 }
 
