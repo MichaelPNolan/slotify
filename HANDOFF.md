@@ -3,11 +3,26 @@
 **Branch:** `0.6.2` · **VERSION:** `0.6.2` · Remote: `https://github.com/MichaelPNolan/slotify.git`  
 Older lines and full history live in git / portable `memory/` — not here. Push is the user’s job.
 
+**Portable memory (workstation move):** commit-updated tree is **`memory/`** in-repo (see `memory/README.md`). Snapshot **2026-12-14** on `0.6.2` — VLC attach, Rust DSP, Wikipedia bio, JSON→SQL cutover spillover. After `git pull` on another machine, copy **before the first session**:
+
+```bash
+SLOTIFY=<repo>
+MEM=~/.local/share/mimocode/memory
+PID=38612d39-061e-4c67-9e4d-1b1bcfd9957d   # this host’s project id
+# or 112c93e6-6779-4ac0-9b35-23f4cdf61bd2  # other workstation id — same MEMORY*.md
+mkdir -p "$MEM/projects/$PID" "$MEM/global"
+cp -a "$SLOTIFY/memory/projects/$PID/." "$MEM/projects/$PID/"
+cp -a "$SLOTIFY/memory/global/MEMORY.md" "$MEM/global/MEMORY.md"
+```
+
+Live files under `~/.local/share/mimocode/memory/` win if newer than the snapshot.
+
 ## Setup
 
 ```bash
 cd <slotify>
 git pull --ff-only
+# First time on a machine: restore portable memory (see header block above)
 source env.sh              # JAVA_HOME must exist on this host (probes jdk-21.0.13.1+2 then +9)
 source "$HOME/.cargo/env"
 ./gradlew :composeApp:desktopTest --console=plain
@@ -26,7 +41,8 @@ Rebuild the APK after any pull — an old APK is stale.
 
 | Commit | What |
 |--------|------|
-| _(this commit)_ | **DSP RT/mono-stereo + Wikipedia bio.** i16 stack scratch (no heap in audio callback); `sdp_sync_global_params` `try_lock` so audio never blocks on Kotlin; `sdp_gain_reduction_db` atomic snapshot (no race with `process`). **Mono/stereo only** — `sdp_create` rejects ch>2; VLC `Open` requires 1–2 ch (host downmix/bypass). Envelope attack `max` / release `min` on shared peak. Wikipedia: Depeche Mode lead (`English electronic band`) scores; `fetch()` returns `ProviderFetch.artistBio`; never replace a real bio with a photo-only hit; per-source try/catch so Last.fm cannot abort Wikipedia. |
+| _(this commit)_ | **Portable `memory/` snapshot + HANDOFF restore** for the other workstation (2026-12-14, branch 0.6.2). Mirror live `MEMORY*.md` onto both project ids (`38612d39` + `112c93e6`); `memory/README.md` + this header document the copy-back. |
+| `58f2212` | **DSP RT/mono-stereo + Wikipedia bio.** i16 stack scratch; `try_lock` global plan; atomic GR; mono/stereo only (`sdp_create`/VLC `Open` reject ch>2); envelope attack `max` / release `min`; Wikipedia `ProviderFetch.artistBio` + no photo-only bio wipe + per-source isolation. |
 | `45cf6fa` | **Rust dynamics engine** (`slotify-dynamic-processor`) + VLC `slotify_dynamics` filter. Attach: `NativeDiscovery()` **before** `VLC_PLUGIN_PATH` + `libvlc_new` (order is load-bearing). Open accepts aout format (`i_cat` unused). GR meter 12dB + atomic snapshot. Envelope attack `max` / release `min`. Quit `exitProcess(0)`. |
 | `9c60d18` | Album reject = ban list in UI (not boolean status); LRCLIB first for lyrics; Android browse_art ≤50KB uniform scale + shutdown sweep; top-bar quit confirm → graceful drain. |
 | `e8147bb` | **Scan sidecar enrich for new files only** (existing rows stay SQL-only). Settings **Browse…** folder picker for library roots; picker climbs to `/storage` + **Volumes** shortcut for SD cards. `findByFingerprint` prefers a **live** path so internal → SD moves rebind. |

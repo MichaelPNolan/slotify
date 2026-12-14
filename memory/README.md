@@ -2,7 +2,7 @@
 
 Portable copy of MiMoCode project memory for **workstation moves**. Live memory still lives under the MiMoCode data dir; this tree is the committed snapshot so a clone/pull brings the other machine up to date.
 
-**Snapshot date:** **2026-12-13** (branch `0.5.3` — redesign **T1–T15 done**; next **T16**).
+**Snapshot date:** **2026-12-14** (branch **`0.6.2`** — VERSION `0.6.2`; Rust DSP + VLC `slotify_dynamics` user-verified; Cut 0.6.1/0.6.2 + DSP/Wikipedia commits).
 
 ## Layout
 
@@ -42,6 +42,16 @@ cp -a "$SLOTIFY/memory/global/MEMORY.md" "$MEM/global/MEMORY.md"
 ```
 
 Then start MiMoCode from the project root. **Remaining work is `HANDOFF.md` → “Redesign workstream”** — **T1–T15 DONE; next = T16** (rebuild DB from sidecars) → T17 benchmarks → T18 delete obsolete JSON. Session-local task IDs from the old machine do not transfer — recreate from that table.
+
+## What is new since 2026-12-13 (this host: `38612d39-…`)
+
+- **VLC attach RESOLVED:** `NativeDiscovery()` **before** `VLC_PLUGIN_PATH` + `libvlc_new`; `Open()` must not require `fmt_in.i_cat` (aout leaves it 0). Stereo opus 48kHz user-verified (`FILTER_OPEN` → `PROCESS`).
+- **Rust DSP** (`engine/slotify-dynamic-processor`): mono/stereo only; RT-safe (`try_lock` plan, atomic GR, no heap in process); envelope attack `max` / release `min`; GR meter 12dB. Commits `45cf6fa`, `58f2212`.
+- **Wikipedia bio:** Depeche Mode-class leads; `ProviderFetch.artistBio`; no bio wiped by photo-only hits; per-source error isolation.
+- **Cuts:** `74c8d1a` Cut 0.6.1 → `546419d` Cut 0.6.2 on branch `0.6.2`.
+- Spillover added: `MEMORY-json-sql-cutover.md`, `MEMORY-shipped-stable-arch.md` (Android/SQL ops 2026-12-13 extracted from index).
+
+Both project ids under `projects/` now carry the **same** `MEMORY*.md` so either machine id restores the latest rules/decisions. Extra historical files on `112c93e6-…` are kept.
 
 ## Rules for this folder
 
