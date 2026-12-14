@@ -76,6 +76,7 @@ fun SettingsScreen(state: AppCoordinator) {
     var showLegalNotice by remember { mutableStateOf(false) }
     var showDeleteMarked by remember { mutableStateOf(false) }
     var showDownloadFolderPicker by remember { mutableStateOf(false) }
+    var showLibraryRootPicker by remember { mutableStateOf(false) }
     val markedForDelete = library.count { it.mark == RowMark.DELETE }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -103,6 +104,7 @@ fun SettingsScreen(state: AppCoordinator) {
                     librarySize = library.size,
                     markedForDelete = markedForDelete,
                     onRequestDeleteMarked = { showDeleteMarked = true },
+                    onRequestBrowseRoot = { showLibraryRootPicker = true },
                 )
                 HorizontalDivider()
                 DownloadFolderSection(state, onChooseFolder = { showDownloadFolderPicker = true })
@@ -187,6 +189,28 @@ fun SettingsScreen(state: AppCoordinator) {
             onDismiss = { showDownloadFolderPicker = false },
         )
     }
+
+    if (showLibraryRootPicker) {
+        FolderPickerDialog(
+            initialPath = settings.libraryRoots.lastOrNull()?.trim()
+                ?.substringBeforeLast('/', "")
+                ?.ifBlank { null }
+                ?: com.slotify.app.data.defaultLibraryRoots().firstOrNull()
+                ?: "/",
+            title = "Add music folder",
+            onPick = { path ->
+                val cleaned = path.trim().trimEnd('/')
+                if (cleaned.isNotEmpty()) {
+                    state.updateSettings { s ->
+                        if (cleaned in s.libraryRoots) s
+                        else s.copy(libraryRoots = s.libraryRoots + cleaned)
+                    }
+                    state.showMessage("Added $cleaned — press Scan to index")
+                }
+            },
+            onDismiss = { showLibraryRootPicker = false },
+        )
+    }
 }
 
 // ── Settings sections (view-only extraction — no logic moves) ──
@@ -252,15 +276,17 @@ private fun ImportPlaylistUrlSection(state: AppCoordinator) {
 private fun LibrarySection(state: AppCoordinator,
     librarySize: Int,
     markedForDelete: Int,
-    onRequestDeleteMarked: () -> Unit) {
+    onRequestDeleteMarked: () -> Unit,
+    onRequestBrowseRoot: () -> Unit = {}) {
     val settings by state.settings.collectAsState()
     val scanStatus by state.scanStatus.collectAsState()
     var newRoot by remember { mutableStateOf("") }
     SectionTitle("Music library (${librarySize} indexed)")
     Text(
-        text = "Folders scanned for matching. On Android use the same kind of roots " +
-            "as desktop (e.g. /sdcard/Music on Android) — Slotify’s own folder is " +
-            "under Music and is included automatically after you copy files there.",
+        text = "Folders scanned for matching. Browse to add a path — on Android " +
+            "use Volumes to reach an SD card (e.g. /storage/XXXX-XXXX/Music); " +
+            "internal is usually /sdcard/Music. Slotify’s own folder under " +
+            "Music is included automatically after you copy files there.",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
@@ -286,6 +312,12 @@ private fun LibrarySection(state: AppCoordinator,
             label = { Text("Add folder path") },
             singleLine = true,
         )
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(onClick = onRequestBrowseRoot) {
+            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Browse…")
+        }
         Spacer(Modifier.width(8.dp))
         OutlinedButton(
             onClick = {

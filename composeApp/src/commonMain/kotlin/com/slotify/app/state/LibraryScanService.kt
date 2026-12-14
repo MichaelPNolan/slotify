@@ -5,6 +5,7 @@ import com.slotify.app.library.isAppleDoublePath
 import com.slotify.app.library.fileIdentity
 import com.slotify.app.metadata.MetadataStore
 import com.slotify.app.metadata.canonicalTrackKey
+import com.slotify.app.metadata.importSidecarSong
 import com.slotify.app.data.resolveSymlinkTarget
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.data.FingerprintsStore
@@ -131,6 +132,12 @@ class LibraryScanService(
             val scannable = tracks.filterNot { host.shouldSkipPath(it.filePath) }
             host.quarantineChanged()
             val priorByIdentity = host.currentLibrary().associateBy { it.fileIdentity() }
+            // New = not in the index before this scan (full scan: first-time
+            // files; partial: only paths under the picked roots that are new).
+            val newIdentities = scannable
+                .map { it.fileIdentity() }
+                .filter { it !in priorByIdentity }
+                .toHashSet()
             val marked = scannable.map { t ->
                 priorByIdentity[t.fileIdentity()]?.mark?.let { m -> t.copy(mark = m) } ?: t
             }
@@ -154,13 +161,20 @@ class LibraryScanService(
             progress("Saving library (${cleaned.size})…", force = true)
             withContext(Dispatchers.IO) { host.saveLibrary(cleaned) }
 
-            progress("Importing metadata 0/${cleaned.size}…", force = true)
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    host.importSidecars(cleaned) { line -> progress(line) }
+            // Only **new** files read their folder sidecar (rule 44 carve-out:
+            // portable enrich on first index; existing rows stay SQL-only).
+            val newTracks = cleaned.filter { it.fileIdentity() in newIdentities }
+            if (newTracks.isNotEmpty()) {
+                progress("Importing sidecar metadata for ${newTracks.size} new file(s)…", force = true)
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        host.importSidecars(newTracks) { line -> progress(line) }
+                    }
+                }.onFailure { e ->
+                    progress("Metadata import skipped: ${e.message ?: "error"}", force = true)
                 }
-            }.onFailure { e ->
-                progress("Metadata import skipped: ${e.message ?: "error"}", force = true)
+            } else {
+                progress("No new files — sidecar enrich skipped", force = true)
             }
 
             progress("Fingerprinting 0/${cleaned.size}…", force = true)
@@ -207,17 +221,53 @@ class LibraryScanService(
 
     companion object {
         /**
-         * Sidecar import **removed** from scan (SQL-only runtime).
-         * Sidecars are write-through recovery copies — never a read source
-         * on scan/UI/play. Kept as a no-op so Host wiring stays stable.
-         * Recovery import lives with T16 only.
+         * Sidecar enrich for **newly indexed files only** (user 2026-12-14).
+         * Scan passes tracks whose `fileIdentity` was not in the prior index;
+         * each parent `slotify-metadata.json` is read once and matching song
+         * entries are merged into `track_metadata` via [importSidecarSong].
+         *
+         * Existing library rows are **not** re-read (SQL stays authoritative —
+         * rule 44). Full disaster recovery remains Settings → T16 restore.
          */
         fun importSidecarsImpl(
             metadataStore: MetadataStore,
             tracks: List<LocalTrack>,
             progress: (String) -> Unit,
         ) {
-            // Intentionally empty — do not read directory sidecars here.
+            if (tracks.isEmpty()) return
+            val byDir = HashMap<String, MutableList<LocalTrack>>()
+            for (t in tracks) {
+                val parent = File(t.filePath).parent ?: continue
+                byDir.getOrPut(parent) { mutableListOf() }.add(t)
+            }
+            if (byDir.isEmpty()) return
+            var imported = 0
+            var matched = 0
+            var dirsDone = 0
+            val totalDirs = byDir.size
+            for ((dirPath, list) in byDir) {
+                dirsDone++
+                if (dirsDone == 1 || dirsDone == totalDirs || dirsDone % 10 == 0) {
+                    progress("Sidecar enrich $dirsDone/$totalDirs folder(s)…")
+                }
+                val dir = File(dirPath)
+                if (!dir.isDirectory) continue
+                val sidecar = runCatching {
+                    com.slotify.app.metadata.readDirectorySidecar(dir)
+                }.getOrNull() ?: continue
+                for (t in list) {
+                    val song = sidecar.songs[File(t.filePath).name] ?: continue
+                    matched++
+                    runCatching {
+                        val key = canonicalTrackKey(t.filePath)
+                        if (metadataStore.importSidecarSong(key, song)) imported++
+                    }
+                }
+            }
+            progress(
+                "Sidecar enrich: $imported updated · $matched matched · " +
+                    "${tracks.size} new file(s)",
+            )
         }
 
         fun fingerprintAllImpl(

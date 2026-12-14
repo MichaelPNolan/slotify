@@ -93,9 +93,33 @@ fun FolderPickerDialog(
 
     val parentPath = remember(currentPath) {
         val n = currentPath.replace('\\', '/').trimEnd('/')
-        n.substringBeforeLast('/', "").ifEmpty { null }
+        when {
+            n.isEmpty() || n == "/" -> null
+            else -> {
+                // "/sdcard" → "/" (not null) so the picker can climb to
+                // /storage/<uuid> secondary volumes (SD cards).
+                val p = n.substringBeforeLast('/', "")
+                if (p.isEmpty()) "/" else p
+            }
+        }
     }
     val canGoUp = parentPath != null && parentPath != currentPath
+
+    // Android secondary volumes live under /storage/<uuid> — offer shortcuts
+    // so the SD card is one tap away from /sdcard (internal).
+    val storageVolumes = remember(currentPath) {
+        runCatching {
+            val storage = File("/storage")
+            if (!storage.isDirectory) return@runCatching emptyList()
+            storage.listFiles()
+                ?.filter { it.isDirectory && it.name != "emulated" && it.name != "self" }
+                ?.map { FolderEntry(it.absolutePath, "SD · ${it.name}", false) }
+                ?.sortedBy { it.name.lowercase() }
+                ?: emptyList()
+        }.getOrDefault(emptyList())
+    }
+    val showVolumeShortcuts = storageVolumes.isNotEmpty() &&
+        !currentPath.startsWith("/storage/")
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -132,6 +156,11 @@ fun FolderPickerDialog(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (showVolumeShortcuts) {
+                        TextButton(onClick = { currentPath = "/storage" }) {
+                            Text("Volumes", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 loadError?.let {
@@ -149,6 +178,38 @@ fun FolderPickerDialog(
                             modifier = Modifier.padding(top = 4.dp),
                         )
                     }
+                }
+                if (showVolumeShortcuts && storageVolumes.isNotEmpty()) {
+                    Text(
+                        text = "Storage volumes",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp),
+                    )
+                    storageVolumes.forEach { vol ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { currentPath = vol.path }
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Default.Folder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = vol.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    HorizontalDivider(Modifier.padding(vertical = 6.dp))
                 }
                 if (entries.isEmpty() && loadError == null) {
                     Text(

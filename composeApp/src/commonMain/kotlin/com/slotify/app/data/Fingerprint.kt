@@ -203,9 +203,17 @@ class FingerprintsStore(
         return updated
     }
 
-    /** Reverse lookup — find any entry whose content matches [fingerprint]. */
-    fun findByFingerprint(fingerprint: TrackFingerprint): FingerprintEntry? =
-        load().tracks.values.firstOrNull { it.fingerprint.sameContent(fingerprint) }
+    /**
+     * Reverse lookup — find an entry whose content matches [fingerprint].
+     * When several paths share the same bytes (file moved internal → SD),
+     * prefer a **live** file so rematch rebinds off the dead path.
+     */
+    fun findByFingerprint(fingerprint: TrackFingerprint): FingerprintEntry? {
+        val matches = load().tracks.values.filter { it.fingerprint.sameContent(fingerprint) }
+        if (matches.isEmpty()) return null
+        return matches.firstOrNull { runCatching { File(it.path).isFile }.getOrDefault(false) }
+            ?: matches.first()
+    }
 
     fun clear() {
         doc = FingerprintsDocument()

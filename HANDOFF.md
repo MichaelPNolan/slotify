@@ -302,6 +302,7 @@ Strategy (user): progressive extraction → small coordinator; SQLite exclusive 
 
 ### Still open
 
+- **Android SD card as library root — research only (user 2026-12-14):** 128GB secondary card is inaccessible. In-app folder picker **cannot see `/sdcard`** (that path is shared *internal* storage, not the card). **Do not “fix” the picker yet** — user is researching how to define the SD path (likely `/storage/<uuid>/…` or SAF tree). Settings already has Browse… + manual path + Volumes shortcut; `defaultLibraryRoots()` is still only `/sdcard/Music`. Wait for their chosen approach before implementing.
 - **T96 tracklist search quality** (`word1 + word2` must-include; find user’s own playlists) — was on `bugs.txt`, not implemented.
 - **T2 content-fingerprint reconnect**: size + head/tail hash per match; scan re-binds by fingerprint first. Play-failure path **done without** rebind (T19: skip + quarantine + delete/rename; user: fingerprints don't fetch a missing file). (Scan-side rebind still designed, not built.)
 - **T33** album re-search after reject + discography-sourced album names (for future library filters) — **do not start until user says so**.
