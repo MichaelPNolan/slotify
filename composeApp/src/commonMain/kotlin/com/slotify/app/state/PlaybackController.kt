@@ -420,6 +420,14 @@ class PlaybackController(
         _shuffleEnabled.value = next != PlaybackMode.LINEAR
         playbackStore = playbackStore.copy(shuffle = next != PlaybackMode.LINEAR, mode = next.name)
         scope.launch(Dispatchers.IO) { host.repository.savePlayback(playbackStore) }
+        host.emit(
+            when (next) {
+                PlaybackMode.LINEAR -> "Mode: linear"
+                PlaybackMode.SHUFFLE -> "Mode: shuffle"
+                PlaybackMode.ARTIST_2 -> "Mode: artist shuffle, 2 per artist"
+                PlaybackMode.ARTIST_ALL -> "Mode: artist shuffle, all per artist"
+            },
+        )
         if (queue.isEmpty()) return
         if (next.isArtistMode()) {
             artistSession = null

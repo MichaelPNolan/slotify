@@ -67,15 +67,23 @@ class LoudnessBarTest {
     }
 
     @Test
-    fun chipAndRadioPrefixLabel() {
+    fun chipAndSessionPrefixLabel() {
         assertEquals("Neutral", LoudnessBar(chip0_99 = 50).label)
         assertEquals(
             "Radio · Neutral",
-            LoudnessBar(radioMode = true).label,
+            LoudnessBar(sessionLabel = "Radio").label,
+        )
+        assertEquals(
+            "MetaPlay · Neutral",
+            LoudnessBar(sessionLabel = "MetaPlay").label,
         )
         assertEquals(
             "Radio · Boost +1.0 dB",
-            LoudnessBar(boostDb = 1f, chip0_99 = 10, radioMode = true).label,
+            LoudnessBar(boostDb = 1f, chip0_99 = 10, sessionLabel = "Radio").label,
+        )
+        assertEquals(
+            "MetaPlay · Boost +1.0 dB",
+            LoudnessBar(boostDb = 1f, chip0_99 = 10, sessionLabel = "MetaPlay").label,
         )
     }
 }

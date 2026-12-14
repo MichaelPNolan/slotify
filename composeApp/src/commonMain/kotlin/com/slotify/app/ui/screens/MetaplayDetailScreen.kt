@@ -544,7 +544,16 @@ fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
                                             }
                                         }
                                         Text(
-                                            text = track.displayArtist,
+                                            text = buildString {
+                                                append(track.displayArtist)
+                                                val album = track.album?.trim().orEmpty()
+                                                if (album.isNotEmpty() &&
+                                                    !album.equals("Unknown album", ignoreCase = true)
+                                                ) {
+                                                    append(" · ")
+                                                    append(album)
+                                                }
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,

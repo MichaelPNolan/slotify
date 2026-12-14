@@ -40,7 +40,8 @@ data class LoudnessBar(
     val thresholdDb: Float = 0f,
     val balanceOff: Boolean = false,
     val chip0_99: Int? = null,
-    val radioMode: Boolean = false,
+    /** Session prefix on the volume row: `"Radio"` / `"MetaPlay"` / null. */
+    val sessionLabel: String? = null,
 ) {
     val label: String
         get() {
@@ -56,7 +57,7 @@ data class LoudnessBar(
                 else -> "Neutral"
             }
             val parts = listOfNotNull(
-                if (radioMode) "Radio" else null,
+                sessionLabel,
                 core,
             )
             return parts.joinToString(" · ")
@@ -102,7 +103,7 @@ data class CorrectionPlan(
         fun neutral(
             balanceOff: Boolean = false,
             chip0_99: Int? = null,
-            radioMode: Boolean = false,
+            sessionLabel: String? = null,
         ): CorrectionPlan = CorrectionPlan(
             boostDb = 0f,
             enableLimiter = false,
@@ -110,7 +111,7 @@ data class CorrectionPlan(
             bar = LoudnessBar(
                 balanceOff = balanceOff,
                 chip0_99 = chip0_99,
-                radioMode = radioMode,
+                sessionLabel = sessionLabel,
             ),
         )
     }
@@ -123,7 +124,7 @@ data class CorrectionPlan(
  * Limiter when loud vs mean **or** when boosting (makeup needs a ceiling).
  *
  * @param meanLufs playlist or session mean (null → Recommended boost is 0)
- * @param sessionMean Radio/MetaPlay library-window mean (chip “Radio” flag)
+ * @param sessionLabel Radio/MetaPlay prefix on the bar (null → no session mean)
  * @param supported platform can balance (Android API 28+ / desktop always)
  * @param balanceEnabled Settings → Loudness balance
  * @param showChips Settings → show 0–99 chips on the bar
@@ -133,7 +134,7 @@ fun computeCorrectionPlan(
     path: String,
     track: TrackLoudness?,
     meanLufs: Double?,
-    sessionMean: Boolean,
+    sessionLabel: String?,
     supported: Boolean,
     balanceEnabled: Boolean,
     showChips: Boolean,
@@ -144,22 +145,22 @@ fun computeCorrectionPlan(
     fun chip(): Int? = if (showChips) track?.chip0_99 ?: resolveChip(path) else null
 
     if (!supported) {
-        return CorrectionPlan.neutral(chip0_99 = chip(), radioMode = sessionMean)
+        return CorrectionPlan.neutral(chip0_99 = chip(), sessionLabel = sessionLabel)
     }
     if (!balanceEnabled) {
         // Still playing a song — make it obvious why Custom did nothing.
         return CorrectionPlan.neutral(
             balanceOff = true,
             chip0_99 = chip(),
-            radioMode = sessionMean,
+            sessionLabel = sessionLabel,
         )
     }
     if (track == null) {
         // No chip stored → neutral. Up Next lookahead fills the window briefly.
-        return CorrectionPlan.neutral(chip0_99 = chip(), radioMode = sessionMean)
+        return CorrectionPlan.neutral(chip0_99 = chip(), sessionLabel = sessionLabel)
     }
     if (track.correction == CorrectionMode.BYPASS) {
-        return CorrectionPlan.neutral(chip0_99 = chip(), radioMode = sessionMean)
+        return CorrectionPlan.neutral(chip0_99 = chip(), sessionLabel = sessionLabel)
     }
 
     val boost = when (track.correction) {
@@ -199,7 +200,7 @@ fun computeCorrectionPlan(
             limiting = limiting,
             thresholdDb = threshold,
             chip0_99 = chip(),
-            radioMode = sessionMean,
+            sessionLabel = sessionLabel,
         ),
     )
 }
@@ -209,7 +210,7 @@ fun computeCorrectionPlan(
     path: String,
     track: TrackLoudness?,
     meanLufs: Double?,
-    sessionMean: Boolean,
+    sessionLabel: String?,
     supported: Boolean,
     settings: AppSettings,
     resolveChip: (String) -> Int? = { null },
@@ -217,7 +218,7 @@ fun computeCorrectionPlan(
     path = path,
     track = track,
     meanLufs = meanLufs,
-    sessionMean = sessionMean,
+    sessionLabel = sessionLabel,
     supported = supported,
     balanceEnabled = settings.loudnessBalance,
     showChips = settings.showLoudnessChips,

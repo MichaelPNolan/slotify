@@ -6,8 +6,8 @@
 
 use slotify_db::{
     complete_sidecar_outbox, count_sidecar_outbox, delete_track_metadata, fail_sidecar_outbox,
-    get_app_document, get_loudness_track, get_playback_state, get_playlist_loudness, get_settings,
-    get_track_metadata, insert_local_track, list_due_sidecar_outbox, list_fingerprints,
+    flush_to_disk, get_app_document, get_loudness_track, get_playback_state, get_playlist_loudness,
+    get_settings, get_track_metadata, insert_local_track, list_due_sidecar_outbox, list_fingerprints,
     list_loudness_tracks, list_local_tracks, list_manual_links, list_metaplaylists,
     list_playlist_loudness, list_quarantine, list_track_metadata, list_waveforms, open_database,
     put_track_metadata, put_track_metadata_with_sidecar, replace_fingerprints,
@@ -94,6 +94,12 @@ impl SlotifyDatabase {
     pub fn count_local_tracks(&self) -> Result<i64, SlotifyError> {
         let conn = self.conn.lock().unwrap();
         slotify_db::count_local_tracks(&conn).map_err(err)
+    }
+
+    /// Remove one library row by absolute path; true if a row was deleted.
+    pub fn delete_local_track(&self, file_path: String) -> Result<bool, SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        slotify_db::delete_local_track(&conn, &file_path).map_err(err)
     }
 
     // ── T10: full-fidelity documents + pins ──
@@ -399,6 +405,12 @@ impl SlotifyDatabase {
         let rows = list_metaplaylists(&conn).map_err(err)?;
         let dto: Vec<MetaplaylistDto> = rows.into_iter().map(metaplaylist_dto).collect();
         serde_json::to_string(&dto).map_err(|e| SlotifyError::Message(e.to_string()))
+    }
+
+    /// WAL checkpoint into the main DB file (graceful shutdown flush).
+    pub fn flush(&self) -> Result<(), SlotifyError> {
+        let conn = self.conn.lock().unwrap();
+        flush_to_disk(&conn).map_err(err)
     }
 }
 

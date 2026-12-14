@@ -76,7 +76,6 @@ import com.slotify.app.library.expandArtistCredits
 import com.slotify.app.library.browseDirectory
 import com.slotify.app.library.defaultBrowseRoot
 import com.slotify.app.library.fileIdentity
-import com.slotify.app.library.groupLibraryByArtist
 import com.slotify.app.library.needsTagWrite
 import com.slotify.app.library.parentDirectory
 import com.slotify.app.library.pathCrumbs
@@ -235,27 +234,18 @@ fun LibraryScreen(state: AppCoordinator) {
         state.seedCanonicalArtistsAsync(base)
     }
 
-    // Effective artist/album from shards — off Main. Tracks rows and Artists
-    // grouping both consume this so JSON edits show up without re-reading
-    // the store per row on the UI thread.
+    // Effective artist/album from SQL — off Main. Cached in AppCoordinator so
+    // tab re-entry (SaveableStateProvider) does not re-group from scratch.
     val scanActive = scanStatus?.let { s ->
         s.startsWith("Scanning") || s.startsWith("Reading") ||
             s.startsWith("Indexing") || s.startsWith("Matching")
     } == true
-    var browseTracks by remember { mutableStateOf(base) }
-    var allArtistGroups by remember { mutableStateOf<List<ArtistGroup>>(emptyList()) }
-    var browseReady by remember { mutableStateOf(false) }
+    val browseTracks by state.browseTracks.collectAsState()
+    val allArtistGroups by state.artistGroups.collectAsState()
+    val browseReady by state.browseReady.collectAsState()
 
     suspend fun rebuildBrowse() {
-        val snapshot = base.toList()
-        val browsed = withContext(Dispatchers.Default) {
-            state.libraryTracksForBrowse(snapshot)
-        }
-        browseTracks = browsed
-        allArtistGroups = withContext(Dispatchers.Default) {
-            groupLibraryByArtist(browsed)
-        }
-        browseReady = true
+        state.rebuildBrowse(base, metaRev, browseArtRev)
     }
 
     // First paint only when the library *set* changes (scan/load).

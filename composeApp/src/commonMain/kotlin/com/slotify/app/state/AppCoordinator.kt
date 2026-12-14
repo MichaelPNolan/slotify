@@ -57,10 +57,12 @@ import com.slotify.app.data.PlaybackStore
 import com.slotify.app.data.PlaylistProgress
 import com.slotify.app.data.Quarantine
 import com.slotify.app.library.AUDIO_EXTENSIONS
+import com.slotify.app.library.ArtistGroup
 import com.slotify.app.library.CoverArtCache
 import com.slotify.app.library.CoverArtReader
 import com.slotify.app.library.createCoverArtReader
 import com.slotify.app.library.fileIdentity
+import com.slotify.app.library.groupLibraryByArtist
 import com.slotify.app.library.isSongFileNameMisnamed
 import com.slotify.app.library.proposeSongFileName
 import com.slotify.app.library.LibraryScanner
@@ -758,6 +760,66 @@ class AppCoordinator(
 
     fun libraryTracksForBrowse(tracks: List<LocalTrack>): List<LocalTrack> =
         trackPanel.libraryTracksForBrowse(tracks)
+
+    // ── Artists browse cache (survives Library tab disposal) ──
+    // LibraryScreen is torn down on tab switch; plain remember lost the
+    // groups every visit → “Loading artists…” pause. Cache lives here.
+
+    private data class BrowseCacheKey(
+        val basePaths: List<String>,
+        val metaRev: Int,
+        val browseArtRev: Int,
+    )
+
+    private data class BrowseCacheValue(
+        val tracks: List<LocalTrack>,
+        val groups: List<ArtistGroup>,
+    )
+
+    private var browseCacheKey: BrowseCacheKey? = null
+    private var browseCacheValue: BrowseCacheValue? = null
+    private val _browseReady = MutableStateFlow(false)
+    /** True once the first (or cached) artists/tracks browse pass has landed. */
+    val browseReady: StateFlow<Boolean> = _browseReady.asStateFlow()
+    private val _browseTracks = MutableStateFlow<List<LocalTrack>>(emptyList())
+    val browseTracks: StateFlow<List<LocalTrack>> = _browseTracks.asStateFlow()
+    private val _artistGroups = MutableStateFlow<List<ArtistGroup>>(emptyList())
+    val artistGroups: StateFlow<List<ArtistGroup>> = _artistGroups.asStateFlow()
+
+    /**
+     * Rebuild Tracks/Artists browse rows. Returns immediately when [base],
+     * [metaRev], and [browseArtRev] match the cache (tab re-entry is free).
+     * Runs grouping off the main thread.
+     */
+    suspend fun rebuildBrowse(
+        base: List<LocalTrack>,
+        metaRev: Int,
+        browseArtRev: Int,
+    ) {
+        val key = BrowseCacheKey(
+            basePaths = base.map { it.filePath },
+            metaRev = metaRev,
+            browseArtRev = browseArtRev,
+        )
+        val cached = browseCacheValue
+        if (cached != null && browseCacheKey == key) {
+            _browseTracks.value = cached.tracks
+            _artistGroups.value = cached.groups
+            _browseReady.value = true
+            return
+        }
+        val browsed = withContext(Dispatchers.Default) {
+            trackPanel.libraryTracksForBrowse(base)
+        }
+        val groups = withContext(Dispatchers.Default) {
+            groupLibraryByArtist(browsed)
+        }
+        browseCacheKey = key
+        browseCacheValue = BrowseCacheValue(browsed, groups)
+        _browseTracks.value = browsed
+        _artistGroups.value = groups
+        _browseReady.value = true
+    }
 
     fun togglePlaylistMetadataBackfill(playlistId: String) =
         trackPanel.togglePlaylistMetadataBackfill(playlistId)
@@ -2150,9 +2212,17 @@ private val metaplayManager: MetaplaylistManager by lazy {
                     if (ok) deleted++ else failed++
                 }
             }
+            // Drop every marked path from memory + SQL (saveLibrary only upserts —
+            // without an explicit delete the mark=DELETE rows survived restart).
             val gone = marked.map { it.filePath }.toSet()
             _library.value = _library.value.filterNot { it.filePath in gone }
-            withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
+            withContext(Dispatchers.IO) {
+                val db = com.slotify.app.db.SlotifyDb.sharedDb()
+                for (path in gone) {
+                    runCatching { db.deleteLocalTrack(path) }
+                }
+                repository.saveLibrary(_library.value)
+            }
             if (_playlists.value.isNotEmpty()) {
                 rematchAll()
             }
@@ -2573,6 +2643,11 @@ private val metaplayManager: MetaplaylistManager by lazy {
         val radioActive = playback.isRadioModeValue && playback.activePlaylistIdValue == null
         val metaActive = metaplayManager.isActive && playback.activePlaylistIdValue == null
         val sessionMean = radioActive || metaActive
+        val sessionLabel = when {
+            metaActive -> "MetaPlay"
+            radioActive -> "Radio"
+            else -> null
+        }
         val mean = when {
             sessionMean -> playlistMeanLufs(SESSION_LOUDNESS_ID)
             else -> playback.activePlaylistIdValue?.let { playlistMeanLufs(it) }
@@ -2581,7 +2656,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
             path = path,
             track = loudnessStore.track(path),
             meanLufs = mean,
-            sessionMean = sessionMean,
+            sessionLabel = sessionLabel,
             supported = supportsLoudnessBalance(),
             settings = _settings.value,
         )
@@ -2798,10 +2873,34 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 } else {
                     "Saving… (" + labels.joinToString(" · ") + " still finishing)"
                 }
-                // T15: finish any pending sidecar outbox writes before exit.
-                withContext(Dispatchers.IO) {
-                    runCatching { sidecarDrain.drainUntilIdle() }
+                // T15: finish any pending sidecar outbox writes before exit, then
+                // verify the queue is empty (parked rows stay for next launch).
+                _shutdownMessage.value = "Flushing sidecars…"
+                val outbox = withContext(Dispatchers.IO) {
+                    val stats = runCatching { sidecarDrain.drainUntilIdle() }
+                        .getOrDefault(com.slotify.app.metadata.SidecarDrainStats())
+                    val pending = runCatching {
+                        com.slotify.app.db.SlotifyDb.sharedDb().countSidecarOutbox()
+                    }.getOrDefault(-1L)
+                    stats to pending
                 }
+                val (drainStats, pendingOutbox) = outbox
+                if (pendingOutbox > 0L) {
+                    _shutdownMessage.value =
+                        "Sidecar outbox: $pendingOutbox left (will finish next launch)"
+                    delay(600)
+                } else if (drainStats.written + drainStats.skipped > 0) {
+                    _shutdownMessage.value =
+                        "Sidecars flushed (${drainStats.written} written)"
+                    delay(400)
+                }
+
+                // Push SQLite WAL into slotify.db so nothing waits only in -wal.
+                _shutdownMessage.value = "Saving database…"
+                withContext(Dispatchers.IO) {
+                    runCatching { com.slotify.app.db.SlotifyDb.sharedDb().flush() }
+                }
+
                 withContext(Dispatchers.Default) {
                     runCatching { release() }
                 }
@@ -2877,8 +2976,10 @@ private val metaplayManager: MetaplaylistManager by lazy {
     }
 
     fun release() {
-        // Last-chance sidecar outbox drain (graceful path usually did this).
+        // Last-chance sidecar outbox drain + WAL checkpoint (graceful path
+        // usually already did both; belt-and-suspenders before close).
         runCatching { sidecarDrain.drainUntilIdle() }
+        runCatching { com.slotify.app.db.SlotifyDb.sharedDb().flush() }
         playback.persistPlaybackProgressPublic()
         runCatching { repository.savePlayback(playback.playbackStore) }
         player.release()

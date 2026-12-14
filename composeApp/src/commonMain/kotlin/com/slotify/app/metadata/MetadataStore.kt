@@ -39,6 +39,12 @@ data class TrackMetadata(
      * time without a write so JSON stays the single source of truth.
      */
     val multiArtist: Boolean = false,
+    /**
+     * User forced [artist] as one credit (e.g. “Sly and the Family Stone”).
+     * Parse/write paths must **not** split it into [artists]; queries and
+     * Artists-view fan-out treat it as a single name.
+     */
+    val artistLocked: Boolean = false,
     val album: String = "",
     val artworkUrl: String? = null,
     /** Provider that supplied [artworkUrl] (e.g. "coverartarchive", "itunes"). */
@@ -117,9 +123,20 @@ fun TrackMetadata.allAlbumBans(): List<String> =
  * Write display [TrackMetadata.artist] and keep [TrackMetadata.artists] in
  * sync (parsed list, friends stripped). [TrackMetadata.multiArtist] is true
  * when 2+ credits remain after parse. Use on every artist write.
+ *
+ * When [TrackMetadata.artistLocked] is set (or [lock] is true), the raw
+ * string is stored as a **single** credit — no multi-artist split.
  */
-fun TrackMetadata.withArtistField(raw: String): TrackMetadata {
+fun TrackMetadata.withArtistField(raw: String, lock: Boolean = artistLocked): TrackMetadata {
     val cleaned = raw.trim()
+    if (lock) {
+        return copy(
+            artist = cleaned,
+            artists = if (cleaned.isEmpty()) emptyList() else listOf(cleaned),
+            multiArtist = false,
+            artistLocked = true,
+        )
+    }
     val names = artistListOf(null, cleaned)
     return copy(
         artist = names.joinToString("; ").ifEmpty { cleaned },
@@ -133,8 +150,21 @@ fun TrackMetadata.withArtistField(raw: String): TrackMetadata {
  * [TrackMetadata.artist] when empty, set [TrackMetadata.multiArtist], and
  * leave display [TrackMetadata.artist] as the `"; "` join.
  * Returns null when nothing needs writing (already parsed / blank artist).
+ *
+ * [TrackMetadata.artistLocked] rows are never split — at most fill
+ * `artists = [artist]` when the list is still empty.
  */
 fun TrackMetadata.parsedForArtistList(): TrackMetadata? {
+    if (artistLocked) {
+        val single = artist.trim()
+        if (single.isEmpty()) return null
+        if (artists == listOf(single) && !multiArtist) return null
+        return copy(
+            artist = single,
+            artists = listOf(single),
+            multiArtist = false,
+        )
+    }
     val names = artistListOf(artists, artist)
     if (names.isEmpty()) return null
     val already = artists.isNotEmpty() && multiArtist == (names.size > 1)

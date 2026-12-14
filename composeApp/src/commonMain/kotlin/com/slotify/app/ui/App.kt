@@ -86,11 +86,15 @@ fun App(state: AppCoordinator) {
 
     // Replace-on-new: showSnackbar suspends until dismissed — if we await it
     // in collect, rapid mode changes queue behind the previous toast’s timeout.
-    // dismiss() + launch lets the latest message appear immediately.
+    // Cancel the previous show job + dismiss so the latest message appears
+    // immediately (dismiss alone can still leave the next showSnackbar waiting
+    // on the old one’s exit animation).
     LaunchedEffect(state) {
+        var showJob: kotlinx.coroutines.Job? = null
         state.messages.collect { message ->
+            showJob?.cancel()
             snackbarHostState.currentSnackbarData?.dismiss()
-            launch {
+            showJob = launch {
                 snackbarHostState.showSnackbar(message)
             }
         }

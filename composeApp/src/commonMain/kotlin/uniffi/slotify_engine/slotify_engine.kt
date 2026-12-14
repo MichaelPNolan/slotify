@@ -794,6 +794,10 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
+
+
 // For large crates we prevent `MethodTooLargeException` (see #2340)
 // N.B. the name of the extension is very misleading, since it is 
 // rather `InterfaceTooLargeException`, caused by too many methods 
@@ -815,9 +819,13 @@ fun uniffi_slotify_engine_checksum_method_slotifydatabase_count_local_tracks(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_count_sidecar_outbox(
 ): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_delete_local_track(
+): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_delete_track_metadata(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_fail_sidecar_outbox(
+): Short
+fun uniffi_slotify_engine_checksum_method_slotifydatabase_flush(
 ): Short
 fun uniffi_slotify_engine_checksum_method_slotifydatabase_get_app_document(
 ): Short
@@ -950,10 +958,14 @@ fun uniffi_slotify_engine_fn_method_slotifydatabase_count_local_tracks(`ptr`: Po
 ): Long
 fun uniffi_slotify_engine_fn_method_slotifydatabase_count_sidecar_outbox(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
+fun uniffi_slotify_engine_fn_method_slotifydatabase_delete_local_track(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Byte
 fun uniffi_slotify_engine_fn_method_slotifydatabase_delete_track_metadata(`ptr`: Pointer,`trackKey`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 fun uniffi_slotify_engine_fn_method_slotifydatabase_fail_sidecar_outbox(`ptr`: Pointer,`id`: Long,`error`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+fun uniffi_slotify_engine_fn_method_slotifydatabase_flush(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_app_document(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 fun uniffi_slotify_engine_fn_method_slotifydatabase_get_local_track(`ptr`: Pointer,`filePath`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1157,10 +1169,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_count_sidecar_outbox() != 19086.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_delete_local_track() != 62446.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_delete_track_metadata() != 21455.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_fail_sidecar_outbox() != 41457.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_flush() != 28929.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_slotify_engine_checksum_method_slotifydatabase_get_app_document() != 9452.toShort()) {
@@ -1657,6 +1675,11 @@ public interface SlotifyDatabaseInterface {
     fun `countSidecarOutbox`(): kotlin.Long
     
     /**
+     * Remove one library row by absolute path; true if a row was deleted.
+     */
+    fun `deleteLocalTrack`(`filePath`: kotlin.String): kotlin.Boolean
+    
+    /**
      * Remove one metadata row; true if it existed.
      */
     fun `deleteTrackMetadata`(`trackKey`: kotlin.String): kotlin.Boolean
@@ -1665,6 +1688,11 @@ public interface SlotifyDatabaseInterface {
      * Record a failed drain attempt (backoff / park after max attempts).
      */
     fun `failSidecarOutbox`(`id`: kotlin.Long, `error`: kotlin.String): kotlin.Boolean
+    
+    /**
+     * WAL checkpoint into the main DB file (graceful shutdown flush).
+     */
+    fun `flush`()
     
     /**
      * Named document payload (`"playlists"`), or null if absent.
@@ -1940,6 +1968,22 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
 
     
     /**
+     * Remove one library row by absolute path; true if a row was deleted.
+     */
+    @Throws(SlotifyException::class)override fun `deleteLocalTrack`(`filePath`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_delete_local_track(
+        it, FfiConverterString.lower(`filePath`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
      * Remove one metadata row; true if it existed.
      */
     @Throws(SlotifyException::class)override fun `deleteTrackMetadata`(`trackKey`: kotlin.String): kotlin.Boolean {
@@ -1968,6 +2012,21 @@ open class SlotifyDatabase: Disposable, AutoCloseable, SlotifyDatabaseInterface
     }
     )
     }
+    
+
+    
+    /**
+     * WAL checkpoint into the main DB file (graceful shutdown flush).
+     */
+    @Throws(SlotifyException::class)override fun `flush`()
+        = 
+    callWithPointer {
+    uniffiRustCallWithError(SlotifyException) { _status ->
+    UniffiLib.INSTANCE.uniffi_slotify_engine_fn_method_slotifydatabase_flush(
+        it, _status)
+}
+    }
+    
     
 
     

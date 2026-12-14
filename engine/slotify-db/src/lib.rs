@@ -1337,6 +1337,20 @@ pub fn count_local_tracks(conn: &Connection) -> Result<i64, DbError> {
     Ok(conn.query_row("SELECT COUNT(*) FROM local_tracks", [], |r| r.get(0))?)
 }
 
+/// Remove one library row by absolute path (delete-marked / failed-file cleanup).
+pub fn delete_local_track(conn: &Connection, file_path: &str) -> Result<bool, DbError> {
+    let n = conn.execute("DELETE FROM local_tracks WHERE file_path = ?1", params![file_path])?;
+    Ok(n > 0)
+}
+
+/// Force WAL contents into the main DB file and truncate the WAL.
+/// Called on graceful shutdown so nothing is left only in `slotify.db-wal`.
+pub fn flush_to_disk(conn: &Connection) -> Result<(), DbError> {
+    // TRUNCATE: checkpoint and reset the WAL file (no leftover -wal bytes).
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    Ok(())
+}
+
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1563,6 +1577,23 @@ mod tests {
         assert_eq!(all[0].file_path, t.file_path);
         assert_eq!(all[0].mark.as_deref(), Some("SKIP"));
         assert_eq!(all[0].isrc.as_deref(), Some("USUM71200001"));
+    }
+
+    #[test]
+    fn flush_checkpoint_succeeds_after_write() {
+        let (_dir, conn) = temp_db();
+        insert_local_track(
+            &conn,
+            &LocalTrackRow {
+                file_path: "/music/flush.opus".into(),
+                title: Some("Flush".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        flush_to_disk(&conn).unwrap();
+        // Data still readable after checkpoint.
+        assert_eq!(count_local_tracks(&conn).unwrap(), 1);
     }
 
     #[test]

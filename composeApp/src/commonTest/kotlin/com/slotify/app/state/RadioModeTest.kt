@@ -52,7 +52,7 @@ class RadioModeTest {
     fun loudnessBarLabelIncludesRadioAndChip() {
         assertEquals(
             "Radio · Neutral",
-            LoudnessBar(chip0_99 = 42, radioMode = true).label,
+            LoudnessBar(chip0_99 = 42, sessionLabel = "Radio").label,
         )
         assertEquals(
             "Boost +2.0 dB",

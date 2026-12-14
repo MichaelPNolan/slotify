@@ -95,6 +95,7 @@ class OperationalDb internal constructor(
     fun getLocalTrack(filePath: String): LocalTrackSnapshot? = db.getLocalTrack(filePath)
     fun listLocalTracks(): List<LocalTrackSnapshot> = db.listLocalTracks()
     fun countLocalTracks(): Long = db.countLocalTracks()
+    fun deleteLocalTrack(filePath: String): Boolean = db.deleteLocalTrack(filePath)
 
     // ── LocalTrack (domain) ↔ snapshot mappers ──
 
@@ -206,6 +207,9 @@ class OperationalDb internal constructor(
 
     fun replaceMetaplaylistsJson(listsJson: String) = db.replaceMetaplaylists(listsJson)
     fun listMetaplaylistsJson(): String = db.listMetaplaylists()
+
+    /** WAL checkpoint into the main DB file (shutdown flush). */
+    fun flush() = db.flush()
 
     override fun close() = db.close()
 }

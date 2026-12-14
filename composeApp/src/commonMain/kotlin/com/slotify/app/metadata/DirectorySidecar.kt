@@ -51,6 +51,8 @@ data class SidecarSong(
     val artists: List<String> = emptyList(),
     /** True when [artists] holds 2+ credits (set after panel-open parse). */
     val multiArtist: Boolean = false,
+    /** User forced [artist] as one credit — never split into [artists]. */
+    val artistLocked: Boolean = false,
     val album: String = "",
     val isrc: String = "",
     val genres: List<String> = emptyList(),
@@ -147,6 +149,7 @@ fun sidecarSongToTrackMetadata(trackKey: String, song: SidecarSong): TrackMetada
         artist = song.artist,
         artists = song.artists,
         multiArtist = song.multiArtist || song.artists.size > 1,
+        artistLocked = song.artistLocked,
         album = song.album,
         artworkUrl = song.artworkUrl,
         albumLocked = song.albumLocked,
@@ -178,8 +181,17 @@ fun mergeSidecarSongInto(
         isrc = stored.isrc.ifBlank { song.isrc },
         title = stored.title.ifBlank { song.title },
         artist = stored.artist.ifBlank { song.artist },
-        artists = stored.artists.ifEmpty { song.artists },
-        multiArtist = stored.multiArtist || song.multiArtist || stored.artists.size > 1,
+        artists = when {
+            stored.artistLocked -> listOf(stored.artist).filter { it.isNotBlank() }
+                .ifEmpty { stored.artists }
+            else -> stored.artists.ifEmpty { song.artists }
+        },
+        multiArtist = if (stored.artistLocked) {
+            false
+        } else {
+            stored.multiArtist || song.multiArtist || stored.artists.size > 1
+        },
+        artistLocked = stored.artistLocked || song.artistLocked,
         album = if (stored.albumLocked) {
             stored.album
         } else {
@@ -209,9 +221,18 @@ fun trackMetadataToSidecarSong(meta: TrackMetadata, previous: SidecarSong? = nul
     SidecarSong(
         title = meta.title.ifBlank { previous?.title ?: "" },
         artist = meta.artist.ifBlank { previous?.artist ?: "" },
-        artists = meta.artists.ifEmpty { previous?.artists ?: emptyList() },
-        multiArtist = meta.multiArtist || meta.artists.size > 1 ||
-            (previous?.multiArtist == true),
+        artists = if (meta.artistLocked) {
+            listOf(meta.artist.trim()).filter { it.isNotEmpty() }
+                .ifEmpty { previous?.artists ?: emptyList() }
+        } else {
+            meta.artists.ifEmpty { previous?.artists ?: emptyList() }
+        },
+        multiArtist = if (meta.artistLocked) {
+            false
+        } else {
+            meta.multiArtist || meta.artists.size > 1 || (previous?.multiArtist == true)
+        },
+        artistLocked = meta.artistLocked,
         album = meta.album.ifBlank { previous?.album ?: "" },
         isrc = meta.isrc.ifBlank { previous?.isrc ?: "" },
         genres = meta.genres.ifEmpty { previous?.genres ?: emptyList() },
