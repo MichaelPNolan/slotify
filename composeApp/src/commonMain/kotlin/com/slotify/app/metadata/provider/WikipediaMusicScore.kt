@@ -8,6 +8,9 @@ package com.slotify.app.metadata.provider
  * Jill Scott (footballer) vs Jill Scott (singer).
  *
  * Pure — no I/O. Higher is more music-like.
+ * Marker hits use **word-boundary** matching so short tokens (`pop`, `dj`,
+ * `folk`) do not fire inside unrelated words (`popular`, `adjust`, `folklore`
+ * still matches `folk` as a word — intended; `adjust` does not match `dj`).
  */
 fun musicRelevanceScore(title: String, text: String?, query: String): Double {
     val t = title.trim().lowercase()
@@ -17,7 +20,6 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
 
     var score = 0.0
 
-    // Parenthetical / title type markers
     val musicTitleMarkers = listOf(
         "band", "singer", "musician", "rapper", "songwriter", "singer-songwriter",
         "composer", "vocalist", "dj", "disc jockey", "record producer",
@@ -29,7 +31,6 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
         "politician", "scientist", "astronaut", "formula one", "racing driver",
         "disambiguation",
     )
-    // Food / generic object names that collide with artists
     val nonMusicBodyMarkers = listOf(
         "baker's confectionery", "bakers confectionery", "confectionery",
         "dessert", "pastry", "leavening agent", "usually baked",
@@ -40,11 +41,10 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
         "rock band", "american rock", "singer-songwriter", "singer–songwriter",
         "is an american singer", "is a british singer", "is an american rapper",
         "is a rapper", "musician", "vocalist", "disc jockey", "record producer",
-        "formed in ", "released debut", "studio album", "hip hop artist",
+        "formed in", "released debut", "studio album", "hip hop artist",
         "r&b", "r and b", "soul singer", "jazz", "indie rock",
         "music duo", "electronic music", "music group", "music project",
         "is a french electronic", "is an american rock", "is a british rock",
-        // Common Wikipedia lead shapes (Depeche Mode: "English electronic band").
         "english electronic", "american electronic", "french electronic",
         "german electronic", "british electronic", "electronic band",
         "music band", "band formed", "boy band", "girl group", "jazz band",
@@ -54,59 +54,54 @@ fun musicRelevanceScore(title: String, text: String?, query: String): Double {
         "are a swedish", "are a canadian", "the band", "the duo", "the group",
     )
 
-    for (m in musicTitleMarkers) {
-        if (t.contains(m)) {
-            score += 40.0
-            break
-        }
-    }
-    for (m in nonMusicTitleMarkers) {
-        if (t.contains(m)) {
-            score -= 50.0
-            break
-        }
-    }
+    if (musicTitleMarkers.any { phraseMatches(t, it) }) score += 40.0
+    if (nonMusicTitleMarkers.any { phraseMatches(t, it) }) score -= 50.0
 
     // First ~500 chars of extract matter most (lead sentence).
     val lead = body.take(500)
-    for (m in musicBodyMarkers) {
-        if (lead.contains(m)) {
-            score += 35.0
-            break
-        }
-    }
-    for (m in nonMusicBodyMarkers) {
-        if (lead.contains(m)) {
-            score -= 45.0
-            break
-        }
-    }
+    if (musicBodyMarkers.any { phraseMatches(lead, it) }) score += 35.0
+    if (nonMusicBodyMarkers.any { phraseMatches(lead, it) }) score -= 45.0
 
-    // Exact primary name (title before a parenthetical) must beat a longer
-    // title that merely contains the query (e.g. query “X” vs “Someone X”).
-    val primary = t.substringBefore(" (").trim()
+    // Exact primary name must beat a longer title that merely contains the query.
+    val primary = wikiPrimaryTitle(t)
     if (q.isNotEmpty() && primary == q) score += 40.0
     if (q.isNotEmpty() && t == q) score += 15.0
     if (q.isNotEmpty() && t.startsWith(q) && t.length <= q.length + 20) score += 8.0
 
-    // Query itself looks like a music credit (rare — still helps).
-    for (m in musicTitleMarkers) {
-        if (q.contains(m)) {
-            score += 5.0
-            break
-        }
-    }
+    if (q.isNotEmpty() && musicTitleMarkers.any { phraseMatches(q, it) }) score += 5.0
 
     return score
 }
 
-/** Primary article name (before parenthetical), lowercase. */
-fun wikiPrimaryTitle(title: String): String =
-    title.trim().lowercase().substringBefore(" (").trim()
+/**
+ * Word-boundary match for marker phrases. Multi-word phrases allow whitespace
+ * between words (`formed in` matches `formed in Basildon`).
+ */
+internal fun phraseMatches(haystack: String, phrase: String): Boolean {
+    val parts = phrase.trim().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return false
+    val joined = parts.joinToString("""\s+""") { Regex.escape(it) }
+    return Regex("""(?<![\p{L}\p{N}])$joined(?![\p{L}\p{N}])""").containsMatchIn(haystack)
+}
 
-/** True when [title]’s primary name is exactly [query] (case-insensitive). */
+/**
+ * Primary article name (before parenthetical / separator), lowercase,
+ * diacritics folded so “Beyoncé” == “Beyonce” when comparing to a query.
+ */
+fun wikiPrimaryTitle(title: String): String {
+    var t = foldDiacritics(title.trim().lowercase())
+    // Parenthetical first (longest-standing convention), then common separators.
+    t = t.substringBefore(" (")
+    for (sep in listOf(":", " –", " —", " -")) {
+        val i = t.indexOf(sep)
+        if (i >= 0) t = t.substring(0, i)
+    }
+    return t.trim().trimEnd('-', '–', '—', ':').trim()
+}
+
+/** True when [title]’s primary name equals [query] after normalize + fold. */
 fun wikiTitleMatchesQueryPrimary(title: String, query: String): Boolean {
-    val q = query.trim().lowercase()
+    val q = foldDiacritics(query.trim().lowercase())
     if (q.isEmpty()) return false
     return wikiPrimaryTitle(title) == q
 }

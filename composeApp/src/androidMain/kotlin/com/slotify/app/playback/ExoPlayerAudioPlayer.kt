@@ -53,6 +53,8 @@ class ExoPlayerAudioPlayer : AudioPlayer {
 
     private var loadPath: String? = null
     private var pendingPlay = true
+    /** One-shot: natural end already reported (STATE_ENDED can miss with custom AudioProcessor). */
+    private var endEmitted = false
     private var pendingBoostDb = 0f
     private var pendingLimiter = false
     private var pendingThresholdDb = 0f
@@ -122,11 +124,15 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                     when (state) {
                         Player.STATE_ENDED -> {
                             stopPositionPolling()
+                            endEmitted = true
+                            val dur = player.duration
                             _snapshot.value = _snapshot.value.copy(
                                 isPlaying = false,
-                                positionMs = _snapshot.value.durationMs,
+                                positionMs = if (dur > 0) dur else _snapshot.value.positionMs,
+                                durationMs = if (dur > 0) dur else _snapshot.value.durationMs,
                             )
                             _events.tryEmit(PlayerEvent.Completed)
+                            dynLog("ENDED path=${loadPath?.let { File(it).name }}")
                         }
                         Player.STATE_READY -> {
                             val dur = player.duration
@@ -171,6 +177,7 @@ class ExoPlayerAudioPlayer : AudioPlayer {
     private fun loadOnPlayerThread(path: String, startPaused: Boolean) {
         loadPath = path
         pendingPlay = !startPaused
+        endEmitted = false
         stopPositionPolling()
         pushPlanToRust()
         val player = ensureExo() ?: run {
@@ -214,7 +221,13 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                 val dur = player.duration
                 val pos = player.currentPosition
                 if (dur > 0 && pos >= dur - 250) {
-                    _snapshot.value = _snapshot.value.copy(isPlaying = false)
+                    endEmitted = true
+                    stopPositionPolling()
+                    _snapshot.value = _snapshot.value.copy(
+                        isPlaying = false,
+                        positionMs = dur,
+                        durationMs = dur,
+                    )
                     _events.tryEmit(PlayerEvent.Completed)
                     return@onPlayerThread
                 }
@@ -307,10 +320,33 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                 if (player != null) {
                     val pos = player.currentPosition
                     val dur = player.duration
+                    val state = player.playbackState
+                    val playing = player.isPlaying
+                    // Custom AudioProcessor sink can miss STATE_ENDED while
+                    // position sits at EOS — that left radio stuck after track 1.
+                    val atEos = dur > 0 && pos >= dur - 250
+                    // forceEos: sink still reports playing at true EOF (processor lag).
+                    val forceEos = dur > 0 && pos >= dur - 50
+                    if (!endEmitted &&
+                        (state == Player.STATE_ENDED || (atEos && !playing) || forceEos)
+                    ) {
+                        endEmitted = true
+                        _snapshot.value = _snapshot.value.copy(
+                            isPlaying = false,
+                            positionMs = if (dur > 0) dur else pos.coerceAtLeast(0L),
+                            durationMs = if (dur > 0) dur else _snapshot.value.durationMs,
+                        )
+                        _events.tryEmit(PlayerEvent.Completed)
+                        dynLog(
+                            "EOS path=${loadPath?.let { File(it).name }} " +
+                                "state=$state pos=$pos dur=$dur playing=$playing",
+                        )
+                        return@launch
+                    }
                     _snapshot.value = _snapshot.value.copy(
                         positionMs = pos.coerceAtLeast(0L),
                         durationMs = if (dur > 0) dur else _snapshot.value.durationMs,
-                        isPlaying = player.isPlaying,
+                        isPlaying = playing && state == Player.STATE_READY,
                     )
                 }
                 delay(400)
@@ -334,6 +370,7 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                 exo?.stop()
                 exo?.clearMediaItems()
             }
+            endEmitted = false
             _snapshot.value = PlayerSnapshot()
             dynLog("stop")
         }
@@ -345,6 +382,7 @@ class ExoPlayerAudioPlayer : AudioPlayer {
             runCatching { exo?.release() }
             exo = null
             audioProcessor.reset()
+            endEmitted = false
             _snapshot.value = PlayerSnapshot()
             _reductionMeter.value = 0f
             dynLog("release")

@@ -1,6 +1,7 @@
 package com.slotify.app.metadata.provider
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -69,4 +70,57 @@ class WikipediaMusicScoreTest {
         assertFalse(wikiTitleMatchesQueryPrimary("Kate Bush", "Bush"))
         assertFalse(wikiTitleMatchesQueryPrimary("Catherine Bush", "Bush"))
     }
+
+    // ── Review fixes (word-boundary + title normalize) ──────────────────
+
+    @Test
+    fun shortMarkersUseWordBoundaries() {
+        // “popular” must not count as “pop”; “adjust” must not count as “dj”.
+        val popular = musicRelevanceScore(
+            title = "Popular culture",
+            text = "Popular culture is widely shared…",
+            query = "Pop",
+        )
+        val popBand = musicRelevanceScore(
+            title = "Pop (band)",
+            text = "Pop is a pop band…",
+            query = "Pop",
+        )
+        assertTrue(popBand > popular, "popBand=$popBand popular=$popular")
+
+        val adjust = musicRelevanceScore(
+            title = "Adjust (tool)",
+            text = "A tool to adjust screws…",
+            query = "DJ",
+        )
+        val dj = musicRelevanceScore(
+            title = "DJ Khaled",
+            text = "DJ Khaled is an American disc jockey…",
+            query = "DJ",
+        )
+        assertTrue(dj > adjust, "dj=$dj adjust=$adjust")
+    }
+
+    @Test
+    fun primaryTitleMatchesFoldDiacriticsAndSeparators() {
+        assertTrue(wikiTitleMatchesQueryPrimary("Beyoncé", "Beyonce"))
+        assertTrue(wikiTitleMatchesQueryPrimary("Beyoncé (singer)", "Beyonce"))
+        assertTrue(wikiTitleMatchesQueryPrimary("AC/DC: The Album", "AC/DC"))
+        assertTrue(wikiTitleMatchesQueryPrimary("Prince – The Hits", "Prince"))
+        assertFalse(wikiTitleMatchesQueryPrimary("Kate Bush", "Bush"))
+    }
+
+    @Test
+    fun normalizePhotoFileTitleStripsThumbPrefix() {
+        assertEquals(
+            "depeche_mode_in_portland_nov_2023.jpg",
+            normalizeWikiPhotoFileTitle("330px-Depeche_Mode_in_Portland_Nov_2023.jpg"),
+        )
+        assertEquals(
+            "artist photo.jpg",
+            normalizeWikiPhotoFileTitle(java.net.URLEncoder.encode("Artist Photo.jpg", "UTF-8")
+                .replace("+", "%20")),
+        )
+    }
+
 }

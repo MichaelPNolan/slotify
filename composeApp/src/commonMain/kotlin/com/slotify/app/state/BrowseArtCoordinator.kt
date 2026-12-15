@@ -321,6 +321,8 @@ class BrowseArtCoordinator(
                         bioNotFound = when {
                             lookup.bio != null || nextBioText != null -> false
                             rejected -> true // keep reject sticky until a real hit
+                            // Transient HTTP must not become a permanent miss.
+                            lookup.transientFailure -> prev.bioNotFound
                             else -> prev.bio.isNullOrBlank()
                         },
                         bioTriedSources = mergedTriedBio,

@@ -677,6 +677,7 @@ class MusicMetaService(
         var photoSource: String? = null
         val bioTried = linkedSetOf<String>()
         val photoTried = linkedSetOf<String>()
+        var transientFailure = false
 
         // ── Bio: lastfm → wikipedia (only untried this cycle) ──
         // Per-source try/catch: a Last.fm outage must not abort Wikipedia.
@@ -719,6 +720,8 @@ class MusicMetaService(
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: TransientMetadataException) {
+                transientFailure = true
             } catch (_: Exception) {
                 // Next source.
             }
@@ -769,6 +772,8 @@ class MusicMetaService(
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
+            } catch (e: TransientMetadataException) {
+                transientFailure = true
             } catch (_: Exception) {
                 // Next photo source.
             }
@@ -781,6 +786,7 @@ class MusicMetaService(
             bioSource = bioSource,
             bioSourcesTried = bioTried,
             photoSourcesTried = photoTried,
+            transientFailure = transientFailure,
         )
     } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
@@ -860,6 +866,8 @@ data class ArtistLookup(
     val bioSourcesTried: Set<String> = emptySet(),
     /** Photo providers this call actually hit (for the cycle cache). */
     val photoSourcesTried: Set<String> = emptySet(),
+    /** True when a source failed transiently (429/5xx/timeout) — do not sticky-fail. */
+    val transientFailure: Boolean = false,
 ) {
     companion object {
         val EMPTY = ArtistLookup()

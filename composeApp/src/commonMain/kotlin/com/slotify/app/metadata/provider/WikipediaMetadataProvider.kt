@@ -6,22 +6,25 @@ import com.slotify.app.metadata.MetadataHttpClient
 import com.slotify.app.metadata.MetadataPriority
 import com.slotify.app.metadata.MetadataProvider
 import com.slotify.app.metadata.MetadataRateLimiter
+import com.slotify.app.metadata.TransientMetadataException
 import com.slotify.app.metadata.ProviderFetch
 import com.slotify.app.metadata.WikipediaHostLimiter
 import com.slotify.app.metadata.encodeQueryValue
 import org.json.JSONObject
 
 /**
- * Wikipedia — artist bio + lead photo for browse. No key. English only.
+ * Wikipedia/Wikimedia artist browse — bio + photo. No key. English only.
  *
- * Ported from landofoz `WikipediaApi`/`WikipediaProvider` (before delete):
+ * Structured APIs only:
  * 1. REST **summary** — extract + originalimage/thumbnail (fast path).
  * 2. Action API **list=search** — free-text title when the artist name ≠ article title.
  * 3. REST **page/media-list** — lead image when summary has none (infobox photo).
- * Not an HTML scrape — structured APIs only.
+ * 4. **Wikidata P18** ([fetchWikidataArtistPhoto]) — Commons file via
+ *    `wbsearchentities` + claims when the article photo is weak.
  *
  * All instances share [WikipediaHostLimiter] so artist browse and track enrich
- * cannot open independent queues against the same host.
+ * cannot open independent queues against the same Wikipedia host. Wikidata uses
+ * its own 100ms limiter (different host).
  */
 class WikipediaMetadataProvider(
     private val http: MetadataHttpClient,
@@ -31,7 +34,7 @@ class WikipediaMetadataProvider(
 
     override suspend fun fetch(query: MetadataFetchQuery): ProviderFetch? {
         if (query.wantArtistBio && query.artist.isNotBlank() && query.title.isBlank()) {
-            val page = fetchArtistPage(query.artist) ?: return null
+            val page = fetchArtistPage(query.artist, query.priority) ?: return null
             return ProviderFetch(
                 sourceId = id,
                 artist = query.artist,
@@ -88,12 +91,16 @@ class WikipediaMetadataProvider(
             page
         } ?: best
 
-        // Weak music score **or** no exact primary-name hit yet → keep hunting
-        // with music-biased queries (`"<name>" band`, `"<name>" singer"`, …)
-        // so a same-name longer title does not block the real article.
-        val haveExactPrimary = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
+        // Suffix hunt only while the plain search is weak **and** we lack an
+        // exact primary title. Stop immediately once both are satisfied so
+        // bulk enrichment does not burn the Wikipedia rate limiter.
+        var haveExactPrimary = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
+        var suffixSearches = 0
         if (!isMusicPageScoreAcceptable(bestScore) || !haveExactPrimary) {
             for (suffix in MUSIC_SEARCH_SUFFIXES) {
+                if (suffixSearches >= MAX_MUSIC_SUFFIX_SEARCHES) break
+                if (isMusicPageScoreAcceptable(bestScore) && haveExactPrimary) break
+                suffixSearches++
                 val hits = searchHits("$n $suffix", priority)
                 if (hits.isEmpty()) continue
                 val picked = pickBetterSummaryCandidate(
@@ -105,9 +112,7 @@ class WikipediaMetadataProvider(
                 ) ?: continue
                 bestScore = picked.first
                 best = picked.second
-                val exactNow = best.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
-                if (exactNow && bestScore >= 0) break
-                if (isMusicPageScoreAcceptable(bestScore) && exactNow) break
+                haveExactPrimary = best.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
             }
         }
 
@@ -145,17 +150,16 @@ class WikipediaMetadataProvider(
         var localBestPage = bestPage
         var improved: Pair<Double, ArtistWikiPage>? = null
         for ((hit, pre) in ranked) {
-            // Skip fetching titles that cannot beat current best on snippet alone
-            // unless we have no acceptable page yet.
-            if (bestPage != null && pre + SUMMARY_FETCH_SLACK < bestScore) continue
+            // Skip titles that cannot beat the **running** best (not the
+            // entry parameter) on snippet alone unless we have no page yet.
+            if (localBestPage != null && pre + SUMMARY_FETCH_SLACK < localBestScore) continue
             val page = fetchSummary(hit.title, priority) ?: continue
             val score = musicRelevanceScore(page.title ?: hit.title, page.bio, query)
-            // Never trade a real bio for a photo-only (or empty) hit unless the
-            // current page has no text either — empty extract is common on
-            // media-list-only pages and used to wipe Depeche Mode-scale bios.
+            // Never trade a real bio for a photo-only/empty hit — check
+            // localBestPage (updated inside this batch), not the stale param.
             val betterText = !page.bio.isNullOrBlank() &&
-                (bestPage?.bio.isNullOrBlank() || score > localBestScore + 1.0)
-            val betterAny = bestPage?.bio.isNullOrBlank() && score > localBestScore
+                (localBestPage?.bio.isNullOrBlank() || score > localBestScore + 1.0)
+            val betterAny = localBestPage?.bio.isNullOrBlank() && score > localBestScore
             if (betterText || betterAny) {
                 localBestScore = score
                 localBestPage = page
@@ -174,7 +178,11 @@ class WikipediaMetadataProvider(
         val body = limiter.execute(priority) {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
-        val text = (body as? MetadataHttpResult.Ok)?.body ?: return null
+        val text = when (body) {
+            is MetadataHttpResult.Ok -> body.body
+            is MetadataHttpResult.ClientError -> return null // 404 / not found
+            else -> throw TransientMetadataException("summary $title: $body")
+        }
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
         // REST summary `type` is a string ("standard" | "disambiguation").
         if (json.optString("type") == "disambiguation") return null
@@ -211,7 +219,11 @@ class WikipediaMetadataProvider(
         val body = limiter.execute(priority) {
             http.getText(url, mapOf("User-Agent" to USER_AGENT))
         }
-        val text = (body as? MetadataHttpResult.Ok)?.body ?: return emptyList()
+        val text = when (body) {
+            is MetadataHttpResult.Ok -> body.body
+            is MetadataHttpResult.ClientError -> return emptyList()
+            else -> throw TransientMetadataException("search $query: $body")
+        }
         val json = runCatching { JSONObject(text) }.getOrNull() ?: return emptyList()
         json.optJSONObject("error")?.let { return emptyList() }
         val hits = json.optJSONObject("query")?.optJSONArray("search") ?: return emptyList()
@@ -254,32 +266,40 @@ class WikipediaMetadataProvider(
             }
         }
 
+        var summaryAccepted = false
         summaryPhoto?.takeIf { it.isNotBlank() }?.let { raw ->
             val url = shippableUrl(raw)
-            add(
-                WikiPhotoCandidate(
-                    url = url,
-                    fileTitle = fileNameFromUrl(url),
-                    lead = true,
-                    source = "summary",
-                ),
-            )
-        }
-
-        // Spider every article title’s media-list (not only when summary is empty).
-        val fileTitles = mutableListOf<String>()
-        for (article in articleTitles) {
-            for (item in mediaListItems(article, priority)) {
-                add(item)
-                val ft = item.fileTitle
-                if (ft.isNotBlank() && ft !in fileTitles) fileTitles += ft
+            // Thumbnail URLs are `…/330px-Real_name.jpg` — strip the size
+            // prefix so reject/score see the real filename.
+            val fileTitle = normalizeWikiPhotoFileTitle(fileNameFromUrl(url))
+            if (!isRejectedWikiPhotoTitle(fileTitle)) {
+                add(
+                    WikiPhotoCandidate(
+                        url = url,
+                        fileTitle = fileTitle,
+                        lead = true,
+                        source = "summary",
+                    ),
+                )
+                summaryAccepted = true
             }
         }
 
-        // Enrich File: candidates with Commons dimensions / clean originals.
-        if (fileTitles.isNotEmpty()) {
-            for (enriched in commonsImageInfos(fileTitles, priority)) {
-                add(enriched)
+        // Good summary lead → skip media-list + Commons (extra limiter cost).
+        // Missing/rejected summary → spider for a better portrait.
+        if (!summaryAccepted) {
+            val fileTitles = mutableListOf<String>()
+            for (article in articleTitles) {
+                for (item in mediaListItems(article, priority)) {
+                    add(item)
+                    val ft = item.fileTitle
+                    if (ft.isNotBlank() && ft !in fileTitles) fileTitles += ft
+                }
+            }
+            if (fileTitles.isNotEmpty()) {
+                for (enriched in commonsImageInfos(fileTitles, priority)) {
+                    add(enriched)
+                }
             }
         }
 
@@ -426,11 +446,79 @@ class WikipediaMetadataProvider(
     private fun encodePath(title: String): String =
         encodeQueryValue(title.trim().replace(' ', '_'))
 
+    /**
+     * Artist photo via **Wikidata** property P18 (image) → Commons `Special:FilePath`.
+     * Photo-only fallback when Wikipedia media-list/scoring misses. Merged from
+     * the former `WikidataMetadataProvider` (same Wikimedia stack, one file).
+     */
+    suspend fun fetchWikidataArtistPhoto(name: String): String? {
+        val n = name.trim()
+        if (n.isEmpty()) return null
+        val searchUrl =
+            "$WIKIDATA_BASE/w/api.php?action=wbsearchentities&search=${encodeQueryValue(n)}" +
+                "&language=en&uselang=en&limit=5&format=json"
+        val body = wikidataLimiter.execute {
+            http.getText(searchUrl, mapOf("User-Agent" to USER_AGENT))
+        }
+        val text = when (body) {
+            is MetadataHttpResult.Ok -> body.body
+            is MetadataHttpResult.ClientError -> return null
+            else -> throw TransientMetadataException("wikidata search: $body")
+        }
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val search = root.optJSONArray("search") ?: return null
+        val hit = (0 until search.length()).mapNotNull { search.optJSONObject(it) }
+            .firstOrNull {
+                it.optString("label").equals(n, ignoreCase = true) ||
+                    it.optString("label").startsWith(n, ignoreCase = true)
+            } ?: return null
+        val qid = hit.optString("id")
+        if (qid.isEmpty()) return null
+        // Label-only match is not enough — require a music signal (description
+        // or P106 occupation) before trusting P18 (avoid wrong “John Smith”).
+        val desc = hit.optString("description", "").lowercase()
+        val descIsMusic = WIKIDATA_MUSIC_DESC.any { desc.contains(it) }
+
+        val entityUrl = "$WIKIDATA_BASE/w/api.php?action=wbgetentities&ids=${encodeQueryValue(qid)}" +
+            "&props=claims&format=json"
+        val ebody = wikidataLimiter.execute {
+            http.getText(entityUrl, mapOf("User-Agent" to USER_AGENT))
+        }
+        val etext = when (ebody) {
+            is MetadataHttpResult.Ok -> ebody.body
+            is MetadataHttpResult.ClientError -> return null
+            else -> throw TransientMetadataException("wikidata entity $qid: $ebody")
+        }
+        val entity = runCatching { JSONObject(etext) }
+            .getOrNull()?.optJSONObject("entities")?.optJSONObject(qid) ?: return null
+        val claims = entity.optJSONObject("claims")
+        val occMusic = claims?.optJSONArray("P106")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                .mapNotNull { c ->
+                    c.optJSONObject("mainsnak")?.optJSONObject("datavalue")
+                        ?.optJSONObject("value")?.optString("id")
+                }
+                .any { id -> id in WIKIDATA_MUSIC_OCCUPATION_QIDS }
+        } == true
+        if (!descIsMusic && !occMusic) return null
+
+        val p18 = claims?.optJSONArray("P18")?.optJSONObject(0)
+            ?.optJSONObject("mainsnak")?.optJSONObject("datavalue")?.optJSONObject("value")
+            ?.optString("text") ?: return null
+        if (p18.isBlank()) return null
+        val file = p18.replace(' ', '_')
+        return "https://commons.wikimedia.org/wiki/Special:FilePath/${encodeQueryValue(file)}?width=800"
+    }
+
     companion object {
         const val BASE = "https://en.wikipedia.org"
         const val COMMONS_BASE = "https://commons.wikimedia.org"
+        const val WIKIDATA_BASE = "https://www.wikidata.org"
         const val USER_AGENT = "Slotify/0.6.2 (local music player; metadata)"
         const val MIN_IMAGE_WIDTH = 100
+
+        /** Wikidata host — separate from [WikipediaHostLimiter]. */
+        val wikidataLimiter: MetadataRateLimiter = MetadataRateLimiter(100)
 
         /** Commons spider lane — separate host from [WikipediaHostLimiter]. */
         val commonsLimiter: MetadataRateLimiter = MetadataRateLimiter(150)
@@ -440,6 +528,29 @@ class WikipediaMetadataProvider(
 
         /** How many search-hit summaries to fetch per query. */
         const val MAX_SEARCH_SUMMARIES_TO_FETCH = 2
+
+        /** Cap music-suffix searches (`band`/`singer`/…) per lookup. */
+        const val MAX_MUSIC_SUFFIX_SEARCHES = 2
+
+        /** Wikidata description snippets that count as music. */
+        val WIKIDATA_MUSIC_DESC = listOf(
+            "singer", "band", "musician", "rapper", "composer", "vocalist",
+            "record producer", "disc jockey", "music group", "songwriter",
+        )
+
+        /** P106 occupation Q-ids treated as music-related. */
+        val WIKIDATA_MUSIC_OCCUPATION_QIDS = setOf(
+            "Q177220", // singer
+            "Q2156285", // musical group
+            "Q639669", // musician
+            "Q193495", // record producer
+            "Q1771406", // disc jockey
+            "Q7366", // songwriter / singer-songwriter class
+            "Q483351", // lyricist
+            "Q19652", // composer
+            "Q105543609", // rapper (approx)
+            "Q2002205", // musical artist
+        )
 
         /**
          * Snippet score may trail a full extract by this much and still be
@@ -503,6 +614,16 @@ fun isRejectedWikiPhotoTitle(fileTitle: String): Boolean {
 fun fileNameFromUrl(url: String): String =
     url.substringBefore('?').substringAfterLast('/').lowercase()
 
+/** Strip `330px-` thumbnail prefixes and URL-decode so reject/score see the real file. */
+fun normalizeWikiPhotoFileTitle(fileName: String): String {
+    val decoded = try {
+        java.net.URLDecoder.decode(fileName, "UTF-8")
+    } catch (_: Exception) {
+        fileName
+    }
+    return Regex("""^\d+px-""").replace(decoded.lowercase(), "")
+}
+
 /**
  * Score one candidate for “artist photo” duty. Higher is better;
  * [Double.NEGATIVE_INFINITY] = reject. Lead + artist-name match + portrait
@@ -547,6 +668,6 @@ fun artistNameTokens(name: String): List<String> =
         .map { foldDiacritics(it) }
         .filter { it.length >= 3 }
 
-private fun foldDiacritics(value: String): String =
+internal fun foldDiacritics(value: String): String =
     java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFD)
         .replace(Regex("""\p{M}"""), "")

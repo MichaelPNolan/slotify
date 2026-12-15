@@ -44,6 +44,8 @@ data class MetadataFetchQuery(
     val wantArtistPhoto: Boolean = false,
     val wantArtistBio: Boolean = false,
     val forceRefresh: Boolean = true,
+    /** User-initiated vs auto — forwarded to providers (Wikipedia rate lane). */
+    val priority: MetadataPriority = MetadataPriority.Background,
 )
 
 /**

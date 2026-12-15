@@ -15,6 +15,12 @@ import java.util.zip.GZIPInputStream
  * HttpURLConnection + typed results, in the spirit of the vendored client,
  * simplified for sequential S8 fetch (D5).
  */
+/**
+ * Transient transport failure (429 / 5xx / timeout) — **not** “artist missing”.
+ * Callers must not sticky-cache these as not-found.
+ */
+class TransientMetadataException(message: String) : Exception(message)
+
 sealed class MetadataHttpResult<out T> {
     data class Ok<T>(val body: T, val statusCode: Int = 200) : MetadataHttpResult<T>()
     data class ClientError(val statusCode: Int, val body: String? = null) : MetadataHttpResult<Nothing>()
