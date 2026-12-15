@@ -89,3 +89,23 @@ fun isYoutubeAuthFailure(chain: String): Boolean {
         // yt-dlp sometimes wraps as LoginRequired / Sign-in required
         c.contains("Use --cookies", ignoreCase = true)
 }
+
+/**
+ * YouTube player/playability “The page needs to be reloaded” (UNPLAYABLE /
+ * STS mismatch). Not a format miss — desktop default clients often still work;
+ * Android must walk player_client sets instead of aborting on first hit.
+ */
+fun isYoutubePageReloadFailure(chain: String): Boolean =
+    chain.contains("page needs to be reloaded", ignoreCase = true)
+
+/** User-facing copy for [isYoutubePageReloadFailure] (no cookie paths/values). */
+fun youtubePageReloadMessage(hasCookies: Boolean): String = when {
+    !hasCookies ->
+        "YouTube said “The page needs to be reloaded” (player session). " +
+            "Retry in a moment; if it keeps failing, import cookies.txt " +
+            "in Settings → YouTube cookies."
+    else ->
+        "YouTube said “The page needs to be reloaded” (player session). " +
+            "Retry; if it keeps failing, export a fresh cookies.txt from your " +
+            "browser and re-import it in Settings → YouTube cookies."
+}

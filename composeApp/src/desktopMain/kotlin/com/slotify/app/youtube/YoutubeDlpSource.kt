@@ -3,7 +3,6 @@ package com.slotify.app.youtube
 import com.slotify.app.library.createCoverArtReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -55,13 +54,13 @@ class YoutubeDlpSource(
                 *com.slotify.app.platform.youtubeCookiesPathOrNull()
                     ?.let { arrayOf("--cookies", it) }.orEmpty(),
                 "ytsearch$max:$query",
-            ).redirectErrorStream(false).start()
+            ).redirectErrorStream(true).start()
 
-            val lines = process.inputStream.bufferedReader().readLines()
-            val err = process.errorStream.bufferedReader().readText()
-            val exit = waitOrKill(process, 60_000)
-            if (exit != 0 && lines.isEmpty()) {
-                throw IllegalStateException("yt-dlp search failed (exit $exit): ${err.take(300)}")
+            // Drain merged stdout on a side thread so a full pipe cannot deadlock
+            // before waitOrKill runs (network stalls used to pin Find on “Searching…”).
+            val lines = drainLinesOrKill(process, SEARCH_TIMEOUT_MS)
+            if (lines == null) {
+                throw IllegalStateException("yt-dlp search timed out after ${SEARCH_TIMEOUT_MS / 1000}s")
             }
             lines.mapNotNull { YoutubeRanking.parseSearchLine(it) }
         }
@@ -79,13 +78,11 @@ class YoutubeDlpSource(
                 *com.slotify.app.platform.youtubeCookiesPathOrNull()
                     ?.let { arrayOf("--cookies", it) }.orEmpty(),
                 url,
-            ).redirectErrorStream(false).start()
+            ).redirectErrorStream(true).start()
 
-            val lines = process.inputStream.bufferedReader().readLines()
-            val err = process.errorStream.bufferedReader().readText()
-            val exit = waitOrKill(process, 120_000)
-            if (exit != 0 && lines.isEmpty()) {
-                throw IllegalStateException("yt-dlp playlist failed (exit $exit): ${err.take(300)}")
+            val lines = drainLinesOrKill(process, PLAYLIST_TIMEOUT_MS)
+            if (lines == null) {
+                throw IllegalStateException("yt-dlp playlist timed out after ${PLAYLIST_TIMEOUT_MS / 1000}s")
             }
             lines.mapNotNull { YoutubeRanking.parseSearchLine(it) }
         }
@@ -105,81 +102,96 @@ class YoutubeDlpSource(
         val cookieArgs = com.slotify.app.platform.youtubeCookiesPathOrNull()
             ?.let { listOf("--cookies", it) }
             .orEmpty()
-        val process = ProcessBuilder(
-            binary,
-            "-f", "251/140/bestaudio",
-            "-x", "--audio-format", "best", // stream copy — NO re-encode
-            "--embed-metadata", "--embed-thumbnail",
-            "--newline",
-            "--no-warnings",
-            "-o", "${dir.absolutePath}/$name.%(ext)s",
-            *cookieArgs.toTypedArray(),
-            result.url,
-        ).redirectErrorStream(true).start()
 
-        var lastPct = -1
-        var startReported = false
-        val outputLines = mutableListOf<String>()
-        process.inputStream.bufferedReader().forEachLine { line ->
-            outputLines += line
-            if (outputLines.size > 80) outputLines.removeAt(0)
-            // First real path from yt-dlp includes the extension (.opus/.m4a/…).
-            if (!startReported) {
-                val dest = Regex("""Destination:\s*(.+)$""").find(line)
-                    ?.groupValues?.get(1)?.trim()
-                if (dest != null) {
-                    startReported = true
-                    onProgress("Starting download of ${File(dest).name}…")
-                }
+        var lastFailure: String? = null
+        var outputLines = mutableListOf<String>()
+        for ((fmtIndex, format) in YT_DLP_FORMAT_ATTEMPTS.withIndex()) {
+            if (fmtIndex > 0) {
+                onProgress("Retrying with format “$format”…")
             }
-            val pct = Regex("""\[download]\s+(\d+)\.""").find(line)?.groupValues?.get(1)?.toIntOrNull()
-            if (pct != null && pct != lastPct && pct % 10 == 0) {
-                lastPct = pct
+            outputLines = mutableListOf()
+            val process = ProcessBuilder(
+                binary,
+                "-f", format,
+                "-x", "--audio-format", "best", // stream copy — NO re-encode
+                "--embed-metadata", "--embed-thumbnail",
+                "--newline",
+                "--no-warnings",
+                "-o", "${dir.absolutePath}/$name.%(ext)s",
+                *cookieArgs.toTypedArray(),
+                result.url,
+            ).redirectErrorStream(true).start()
+
+            var lastPct = -1
+            var startReported = false
+            process.inputStream.bufferedReader().forEachLine { line ->
+                outputLines += line
+                if (outputLines.size > 80) outputLines.removeAt(0)
+                // First real path from yt-dlp includes the extension (.opus/.m4a/…).
                 if (!startReported) {
-                    startReported = true
-                    onProgress("Starting download of $name…")
+                    val dest = Regex("""Destination:\s*(.+)$""").find(line)
+                        ?.groupValues?.get(1)?.trim()
+                    if (dest != null) {
+                        startReported = true
+                        onProgress("Starting download of ${File(dest).name}…")
+                    }
                 }
-                onProgress("Downloading… $pct%")
-            }
-        }
-        if (!startReported) {
-            onProgress("Starting download of $name…")
-        }
-        val exit = waitOrKill(process, 15 * 60_000)
-
-        // Locate audio even if a postprocessing step (e.g. thumbnail embed) failed.
-        val audioFile = dir.listFiles()
-            ?.filter { f -> f.isFile && f.extension in AUDIO_LIKE }
-            ?.filter { f ->
-                f.name.startsWith(name) || f.name.contains("[${result.videoId}]")
-            }
-            ?.maxByOrNull { f ->
-                when {
-                    f.name.startsWith(name) && f.extension == "opus" -> 4
-                    f.name.startsWith(name) -> 3
-                    f.extension == "opus" -> 2
-                    else -> 1
+                val pct = Regex("""\[download]\s+(\d+)\.""").find(line)?.groupValues?.get(1)?.toIntOrNull()
+                if (pct != null && pct != lastPct && pct % 10 == 0) {
+                    lastPct = pct
+                    if (!startReported) {
+                        startReported = true
+                        onProgress("Starting download of $name…")
+                    }
+                    onProgress("Downloading… $pct%")
                 }
             }
+            if (!startReported) {
+                onProgress("Starting download of $name…")
+            }
+            val exit = waitOrKill(process, 15 * 60_000)
 
-        if (exit != 0 && audioFile == null) {
+            // Locate audio even if a postprocessing step (e.g. thumbnail embed) failed.
+            val audioFile = dir.listFiles()
+                ?.filter { f -> f.isFile && f.extension in AUDIO_LIKE }
+                ?.filter { f ->
+                    f.name.startsWith(name) || f.name.contains("[${result.videoId}]")
+                }
+                ?.maxByOrNull { f ->
+                    when {
+                        f.name.startsWith(name) && f.extension == "opus" -> 4
+                        f.name.startsWith(name) -> 3
+                        f.extension == "opus" -> 2
+                        else -> 1
+                    }
+                }
+
+            if (exit == 0 || audioFile != null) {
+                val saved = audioFile
+                    ?: throw IllegalStateException("Download finished but no audio file found in $targetDir")
+
+                // Best-effort cleanup of stray thumbnail intermediates from failed embeds.
+                dir.listFiles()?.forEach { f ->
+                    if (f.isFile && f.extension.lowercase() in setOf("png", "webp", "jpg", "jpeg")) {
+                        val byBase = f.nameWithoutExtension == name
+                        val byId = f.name.contains("[${result.videoId}]")
+                        if (byBase || byId) runCatching { f.delete() }
+                    }
+                }
+                onProgress("Saved ${saved.name}")
+                return@withContext saved.absolutePath
+            }
+
             val tail = outputLines.takeLast(12).joinToString("\n")
-            throw IllegalStateException("yt-dlp failed (exit $exit):\n$tail")
-        }
-
-        val saved = audioFile
-            ?: throw IllegalStateException("Download finished but no audio file found in $targetDir")
-
-        // Best-effort cleanup of stray thumbnail intermediates from failed embeds.
-        dir.listFiles()?.forEach { f ->
-            if (f.isFile && f.extension.lowercase() in setOf("png", "webp", "jpg", "jpeg")) {
-                val byBase = f.nameWithoutExtension == name
-                val byId = f.name.contains("[${result.videoId}]")
-                if (byBase || byId) runCatching { f.delete() }
+            if (isYtDlpFormatUnavailable(tail)) {
+                lastFailure = "Requested format is not available ($format)"
+                continue
             }
+            throw IllegalStateException("yt-dlp failed (exit $exit) with format $format:\n$tail")
         }
-        onProgress("Saved ${saved.name}")
-        saved.absolutePath
+        throw IllegalStateException(
+            lastFailure ?: "yt-dlp download failed — no usable audio format",
+        )
     }
 
     /**
@@ -194,6 +206,31 @@ class YoutubeDlpSource(
             return -1
         }
         return process.exitValue()
+    }
+
+    /**
+     * Read merged process output with a hard kill deadline. Returns null on
+     * timeout (process destroyed); otherwise the captured lines.
+     */
+    private fun drainLinesOrKill(process: Process, timeoutMs: Long): List<String>? {
+        val captured = ArrayList<String>()
+        val reader = Thread {
+            try {
+                process.inputStream.bufferedReader().forEachLine { captured += it }
+            } catch (_: Exception) {
+                // Stream closed by destroy — keep what we already have.
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        val exit = waitOrKill(process, timeoutMs)
+        reader.join(2_000)
+        if (exit == -1 && captured.isEmpty()) return null
+        if (exit != 0 && captured.isEmpty()) {
+            throw IllegalStateException("yt-dlp failed (exit $exit)")
+        }
+        return captured
     }
 
     /**
@@ -353,5 +390,9 @@ class YoutubeDlpSource(
     companion object {
         /** Extensions an extracted download may legitimately land as. */
         private val AUDIO_LIKE = setOf("opus", "m4a", "mp3", "webm", "ogg", "mp4")
+
+        /** Hard cap for one `ytsearch` spawn — Find must never spin forever. */
+        private const val SEARCH_TIMEOUT_MS = 45_000L
+        private const val PLAYLIST_TIMEOUT_MS = 90_000L
     }
 }

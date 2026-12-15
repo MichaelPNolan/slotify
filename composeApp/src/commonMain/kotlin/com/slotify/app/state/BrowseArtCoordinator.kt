@@ -52,7 +52,7 @@ class BrowseArtCoordinator(
     /** Cached URL for [artist], or null. Ignores notFound when a real URL is stored. */
     fun artistPhotoUrl(artist: String): String? {
         val entry = store.artist(artist) ?: return null
-        return entry.url?.takeIf { isUsableArtistPhotoUrl(it) }
+        return entry.url?.takeIf { it.isNotBlank() }
     }
 
     /** Cached artist bio / summary, or null. */
@@ -181,11 +181,13 @@ class BrowseArtCoordinator(
         artist: String,
         force: Boolean = false,
         cycleBio: Boolean = false,
+        /** Empty = normal; non-empty skips those bio sources (photo-only path). */
+        skipBioSources: Set<String> = emptySet(),
     ) {
         val name = artist.trim()
         if (name.isEmpty() || name.equals("Unknown artist", ignoreCase = true)) return
         val cached = store.artist(name)
-        val prevPhoto = cached?.url?.takeIf { isUsableArtistPhotoUrl(it) }
+        val prevPhoto = cached?.url?.takeIf { it.isNotBlank() }
         val needPhoto = force || prevPhoto == null && cached?.notFound != true
         val needBio = cycleBio || cached == null ||
             (cached.bio.isNullOrBlank() && !cached.bioNotFound)
@@ -211,7 +213,7 @@ class BrowseArtCoordinator(
         // wrote the current bio (and any already tried this cycle).
         val skipBioFirstPass = when {
             // Photo-only: never touch the stored bio.
-            !needBio -> allBio
+            !needBio || skipBioSources.isNotEmpty() -> (allBio + skipBioSources)
             cycleBio -> {
                 val skip = triedBefore + setOfNotNull(currentBioSource)
                 if (skip.size >= allBio.size) setOfNotNull(currentBioSource) else skip
@@ -220,7 +222,7 @@ class BrowseArtCoordinator(
         }
         val cycleLabel = if (cycleBio && needBio) " · other bio source" else ""
         _lookupStatus.value =
-            "Looking up “$name” · Last.fm · Wikipedia · Wikidata · Deezer$cycleLabel…"
+            "Looking up “$name” · Wikidata · Last.fm · Wikipedia · Deezer$cycleLabel…"
         // UI buttons (force/cycle) jump the shared Wikipedia lane; auto stays Background.
         val priority = if (explicit) {
             com.slotify.app.metadata.MetadataPriority.User
@@ -273,7 +275,7 @@ class BrowseArtCoordinator(
                 }
                 if (gen != artistLookupGen) return@launch // superseded by a newer click
                 val prev = cached ?: BrowseArtEntry()
-                val newPhoto = lookup.photoUrl?.takeIf { isUsableArtistPhotoUrl(it) }
+                val newPhoto = lookup.photoUrl?.takeIf { it.isNotBlank() }
                 // Keep prev photo unless the new one is a real usable image.
                 val mergedUrl = newPhoto ?: prevPhoto
                 val hasPhoto = mergedUrl != null
@@ -379,8 +381,17 @@ class BrowseArtCoordinator(
         }
     }
 
-    /** List-row auto-fetch: soft cache only (no force). */
-    fun ensureArtistPhoto(artist: String) = ensureArtistLookup(artist, force = false)
+    /**
+     * List-row auto-fetch: **photo only** (soft cache, no force).
+     * Must NOT run the bio chain — Last.fm-first bio can burn 5s×retry per
+     * row on mobile before Wikipedia; that made Android look “slow/unreliable”
+     * vs desktop. Explicit Find bio still uses [ensureArtistLookup] full path.
+     */
+    fun ensureArtistPhoto(artist: String) = ensureArtistLookup(
+        artist,
+        force = false,
+        skipBioSources = musicMeta.bioSourceOrder().toSet(),
+    )
 
     /**
      * Dismiss a **wrong** bio (false match — wrong person/object) without

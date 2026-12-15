@@ -95,12 +95,12 @@ val WikipediaHostLimiter: MetadataRateLimiter = MetadataRateLimiter(100)
  * GET-oriented metadata client (JSON as text). Fail-fast timeouts match the
  * façade’s existing 5s / 1-retry posture.
  */
-class MetadataHttpClient(
+open class MetadataHttpClient(
     private val userAgent: String,
     private val timeoutMs: Int = 5_000,
     private val maxRetries: Int = 1,
 ) {
-    suspend fun getText(url: String, headers: Map<String, String> = emptyMap()): MetadataHttpResult<String> {
+    open suspend fun getText(url: String, headers: Map<String, String> = emptyMap()): MetadataHttpResult<String> {
         var last: MetadataHttpResult<String> = MetadataHttpResult.NetworkError("no attempt")
         repeat((maxRetries + 1).coerceAtLeast(1)) { attempt ->
             last = getTextOnce(url, headers)

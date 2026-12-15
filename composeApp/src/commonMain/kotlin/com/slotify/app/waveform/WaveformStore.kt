@@ -77,6 +77,15 @@ class WaveformStore(
         _revision.value = _revision.value + 1
     }
 
+    /** Drop every cached graph (shutdown only — not during playback). */
+    fun clearAll() {
+        val d = load()
+        if (d.tracks.isEmpty()) return
+        doc = WaveformDocument()
+        persist()
+        _revision.value = _revision.value + 1
+    }
+
     fun remove(path: String) {
         val d = load()
         val key = waveformKey(path)

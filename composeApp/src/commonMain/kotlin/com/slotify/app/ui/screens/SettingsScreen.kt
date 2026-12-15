@@ -54,6 +54,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.slotify.app.loudness.DYNAMICS_ENGINE_PLATFORM
 import com.slotify.app.loudness.DYNAMICS_ENGINE_RUST
+import com.slotify.app.waveform.WAVEFORM_ENGINE_KOTLIN
+import com.slotify.app.waveform.WAVEFORM_ENGINE_RUST
+import com.slotify.app.waveform.usesRustWaveform
 import com.slotify.app.loudness.supportsLoudnessBalance
 import com.slotify.app.loudness.usesAndroidDynamicsEngine
 import com.slotify.app.loudness.usesRustDynamics
@@ -541,6 +544,38 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
             },
         )
     }
+
+    // Seek-bar waveform analysis engine (shared Kotlin FFT vs Rust port).
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = "Rust waveform (experimental)",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        Switch(
+            checked = usesRustWaveform(settings.waveformEngine),
+            onCheckedChange = { on ->
+                state.updateSettings { s ->
+                    s.copy(
+                        waveformEngine = if (on) {
+                            WAVEFORM_ENGINE_RUST
+                        } else {
+                            WAVEFORM_ENGINE_KOTLIN
+                        },
+                    )
+                }
+            },
+        )
+    }
+    Text(
+        text = if (usesRustWaveform(settings.waveformEngine)) {
+            "Rust: same peaks + dominant-frequency bars via libslotify_waveform."
+        } else {
+            "Kotlin: shared FFT on the seek bar (default)."
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 
     // Optional Rust dynamics — desktop VLC filter / Android ExoPlayer+Rust host.
     // Default PLATFORM stays available as fallback on both platforms.

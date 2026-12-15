@@ -91,15 +91,21 @@ class WikipediaMetadataProvider(
             page
         } ?: best
 
-        // Suffix hunt only while the plain search is weak **and** we lack an
-        // exact primary title. Stop immediately once both are satisfied so
-        // bulk enrichment does not burn the Wikipedia rate limiter.
+        // Suffix hunt: stop only when the page is **musically** confirmed —
+        // exact primary name alone scores +63 (40+15+8) which would always
+        // pass isMusicPageScoreAcceptable and skip "<name> band"/"singer"
+        // even when the exact page is a non-music namesake.
         var haveExactPrimary = best?.title?.let { wikiTitleMatchesQueryPrimary(it, n) } == true
         var suffixSearches = 0
-        if (!isMusicPageScoreAcceptable(bestScore) || !haveExactPrimary) {
+        fun musicConfirmed(): Boolean {
+            val page = best ?: return false
+            if (!haveExactPrimary || !isMusicPageScoreAcceptable(bestScore)) return false
+            return hasMusicContentMarker(page.title ?: n, page.bio)
+        }
+        if (!musicConfirmed()) {
             for (suffix in MUSIC_SEARCH_SUFFIXES) {
                 if (suffixSearches >= MAX_MUSIC_SUFFIX_SEARCHES) break
-                if (isMusicPageScoreAcceptable(bestScore) && haveExactPrimary) break
+                if (musicConfirmed()) break
                 suffixSearches++
                 val hits = searchHits("$n $suffix", priority)
                 if (hits.isEmpty()) continue
@@ -266,11 +272,12 @@ class WikipediaMetadataProvider(
             }
         }
 
-        var summaryAccepted = false
+        // Page media only: summary lead image + this article’s media-list.
+        // Do **not** require the filename to contain the artist name — many
+        // correct portraits are `IMG_1234.jpg` or a group shot. If we are on
+        // the right Wikipedia page, take its media.
         summaryPhoto?.takeIf { it.isNotBlank() }?.let { raw ->
             val url = shippableUrl(raw)
-            // Thumbnail URLs are `…/330px-Real_name.jpg` — strip the size
-            // prefix so reject/score see the real filename.
             val fileTitle = normalizeWikiPhotoFileTitle(fileNameFromUrl(url))
             if (!isRejectedWikiPhotoTitle(fileTitle)) {
                 add(
@@ -281,33 +288,32 @@ class WikipediaMetadataProvider(
                         source = "summary",
                     ),
                 )
-                summaryAccepted = true
             }
         }
 
-        // Good summary lead → skip media-list + Commons (extra limiter cost).
-        // Missing/rejected summary → spider for a better portrait.
-        if (!summaryAccepted) {
-            val fileTitles = mutableListOf<String>()
-            for (article in articleTitles) {
-                for (item in mediaListItems(article, priority)) {
-                    add(item)
-                    val ft = item.fileTitle
-                    if (ft.isNotBlank() && ft !in fileTitles) fileTitles += ft
-                }
+        val fileTitles = mutableListOf<String>()
+        for (article in articleTitles) {
+            for (item in mediaListItems(article, priority)) {
+                add(item)
+                val ft = item.fileTitle
+                if (ft.isNotBlank() && ft !in fileTitles) fileTitles += ft
             }
-            if (fileTitles.isNotEmpty()) {
-                for (enriched in commonsImageInfos(fileTitles, priority)) {
-                    add(enriched)
-                }
+        }
+        // Optional Commons size/mime enrichment for File: titles from the page.
+        if (fileTitles.isNotEmpty()) {
+            for (enriched in commonsImageInfos(fileTitles, priority)) {
+                add(enriched)
             }
         }
 
         if (candidates.isEmpty()) return null
-        return candidates.values
-            .maxByOrNull { scoreWikiPhoto(it, artistName) }
-            ?.takeIf { scoreWikiPhoto(it, artistName) > 0.0 }
-            ?.url
+        // Rank by score (lead/portrait/size; name match is only a bonus).
+        // Always return the best non-rejected page media — never drop a
+        // correct-page photo just because the file name lacks the artist.
+        val ranked = candidates.values.sortedByDescending { scoreWikiPhoto(it, artistName) }
+        ranked.firstOrNull { !isRejectedWikiPhotoTitle(it.fileTitle) }
+            ?.let { return it.url }
+        return null
     }
 
     /**
@@ -550,6 +556,10 @@ class WikipediaMetadataProvider(
             "Q19652", // composer
             "Q105543609", // rapper (approx)
             "Q2002205", // musical artist
+            "Q12816180", // multi-instrumentalist (approx)
+            "Q974853", // music producer
+            "Q283127", // disc jockey already; add band member
+            "Q183945", // singer-songwriter
         )
 
         /**

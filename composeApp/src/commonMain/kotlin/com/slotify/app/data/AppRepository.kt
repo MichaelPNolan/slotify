@@ -1,6 +1,7 @@
 package com.slotify.app.data
 
 import com.slotify.app.loudness.DYNAMICS_ENGINE_PLATFORM
+import com.slotify.app.waveform.WAVEFORM_ENGINE_KOTLIN
 import com.slotify.app.model.AppPlaylist
 import com.slotify.app.model.LocalTrack
 import com.slotify.app.model.PlaylistSource
@@ -43,6 +44,11 @@ data class AppSettings(
      * decide boost/limit. Platform remains the fallback when Rust is off.
      */
     val dynamicsEngine: String = DYNAMICS_ENGINE_PLATFORM,
+    /**
+     * Seek-bar waveform analysis: [WAVEFORM_ENGINE_KOTLIN] (default, shared
+     * FFT) or [WAVEFORM_ENGINE_RUST] (`libslotify_waveform`). Same bars/hues.
+     */
+    val waveformEngine: String = WAVEFORM_ENGINE_KOTLIN,
     /** Absolute folder for Export playlists (playlists.json + manual_links.json).
      * Blank = default ([portableJsonExportDir] — first Music library root).
      */

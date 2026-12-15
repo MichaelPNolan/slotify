@@ -67,6 +67,29 @@ expect fun createYoutubeSource(): YoutubeSource
 // ── Pure helpers (commonMain, unit-tested) ──
 
 /**
+ * Ordered yt-dlp `-f` selectors: preferred YouTube audio → any audio → any
+ * stream (last resort; remux strips video). Platforms share this list so a
+ * “Requested format is not available” hit can walk down instead of failing.
+ */
+val YT_DLP_FORMAT_ATTEMPTS: List<String> = listOf(
+    "251/140/bestaudio/best",
+    "bestaudio/best",
+    "best",
+)
+
+/**
+ * True when yt-dlp failed because the format selector matched nothing —
+ * callers should try the next [YT_DLP_FORMAT_ATTEMPTS] entry rather than abort.
+ */
+fun isYtDlpFormatUnavailable(message: String?): Boolean {
+    if (message.isNullOrBlank()) return false
+    val m = message.lowercase()
+    return "requested format is not available" in m ||
+        "requested format not available" in m ||
+        "no video formats found" in m
+}
+
+/**
  * On-disk basename for a YouTube fetch when the Spotify row is known.
  * Prefer Spotify artist/title so filename + tags match what the matcher scores
  * against — YouTube titles/channels often differ enough to fail fuzzy match.
@@ -209,13 +232,17 @@ suspend fun searchUntilScore(
     track: RemoteTrack,
     max: Int = 8,
     minScore: Double? = null,
+    /** Wall-clock budget across all phrasings — Find must not spin for minutes. */
+    deadlineMs: Long = 60_000L,
 ): SearchAttempt {
     val queries = YoutubeQuery.fallbacks(baseQuery, track)
+    val startedAt = com.slotify.app.platform.nowEpochMs()
     var lastError: Throwable? = null
     var lastQuery = baseQuery
     val merged = LinkedHashMap<String, YoutubeSearchResult>()
     for (q in queries) {
         lastQuery = q
+        if (com.slotify.app.platform.nowEpochMs() - startedAt >= deadlineMs) break
         try {
             val hits = youtube.search(q, max = max)
             for (h in hits) merged[h.videoId] = h
@@ -232,6 +259,11 @@ suspend fun searchUntilScore(
             lastError = e
             // Keep trying other phrasings — one bad query shouldn’t abort.
         }
+    }
+    if (merged.isEmpty() && lastError == null && queries.isNotEmpty() &&
+        com.slotify.app.platform.nowEpochMs() - startedAt >= deadlineMs
+    ) {
+        lastError = IllegalStateException("YouTube search timed out")
     }
     return SearchAttempt(query = lastQuery, results = merged.values.toList(), error = lastError)
 }

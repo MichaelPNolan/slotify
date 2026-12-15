@@ -79,24 +79,44 @@ fun FindOnYoutubeDialog(
         searching = true
         error = null
         emptyNote = null
-        val attempt = state.searchYoutubeWithFallbacks(query, track)
-        searching = false
-        lastQueryUsed = attempt.query
-        if (attempt.error != null && attempt.results.isEmpty()) {
-            results = emptyList()
-            error = attempt.error.message ?: "Search failed"
-        } else {
-            results = YoutubeRanking.rank(attempt.results, track)
-            if (results.isEmpty()) {
-                emptyNote = "No YouTube results for “${attempt.query}” — try a different phrase"
-            } else if (!attempt.query.equals(query.trim(), ignoreCase = true)) {
-                emptyNote = null
-                // Surface that we had to retry with another phrasing.
-                error = null
-                // Keep a soft note under the field via emptyNote only when empty;
-                // when non-empty, prepend a note in the status area below.
-                lastQueryUsed = attempt.query
+        try {
+            val attempt = state.searchYoutubeWithFallbacks(query, track)
+            lastQueryUsed = attempt.query
+            if (attempt.error != null && attempt.results.isEmpty()) {
+                results = emptyList()
+                val msg = attempt.error.message ?: "Search failed"
+                error = if (
+                    msg.contains("timed out", ignoreCase = true) ||
+                    msg.contains("timeout", ignoreCase = true) ||
+                    msg.contains("network", ignoreCase = true) ||
+                    msg.contains("Could not resolve", ignoreCase = true) ||
+                    msg.contains("unable to download", ignoreCase = true)
+                ) {
+                    "Poor internet connectivity — YouTube search timed out. Check your network and retry."
+                } else {
+                    msg
+                }
+            } else {
+                results = YoutubeRanking.rank(attempt.results, track)
+                if (results.isEmpty()) {
+                    emptyNote = "No YouTube results for “${attempt.query}” — " +
+                        "check your internet connection (poor connectivity can return zero hits), " +
+                        "or try a different phrase"
+                } else if (!attempt.query.equals(query.trim(), ignoreCase = true)) {
+                    emptyNote = null
+                    // Surface that we had to retry with another phrasing.
+                    error = null
+                    // Keep a soft note under the field via emptyNote only when empty;
+                    // when non-empty, prepend a note in the status area below.
+                    lastQueryUsed = attempt.query
+                }
             }
+        } catch (e: Exception) {
+            results = emptyList()
+            error = e.message ?: "Search failed"
+        } finally {
+            // Always clear the spinner — a hung/cancelled search must not pin “Searching…”.
+            searching = false
         }
     }
 

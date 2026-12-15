@@ -314,7 +314,7 @@ fun LibraryScreen(state: AppCoordinator) {
     }
 
     // Follow + every title-tap tick: jump to the playing row.
-    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title, filtered, mode, selectedAlbum, selectedArtist, metaRev) {
+    LaunchedEffect(followEnabled, followTick, nowPlaying?.path, nowPlaying?.title, mode, selectedAlbum, selectedArtist) {
         if (!followEnabled) return@LaunchedEffect
         if (mode == LibraryMode.TRACKS) {
             val idx = playingIndex(filtered)
@@ -1215,7 +1215,7 @@ private fun DirectoryList(
     val rows = remember(browse) {
         buildList {
             if (parent != null) add(DirNavRow.Parent(parent))
-            for (d in browse.subdirs) add(DirNavRow.Subdir(d))
+            for (d in browse.subdirs) add(DirNavRow.Subdir(d.path, d.trackCount))
             for (f in hereFiles) add(DirNavRow.FileRow(f))
         }
     }
@@ -1395,9 +1395,8 @@ private fun DirectoryList(
                             )
                             is DirNavRow.Subdir -> {
                                 val name = row.path.substringAfterLast('/')
-                                val count = remember(browse.path, row.path) {
-                                    tracksUnderDirectory(state.library.value, row.path).size
-                                }
+                                // Count precomputed in browseDirectory — no FS walk per row.
+                                val count = row.trackCount
                                 DirectoryNavRow(
                                     icon = Icons.Default.Folder,
                                     title = name,
@@ -1456,7 +1455,7 @@ private fun DirectoryList(
 
 private sealed interface DirNavRow {
     data class Parent(val path: String) : DirNavRow
-    data class Subdir(val path: String) : DirNavRow
+    data class Subdir(val path: String, val trackCount: Int) : DirNavRow
     data class FileRow(val track: LocalTrack) : DirNavRow
 }
 

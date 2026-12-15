@@ -169,11 +169,13 @@ class LibraryGroupsTest {
             track("/music/Queen/Direct.mp3", "Direct", "Queen", null),
         )
         val atMusic = browseDirectory(tracks, "/music")
-        assertEquals(listOf("/music/Madonna", "/music/Queen"), atMusic.subdirs)
+        assertEquals(listOf("/music/Madonna", "/music/Queen"), atMusic.subdirs.map { it.path })
+        assertEquals(mapOf("/music/Madonna" to 1, "/music/Queen" to 3),
+            atMusic.subdirs.associate { it.path to it.trackCount })
         assertEquals(listOf("Root"), atMusic.files.map { it.displayTitle })
 
         val atQueen = browseDirectory(tracks, "/music/Queen")
-        assertEquals(listOf("/music/Queen/Album"), atQueen.subdirs)
+        assertEquals(listOf("/music/Queen/Album"), atQueen.subdirs.map { it.path })
         assertEquals(listOf("Direct"), atQueen.files.map { it.displayTitle })
 
         val atAlbum = browseDirectory(tracks, "/music/Queen/Album")

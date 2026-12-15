@@ -226,6 +226,26 @@ Files land under the managed dir:
 - managed root is ensured to be inside a scanned library root
 - **Android** uses bundled yt-dlp (`yt-dlp-android` / Chaquopy) + ffmpeg-kit stream-copy remux — same `251/140/bestaudio` policy as desktop (never re-encode). Needs **arm64-v8a or x86_64**. Debug APK ~66MB (Python + ffmpeg in package).
 
+#### YouTube `cookies.txt` (when YouTube says “not a bot” / “page needs to be reloaded”)
+
+yt-dlp can need a logged-in **Netscape `cookies.txt`** for YouTube. Slotify never reads your browser’s cookie store — you export a file once and import it.
+
+**Easiest (browser extension):**
+
+1. In Chrome/Edge/Firefox, open [youtube.com](https://www.youtube.com) and **sign in**.
+2. Install a cookies exporter, e.g.:
+   - Firefox/Chrome: **Get cookies.txt LOCALLY** (or “cookies.txt” by *hkalex*)
+   - Edge/Chrome: **Cookie-Editor** → Export → **Netscape / cookies.txt**
+3. On the YouTube tab, use the extension → **Export** → save `cookies.txt` (Downloads is fine).
+4. In Slotify: **Settings → YouTube cookies → Import cookies.txt…** and pick that file.
+5. Status should show **Configured · N bytes**. Retry the download.
+
+**Do not** paste cookie values into chat/git. Slotify copies the file into app-private storage only (Contents are never shown in the UI).
+
+**If export fails / empty:** sign out of YouTube in a private window, sign in again, export immediately. Expired or partial exports fail the same way as no cookies.
+
+**Manual DevTools only (advanced):** Application → Cookies → `https://www.youtube.com` — you must write a real Netscape file (tab-separated domain/flag/path/secure/expiry/name/value). Most people should use the extension instead.
+
 ### 9. Phone transfer (desktop → Android)
 
 1. Desktop Settings → **Export playlists** (writes `playlists.json` + `manual_links.json` to the Music root).
@@ -249,7 +269,7 @@ SLOTIFY_DEMO=1 ./run.sh
 | **Playlists** | URL paste + clipboard, public search, Refresh (merge), play/stop cards, shuffle, mark → trash, trash restore / empty (optional delete of audio used only by trashed playlists) |
 | **Playlist detail** | Filter; single scroll list (To be sourced + Matched); row Skip/Del marks; Link file; YouTube find / batch; hold/swipe re-fetch |
 | **Library** | Search + play local files |
-| **Settings** | Spotify connect paths, URL import, library roots + scan, export/import portable JSON, desktop symlink stage, JSON pick/path import, persistent Last error |
+| **Settings** | Spotify connect paths, URL import, library roots + scan, export/import portable JSON, desktop symlink stage, JSON pick/path import, YouTube cookies.txt import/clear, persistent Last error |
 
 Volume control stays visible on every tab. Playback resumes from `playback.json` (position + track + shuffle).
 

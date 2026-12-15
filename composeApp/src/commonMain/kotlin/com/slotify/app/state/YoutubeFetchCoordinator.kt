@@ -14,12 +14,14 @@ import com.slotify.app.platform.clearYoutubeCookies
 import com.slotify.app.platform.hasSharedMusicWriteAccess
 import com.slotify.app.platform.importYoutubeCookies
 import com.slotify.app.platform.isYoutubeAuthFailure
+import com.slotify.app.platform.isYoutubePageReloadFailure
 import com.slotify.app.platform.pickYoutubeCookiesFile
 import com.slotify.app.platform.requestSharedMusicWriteAccess
 import com.slotify.app.platform.youtubeAuthFailureMessage
 import com.slotify.app.platform.youtubeCookiesConfigured
 import com.slotify.app.platform.youtubeCookiesPathOrNull
 import com.slotify.app.platform.youtubeCookiesStatusLabel
+import com.slotify.app.platform.youtubePageReloadMessage
 import com.slotify.app.youtube.YoutubeQuery
 import com.slotify.app.youtube.YoutubeRanking
 import com.slotify.app.youtube.YoutubeSearchResult
@@ -666,6 +668,8 @@ class YoutubeFetchCoordinator(
             _status.value = when {
                 isYoutubeAuthFailure(chain) ->
                     youtubeAuthFailureMessage(youtubeCookiesConfigured())
+                isYoutubePageReloadFailure(chain) ->
+                    youtubePageReloadMessage(youtubeCookiesConfigured())
                 else -> "Download failed: " + (chain.take(400).ifBlank {
                     e.message ?: e::class.java.simpleName
                 })

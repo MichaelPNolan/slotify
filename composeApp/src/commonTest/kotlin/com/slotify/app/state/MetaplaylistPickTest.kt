@@ -149,6 +149,41 @@ class MetaplaylistPickTest {
     }
 
     @Test
+    fun liveSeedNeverReturnsAsUpNext() {
+        // Seed already started (marked played + sitting in the queue) — the
+        // next pick must be a different track, never the live one again.
+        val m = members(
+            listOf(track("/seed"), track("/a2"), track("/a3")),
+            listOf(track("/b1"), track("/b2")),
+        )
+        val r = pick(
+            MetaplayMode.FOLD_LINEAR,
+            m,
+            count = 10,
+            played = setOf("/seed"),
+            queued = setOf("/seed"),
+        )
+        // Fold interleaves members: a2, b1, a3, b2 — never the live seed.
+        assertEquals(listOf("/a2", "/b1", "/a3", "/b2"), paths(r.tracks))
+        assertTrue(r.tracks.none { it.filePath == "/seed" })
+    }
+
+    @Test
+    fun liveSeedExcludedWhenOnlyQueuedNotYetInPlayed() {
+        // Prefill can run before markPlayed lands — queuedPaths alone must
+        // still keep the live seed out of Up Next.
+        val m = members(listOf(track("/seed"), track("/a2")))
+        val r = pick(
+            MetaplayMode.LINEAR,
+            m,
+            count = 5,
+            played = emptySet(),
+            queued = setOf("/seed"),
+        )
+        assertEquals(listOf("/a2"), paths(r.tracks))
+    }
+
+    @Test
     fun emptyOrZeroCount() {
         assertTrue(
             pickMetaplayUpNext(

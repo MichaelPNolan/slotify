@@ -92,6 +92,11 @@ class MainActivity : ComponentActivity() {
 
     private var appCoordinator: AppCoordinator? = null
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        com.slotify.app.waveform.WaveformRamCache.onTrimMemory(level)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // JNA (UniFFI) must find libjnidispatch before any SlotifyDb call.

@@ -108,3 +108,21 @@ fun wikiTitleMatchesQueryPrimary(title: String, query: String): Boolean {
 
 /** True when [score] is good enough to use without hunting further. */
 fun isMusicPageScoreAcceptable(score: Double): Boolean = score >= 25.0
+
+/** True when title/body contains any music marker (not just an exact-name score). */
+fun hasMusicContentMarker(title: String, text: String?): Boolean {
+    val t = title.trim().lowercase()
+    val lead = (text ?: "").trim().lowercase().take(500)
+    val musicTitle = listOf(
+        "band", "singer", "musician", "rapper", "songwriter", "composer",
+        "vocalist", "dj", "record producer", "music group", "rock band",
+        "hip hop", "pop group", "electronic music",
+    )
+    val musicBody = listOf(
+        "rock band", "singer-songwriter", "musician", "vocalist",
+        "disc jockey", "record producer", "formed in", "studio album",
+        "electronic band", "music band", "boy band", "girl group",
+        "are a band", "musician", "hip hop",
+    )
+    return musicTitle.any { phraseMatches(t, it) } || musicBody.any { phraseMatches(lead, it) }
+}

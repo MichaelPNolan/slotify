@@ -1,6 +1,7 @@
 package com.slotify.app.youtube
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -25,5 +26,31 @@ class YoutubeStatusTest {
         assertFalse(youtubeStatusClearableWhenIdle("Download failed: oops"))
         assertTrue(youtubeStatusClearableWhenIdle("Batch 3/10: download “x” (90%)…").not())
         assertFalse(youtubeStatusClearableWhenIdle("HTTP 403"))
+    }
+
+    @Test
+    fun formatUnavailableTriggersFallbackList() {
+        assertTrue(
+            isYtDlpFormatUnavailable(
+                "ERROR: [youtube] abc: Requested format is not available. Use --list-formats",
+            ),
+        )
+        assertTrue(
+            isYtDlpFormatUnavailable(
+                "DownloadError: ERROR: [youtube] … requested format not available",
+            ),
+        )
+        assertFalse(isYtDlpFormatUnavailable("HTTP Error 403: Forbidden"))
+        assertFalse(isYtDlpFormatUnavailable(null))
+    }
+
+    @Test
+    fun formatAttemptsPreferAudioThenAnyStream() {
+        assertEquals(
+            listOf("251/140/bestaudio/best", "bestaudio/best", "best"),
+            YT_DLP_FORMAT_ATTEMPTS,
+        )
+        // Must end with a selector that matches nearly every YouTube video.
+        assertEquals("best", YT_DLP_FORMAT_ATTEMPTS.last())
     }
 }

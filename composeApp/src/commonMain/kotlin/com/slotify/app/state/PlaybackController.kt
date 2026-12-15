@@ -138,6 +138,12 @@ class PlaybackController(
     private var queueIndex: Int
         get() = qs.index
         set(v) { qs.index = v }
+    /**
+     * Full ordered track keys for the active playlist (not materialized into
+     * [queue]). Prefill takes a sliding window of UP_NEXT_MIN_TRACKS ahead;
+     * when every key is played, [prefillUpNext] resets played and wraps.
+     */
+    private var playlistOrderKeys: List<String> = emptyList()
     private var playLog: List<QueueEntry>
         get() = qs.log
         set(v) { qs.log = v }
@@ -303,34 +309,40 @@ class PlaybackController(
             return
         }
 
-        val fullQueue = orderedKeys.mapNotNull { keysToEntries[it] }
+        // Ordered keys are the playlist source of truth — only a 10-ahead
+        // window lives in [queue] (same floor as Radio; never the full list).
+        playlistOrderKeys = orderedKeys
+        val keyIndex = { key: String -> orderedKeys.indexOf(key) }
         val resolvedIndex = if (savedProgress != null) {
             val key = savedProgress.orderKeys[savedProgress.orderIndex]
-            fullQueue.indexOfFirst { it.trackKey == key }.takeIf { it >= 0 } ?: 0
+            keyIndex(key).takeIf { it >= 0 } ?: 0
         } else {
             val orig = playable.indexOfFirst { it.first >= fromRowIndex }
             val origKey = playable.getOrNull(orig)?.let { Matcher.trackKey(it.second.remote) }
-            (origKey?.let { k -> fullQueue.indexOfFirst { it.trackKey == k } } ?: 0)
-                .takeIf { it >= 0 } ?: 0
+            (origKey?.let { keyIndex(it) } ?: 0).takeIf { it >= 0 } ?: 0
         }
         artistSession = null
-        removedFromQueue = emptySet() // fresh queue session — removals no longer apply
+        removedFromQueue = emptySet()
         host.clearMetaplaySession()
-        // Playlists always get a full materialized queue so Up Next shows every
-        // remaining track (at least UP_NEXT_MIN_TRACKS when the playlist is long enough).
-        // Artist-mode history-only applies to artist/library sessions, not
-        // playlist detail (a stuck ARTIST_* mode used to leave 1 track = empty Next).
-        queue = fullQueue
+        // Window: current + UP_NEXT_MIN_TRACKS ahead (max 11 rows).
+        val window = orderedKeys
+            .drop(resolvedIndex)
+            .take(UP_NEXT_MIN_TRACKS + 1)
+            .mapNotNull { keysToEntries[it] }
+        queue = window.ifEmpty {
+            listOfNotNull(orderedKeys.getOrNull(resolvedIndex)?.let { keysToEntries[it] })
+        }
         qs.publish()
         val startPos = savedProgress?.positionMs?.coerceAtLeast(0L) ?: 0L
-        // Playlist owns the queue — Radio is library-only (user, 0.3.0).
         _isRadioMode.value = false
         _radioLoudnessStatus.value = null
         _radioLookaheadPaths.value = emptySet()
         radioLookaheadJob?.cancel()
         radioLookaheadJob = null
         _activePlaylistId.value = playlistId
-        queueIndex = resolvedIndex.coerceIn(0, queue.lastIndex)
+        queueIndex = queue.indexOfFirst {
+            it.trackKey == orderedKeys.getOrNull(resolvedIndex)
+        }.takeIf { it >= 0 } ?: 0
         playAt(queueIndex, seekToMs = startPos)
         persistPlaybackProgress()
     }
@@ -435,61 +447,17 @@ class PlaybackController(
             restartArtistSessionAroundCurrent()
             return
         }
-        // LINEAR / SHUFFLE: rebuild around the current song.
+        // Mode switch: keep current song + refill to the same 10-ahead floor.
+        // Never rebuild/materialize the full playlist or library into [queue].
         scope.launch(Dispatchers.Default) {
             val currentKey = queue.getOrNull(queueIndex)?.trackKey
-            if (_isRadioMode.value && next == PlaybackMode.SHUFFLE && librarySourceByKey.isNotEmpty()) {
-                // Radio floor only — O(k) sample, not a full-library rebuild.
-                val picks = pickUpNextTracks(
-                    pool = librarySource,
-                    count = UP_NEXT_MIN_TRACKS,
-                    excludeKeys = removedFromQueue + librarySkipKeys,
-                )
-                val entries = ArrayList<QueueEntry>(picks.size + 1)
-                val cur = currentKey?.let { queue.find { q -> q.trackKey == it } }
-                if (cur != null) entries.add(cur)
-                for (p in picks) {
-                    val e = entryForLibraryTrack(p)
-                    if (entries.none { it.trackKey == e.trackKey }) entries.add(e)
-                }
-                if (entries.isEmpty()) return@launch
-                queue = entries
-                queueIndex = currentKey?.let { k ->
-                    entries.indexOfFirst { it.trackKey == k }.takeIf { i -> i >= 0 }
-                } ?: 0
-                qs.publish()
-                persistPlaybackProgress()
-                return@launch
-            }
-            val sourceKeys = currentSourceKeys()
-            if (sourceKeys.isEmpty()) return@launch
-            val byKey = HashMap<String, QueueEntry>(queue.size + sourceKeys.size)
-            for (e in queue) byKey[e.trackKey] = e
-            val libByKey = HashMap<String, LocalTrack>(librarySource.size)
-            for (t in librarySource) libByKey["lib:${t.filePath}"] = t
-            val reordered = if (next == PlaybackMode.SHUFFLE) {
-                val rest = sourceKeys.filter { it != currentKey }.shuffled()
-                val head = if (currentKey != null) listOf(currentKey) + rest else rest
-                if (_isRadioMode.value) head.take(UP_NEXT_MIN_TRACKS) else head
-            } else {
-                sourceKeys
-            }
-            val newQueue = ArrayList<QueueEntry>(reordered.size)
-            for (k in reordered) {
-                byKey[k]?.let {
-                    newQueue.add(it)
-                    continue
-                }
-                val local = libByKey[k] ?: continue
-                // Library rows: no symlink probe (open follows links).
-                newQueue.add(entryForLibraryTrack(local))
-            }
-            if (newQueue.isEmpty()) return@launch
-            queue = newQueue
-            queueIndex = currentKey?.let { k ->
-                newQueue.indexOfFirst { it.trackKey == k }.takeIf { i -> i >= 0 }
-            } ?: 0
+            val cur = currentKey?.let { k -> queue.find { it.trackKey == k } }
+            val head = ArrayList<QueueEntry>(UP_NEXT_MIN_TRACKS + 1)
+            if (cur != null) head.add(cur)
+            queue = head
+            queueIndex = if (cur != null) 0 else 0
             qs.publish()
+            prefillUpNext(currentSourceKeys())
             persistPlaybackProgress()
         }
     }
@@ -596,6 +564,7 @@ class PlaybackController(
      * (Up Next = every remaining track, capped by playlist length).
      */
     private fun prefillArtistUpcoming(minAhead: Int = UP_NEXT_MIN_TRACKS) {
+        if (host.metaplayIsActive()) return
         if (!_playbackMode.value.isArtistMode()) return
         if (_activePlaylistId.value != null) return
         val session = ensureArtistSession() ?: return
@@ -1046,44 +1015,10 @@ class PlaybackController(
             return
         }
         scope.launch(Dispatchers.Default) {
-            val startKey = startEntry.trackKey
-            val radioShuffle = _isRadioMode.value && mode == PlaybackMode.SHUFFLE
-            val shortOfFloor = if (radioShuffle) {
-                queue.size < UP_NEXT_MIN_TRACKS
-            } else {
-                queue.size == 1 && queue.first().trackKey == startKey
+            // Same 10-ahead floor as Radio — never materialize the whole library.
+            if (queue.firstOrNull()?.trackKey == startEntry.trackKey) {
+                prefillUpNext(currentSourceKeys())
             }
-            if (shortOfFloor) {
-                if (radioShuffle) {
-                    // O(k) sample — do not filter/shuffle the whole library.
-                    val picks = pickUpNextTracks(
-                        pool = playable,
-                        count = (UP_NEXT_MIN_TRACKS - queue.size).coerceAtLeast(0),
-                        excludeKey = startKey,
-                        excludeKeys = queue.mapTo(HashSet()) { it.trackKey } + removedFromQueue,
-                    )
-                    if (queue.firstOrNull()?.trackKey == startKey) {
-                        queue = queue + picks.map { entryForLibraryTrack(it) }
-                        qs.publish()
-                    }
-                } else {
-                    val rest = playable
-                        .filter { "lib:${it.filePath}" != startKey }
-                        .map { entryForLibraryTrack(it) }
-                    val existing = queue.filter { it.trackKey != startKey }
-                    val filled = if (mode == PlaybackMode.SHUFFLE) {
-                        listOf(startEntry) + (existing + rest).shuffled()
-                    } else {
-                        listOf(startEntry) + existing + rest
-                    }
-                    if (queue.firstOrNull()?.trackKey == startKey) {
-                        queue = filled
-                        queueIndex = queue.indexOfFirst { it.trackKey == startKey }.coerceAtLeast(0)
-                        qs.publish()
-                    }
-                }
-            }
-            // Queue has Up Next — start loudness for Radio, playlist, album, library.
             kickRadioLookahead()
             if (_isRadioMode.value && _radioLoudnessStatus.value == null) {
                 _radioLoudnessStatus.value = "Radio · preparing loudness…"
@@ -1155,7 +1090,7 @@ class PlaybackController(
     fun removeQueueItem(index: Int) {
         if (!qs.removeAt(index)) return
         kickRadioLookahead()
-        topUpShufflePlaylist(currentSourceKeys())
+        prefillUpNext(currentSourceKeys())
     }
 
     /** Reorder the queue from the Up Next sheet; the playing item keeps its slot. */
@@ -1164,44 +1099,118 @@ class PlaybackController(
     }
 
     /**
-     * Keep at least [UP_NEXT_MIN_TRACKS] tracks ahead of the playhead.
-     * Library/Radio: O(k) random picks via [pickUpNextTracks] — no full-pool
-     * filter/shuffle/symlink probe. Playlist source still walks [pool].
-     * Marks are applied in [playAt] only (not while building the list).
+     * Keep at least [UP_NEXT_MIN_TRACKS] tracks ahead of the playhead in
+     * **every** mode (linear / shuffle / artist / radio). One new row per
+     * finished track. Metaplay owns its own refill. Marks apply in [playAt].
      */
-    private fun topUpShufflePlaylist(pool: List<String>) {
-        if (host.metaplayIsActive()) return // metaplay owns list-of-lists top-up
-        if (_playbackMode.value != PlaybackMode.SHUFFLE) return
+    /**
+     * Uniform 10-ahead refill for **every** mode (selection order differs;
+     * the floor does not). Called after each [playAt]. Metaplay owns its own
+     * list-of-lists refill and is skipped here.
+     */
+    private fun prefillUpNext(pool: List<String>) {
+        if (host.metaplayIsActive()) return
+        if (_playbackMode.value.isArtistMode() && _activePlaylistId.value == null) {
+            prefillArtistUpcoming()
+            return
+        }
         if (queue.isEmpty()) return
         val need = UP_NEXT_MIN_TRACKS - (queue.lastIndex - queueIndex)
         if (need <= 0) return
 
-        // Fast path: library Radio / shuffle — sample from the already-built index.
-        if (_activePlaylistId.value == null && librarySourceByKey.isNotEmpty()) {
+        // The live row is already selected to play — mark it off **before** any
+        // pick consults played/queued sets (Up Next #2 must not repeat it).
+        val live = queue.getOrNull(queueIndex)
+        val liveKey = live?.trackKey
+        val livePath = live?.path.orEmpty()
+        if (livePath.isNotEmpty()) {
+            _playedKeys.value = _playedKeys.value + livePath
+        }
+        val playedNow = _playedKeys.value
+
+        // ── Active playlist: sliding window over playlistOrderKeys ──
+        val plId = _activePlaylistId.value
+        if (plId != null) {
+            val order = playlistOrderKeys
+            if (order.isEmpty()) return
             val queued = queue.mapTo(HashSet()) { it.trackKey }
-            val picks = pickUpNextTracks(
-                pool = librarySource,
-                count = need,
-                excludeKeys = queued + removedFromQueue + librarySkipKeys,
-            )
+            if (liveKey != null) queued += liveKey
+            val skipped = markedSkipKeys()
+            var picks = order
+                .asSequence()
+                .filter { it !in queued && it !in skipped }
+                .filter { k -> k.removePrefix("lib:") !in playedNow }
+                .filter { k -> !host.quarantine.contains(k.removePrefix("lib:")) }
+                .take(need)
+                .mapNotNull { queueEntryForKey(it) }
+                .toList()
+            if (picks.isEmpty()) {
+                // Every ordered key is played — refresh as unplayed and wrap.
+                // Keep the live seed marked so the new pass never re-picks it.
+                _playedKeys.value = if (livePath.isNotEmpty()) setOf(livePath) else emptySet()
+                picks = order
+                    .asSequence()
+                    .filter { it !in queued && it !in skipped }
+                    .take(need)
+                    .mapNotNull { queueEntryForKey(it) }
+                    .toList()
+                if (picks.isNotEmpty()) {
+                    host.emit("Playlist cycle — starting a new pass")
+                }
+            }
             if (picks.isNotEmpty()) {
-                queue = queue + picks.map { entryForLibraryTrack(it) }
+                queue = queue + picks
+                qs.publish()
+            }
+            return
+        }
+
+        // ── Library (Radio / Tracks / no playlist): mode-specific selection, same 10 floor ──
+        if (librarySourceByKey.isNotEmpty()) {
+            val queued = queue.mapTo(HashSet()) { it.trackKey }
+            if (liveKey != null) queued += liveKey
+            if (livePath.isNotEmpty()) queued += "lib:$livePath"
+            val picks: List<QueueEntry> =
+                if (_playbackMode.value == PlaybackMode.SHUFFLE) {
+                    pickUpNextTracks(
+                        pool = librarySource,
+                        count = need,
+                        excludeKeys = queued + removedFromQueue + librarySkipKeys,
+                    ).map { entryForLibraryTrack(it) }
+                } else {
+                    // LINEAR: next library rows in order (not HashMap key order).
+                    librarySource.asSequence()
+                        .map { "lib:${it.filePath}" }
+                        .filter { it !in queued && it !in removedFromQueue && it !in librarySkipKeys }
+                        .filter { k -> k.removePrefix("lib:") !in playedNow }
+                        .take(need)
+                        .mapNotNull { queueEntryForKey(it) }
+                        .toList()
+                }
+            // Never append a second copy of the live seed.
+            val distinctPicks = picks.filter {
+                it.trackKey != liveKey && (livePath.isEmpty() || it.path != livePath)
+            }
+            if (distinctPicks.isNotEmpty()) {
+                queue = queue + distinctPicks
                 qs.publish()
                 return
             }
         }
 
+        // Generic pool fallback (album window / other sources).
         if (pool.isEmpty()) return
         val queued = queue.mapTo(HashSet()) { it.trackKey }
+        if (liveKey != null) queued += liveKey
         val skipped = markedSkipKeys()
         val fresh = pool.filter {
             it !in queued && it !in removedFromQueue && it !in skipped &&
-                !host.quarantine.contains(it.removePrefix("lib:"))
+                !host.quarantine.contains(it.removePrefix("lib:")) &&
+                (livePath.isEmpty() || it != livePath)
         }
         if (fresh.isNotEmpty()) {
-            val played = _playedKeys.value
             val picks = fresh.shuffled()
-                .sortedBy { k -> k.removePrefix("lib:") in played }
+                .sortedBy { k -> k.removePrefix("lib:") in playedNow }
                 .take(need)
                 .mapNotNull { queueEntryForKey(it) }
             if (picks.isNotEmpty()) {
@@ -1210,9 +1219,13 @@ class PlaybackController(
                 return
             }
         }
-        // Pool fully queued (playlist/album) — recycle played history to the back.
+        // Exhausted pool — recycle played history to the back (same as wrap).
+        // Never recycle the live seed over the playhead.
         if (queueIndex <= 0) return
-        val recycle = queue.take(queueIndex).take(need)
+        val recycle = queue.take(queueIndex)
+            .filter { it.trackKey != liveKey && (livePath.isEmpty() || it.path != livePath) }
+            .take(need)
+        if (recycle.isEmpty()) return
         queue = queue.drop(recycle.size) + recycle
         queueIndex -= recycle.size
         qs.publish()
@@ -1250,8 +1263,14 @@ class PlaybackController(
         val mode = _playbackMode.value
         // Artist session only owns the **library/artist** queue. Playlists
         // always walk the materialized list so Up Next / next() keep working.
-        val useArtistSession = mode.isArtistMode() && _activePlaylistId.value == null
+        // MetaPlay owns its own list-of-lists queue — never hand it to ArtistSession.
+        val metaplay = host.metaplayIsActive()
+        val useArtistSession = mode.isArtistMode() && _activePlaylistId.value == null && !metaplay
         val skipped = if (delta > 0) markedSkipKeys() else emptySet()
+        if (delta > 0 && metaplay) {
+            // Fill the window first so Next has a real row to land on.
+            host.topUpMetaplay()
+        }
         if (useArtistSession && delta > 0) {
             // Top Up Next back up to [UP_NEXT_MIN_TRACKS] before walking —
             // ARTIST_2 already knows the next artist’s two tracks, etc.
@@ -1318,7 +1337,15 @@ class PlaybackController(
         var target = queueIndex + delta
         if (delta > 0) {
             // Skip rows the user marked s/d — next must jump over them (S7).
-            while (target in queue.indices && queue[target].trackKey in skipped) target++
+            // Also step past a duplicated live seed so Next never "replays"
+            // the track that is already playing (metaplay prefill bug).
+            val livePath = queue.getOrNull(queueIndex)?.path
+            while (target in queue.indices &&
+                (queue[target].trackKey in skipped ||
+                    (livePath != null && livePath.isNotEmpty() && queue[target].path == livePath))
+            ) {
+                target++
+            }
         }
         if (auto && target > queue.lastIndex && mode == PlaybackMode.SHUFFLE) {
             // Exhausted this shuffle cycle — reshuffle all tracks for a new pass.
@@ -1402,7 +1429,8 @@ class PlaybackController(
         // Audio is loading — look up sidecar metadata for this track only
         // (sharded store; never parse the whole library file here).
         host.kickPlaybackMetadata(entry)
-        topUpShufflePlaylist(currentSourceKeys())
+        // markPlayed already ran above; top-ups must see this seed as taken.
+        prefillUpNext(currentSourceKeys())
         host.topUpMetaplay()
         kickRadioLookahead()
         // MetaPlay: analyse queued ~10 for loudness after the first track loads.
@@ -1460,7 +1488,7 @@ class PlaybackController(
 
     fun kickRadio() = kickRadioLookahead()
 
-    fun topUpFrom(pool: List<String>) = topUpShufflePlaylist(pool)
+    fun prefillUpNextFrom(pool: List<String>) = prefillUpNext(pool)
 
     fun currentSourceKeysPublic(): List<String> = currentSourceKeys()
 
@@ -1550,6 +1578,10 @@ class PlaybackController(
     fun persistPlaybackProgressPublic() = persistPlaybackProgress()
 
     fun kickRadioLookaheadPublic() = kickRadioLookahead()
+
+    /** Next [limit] live-queue paths after the playhead (Up Next for waveform prep). */
+    fun upcomingPaths(limit: Int = 10): List<String> =
+        queue.drop(queueIndex + 1).take(limit).map { it.path }
 
     fun rebuildLibrarySourceIndexPublic() = rebuildLibrarySourceIndex()
 

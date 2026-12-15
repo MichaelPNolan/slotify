@@ -528,6 +528,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "slotify-waveform"
+version = "0.1.0"
+
+[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"

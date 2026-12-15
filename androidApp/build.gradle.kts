@@ -222,14 +222,54 @@ val slotifyDynCopyAndroid = tasks.register<Copy>("slotifyDynCopyAndroid") {
     }
 }
 
+// ── slotify-waveform (seek-bar FFT) → jniLibs ──
+val slotifyWaveBuildAndroid = tasks.register<Exec>("slotifyWaveBuildAndroid") {
+    group = "rust"
+    description = "cargo build -p slotify-waveform for Android ABIs"
+    workingDir = rootProject.layout.projectDirectory.dir("engine").asFile
+    // Build both ABIs via a shell one-liner (Gradle Exec is one command).
+    commandLine(
+        "sh", "-c",
+        "cargo build -p slotify-waveform --release --target aarch64-linux-android && " +
+            "cargo build -p slotify-waveform --release --target x86_64-linux-android",
+    )
+    inputs.files(
+        fileTree("${rootProject.projectDir}/engine/slotify-waveform/src"),
+        file("${rootProject.projectDir}/engine/slotify-waveform/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/Cargo.toml"),
+        file("${rootProject.projectDir}/engine/Cargo.lock"),
+    )
+    outputs.files(
+        file("${rootProject.projectDir}/engine/target/aarch64-linux-android/release/libslotify_waveform.so"),
+        file("${rootProject.projectDir}/engine/target/x86_64-linux-android/release/libslotify_waveform.so"),
+    )
+}
+
+val slotifyWaveCopyAndroid = tasks.register<Copy>("slotifyWaveCopyAndroid") {
+    group = "rust"
+    description = "Copy libslotify_waveform.so into androidApp jniLibs"
+    dependsOn(slotifyWaveBuildAndroid)
+    into(layout.projectDirectory.dir("src/main/jniLibs"))
+    from("${rootProject.projectDir}/engine/target/aarch64-linux-android/release") {
+        include("libslotify_waveform.so")
+        into("arm64-v8a")
+    }
+    from("${rootProject.projectDir}/engine/target/x86_64-linux-android/release") {
+        include("libslotify_waveform.so")
+        into("x86_64")
+    }
+}
+
 tasks.matching { it.name == "assembleDebug" || it.name == "slotifyApk" }.configureEach {
     dependsOn(slotifyFfiCopyAndroid)
     dependsOn(slotifyDynCopyAndroid)
+    dependsOn(slotifyWaveCopyAndroid)
 }
 // AGP reads jniLibs/ here — declare the dependency explicitly (Gradle 9 validation).
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach {
     dependsOn(slotifyFfiCopyAndroid)
     dependsOn(slotifyDynCopyAndroid)
+    dependsOn(slotifyWaveCopyAndroid)
 }
 
 // Convenience: copy the debug APK to `slotify.apk` at the repo root so
@@ -249,7 +289,7 @@ tasks.register("slotifyApk") {
 // Fails packageDebug if a required .so is missing, wrong machine, or not 16 KB-aligned.
 val verifyAndroidNatives = tasks.register("verifyAndroidNatives") {
     group = "verification"
-    description = "Assert jnidispatch + slotify_engine + slotify_dynamic_processor per ABI (ELF + 16KB)"
+    description = "Assert jnidispatch + slotify_engine + dynamic_processor + waveform per ABI (ELF + 16KB)"
     val apkProvider = layout.buildDirectory.file("outputs/apk/debug/androidApp-debug.apk")
     inputs.file(apkProvider)
     doLast {
@@ -259,9 +299,11 @@ val verifyAndroidNatives = tasks.register("verifyAndroidNatives") {
             "lib/arm64-v8a/libjnidispatch.so" to 0xb7,      // EM_AARCH64
             "lib/arm64-v8a/libslotify_engine.so" to 0xb7,
             "lib/arm64-v8a/libslotify_dynamic_processor.so" to 0xb7,
+            "lib/arm64-v8a/libslotify_waveform.so" to 0xb7,
             "lib/x86_64/libjnidispatch.so" to 0x3e,         // EM_X86_64
             "lib/x86_64/libslotify_engine.so" to 0x3e,
             "lib/x86_64/libslotify_dynamic_processor.so" to 0x3e,
+            "lib/x86_64/libslotify_waveform.so" to 0x3e,
         )
         ZipFile(apk).use { zip ->
             val entries = zip.entries().asSequence().map { it.name }.toSet()

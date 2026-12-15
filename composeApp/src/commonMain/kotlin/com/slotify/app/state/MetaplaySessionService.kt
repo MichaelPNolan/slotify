@@ -269,7 +269,14 @@ class MetaplaySessionService(
         val need = host.upNextMinTracks - (queue.lastIndex - queueIndex)
         if (need <= 0) return
         val item = manager.find(manager.activeId.value ?: return) ?: return
+        // Seed track is already live — mark it off **before** any refill pick so
+        // Up Next #2 can never be the song that already started (user 2026-12-15).
+        val livePath = queue.getOrNull(queueIndex)?.path.orEmpty()
+        if (livePath.isNotEmpty()) {
+            playback.playedKeysValue = playback.playedKeysValue + livePath
+        }
         val queuedPaths = queue.mapTo(HashSet()) { it.path }
+        if (livePath.isNotEmpty()) queuedPaths += livePath
         var refill = manager.refill(
             item = item,
             count = need,
@@ -277,7 +284,13 @@ class MetaplaySessionService(
             queuedPaths = queuedPaths,
         )
         if (refill.clearPlayedPaths.isNotEmpty()) {
-            playback.playedKeysValue = playback.playedKeysValue - refill.clearPlayedPaths
+            // Wrap may recycle finished paths — never unmark the live seed.
+            val clear = if (livePath.isNotEmpty()) {
+                refill.clearPlayedPaths - livePath
+            } else {
+                refill.clearPlayedPaths
+            }
+            playback.playedKeysValue = playback.playedKeysValue - clear
             refill = manager.refill(
                 item = item,
                 count = need,
@@ -286,7 +299,9 @@ class MetaplaySessionService(
             )
         }
         if (refill.tracks.isEmpty()) return
-        queue = queue + refill.tracks.map { playback.entryForLibraryTrackPublic(it) }
+        val picks = refill.tracks.filter { it.filePath != livePath }
+        if (picks.isEmpty()) return
+        queue = queue + picks.map { playback.entryForLibraryTrackPublic(it) }
         publishQueue()
         runCatching { scope.launch { host.recomputeSessionLoudnessMean() } }
         manager.kickLoudness(scope, host.metaplayLoudnessHost)

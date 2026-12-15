@@ -21,6 +21,13 @@ data class WaveformData(
     val barCount: Int get() = bars.size
 }
 
+/** Seek-bar analysis engine: shared Kotlin FFT (default) or `slotify-waveform` Rust. */
+const val WAVEFORM_ENGINE_KOTLIN = "KOTLIN"
+const val WAVEFORM_ENGINE_RUST = "RUST"
+
+fun usesRustWaveform(engine: String): Boolean =
+    engine.equals(WAVEFORM_ENGINE_RUST, ignoreCase = true)
+
 /** How many bars to render for a typical phone/desktop seek bar. */
 const val WAVEFORM_BARS = 240
 

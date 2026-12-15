@@ -14,6 +14,7 @@ import java.io.RandomAccessFile
 actual fun analyseFileWaveform(
     path: String,
     barCount: Int,
+    useRust: Boolean,
 ): WaveformData? = runCatching {
     if (Build.VERSION.SDK_INT < 21) return null
     val src = File(path)
@@ -46,8 +47,15 @@ actual fun analyseFileWaveform(
         } else {
             0L
         }
+        // Keep PCM for the RAM cache (Android) before building bars.
+        com.slotify.app.waveform.WaveformRamCache.put(path, samples, sampleRate)
         // buildWaveform already min–max + parabolic shapes peaks for display.
-        buildWaveform(samples, sampleRate, durationMs, barCount)
+        if (useRust) {
+            WaveformRust.build(samples, sampleRate, durationMs, barCount)
+                ?: buildWaveform(samples, sampleRate, durationMs, barCount)
+        } else {
+            buildWaveform(samples, sampleRate, durationMs, barCount)
+        }
     } finally {
         pcm.delete()
     }

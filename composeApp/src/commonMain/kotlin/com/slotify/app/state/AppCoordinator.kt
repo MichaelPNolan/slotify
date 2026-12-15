@@ -80,6 +80,8 @@ import com.slotify.app.loudness.recommendedBoostDb
 import com.slotify.app.loudness.supportsLoudnessBalance
 import com.slotify.app.loudness.notifyDynamicsEngine
 import com.slotify.app.waveform.analyseFileWaveform
+import com.slotify.app.waveform.usesRustWaveform
+import com.slotify.app.waveform.WaveformRamCache
 import com.slotify.app.waveform.appWaveformStore
 import com.slotify.app.match.Matcher
 import com.slotify.app.model.AppPlaylist
@@ -898,8 +900,9 @@ class AppCoordinator(
             _waveformData.value = cached
             return
         }
+        val useRust = usesRustWaveform(_settings.value.waveformEngine)
         waveformJob = scope.launch(Dispatchers.Default) {
-            val data = analyseFileWaveform(path) ?: return@launch
+            val data = analyseFileWaveform(path, useRust = useRust) ?: return@launch
             withContext(Dispatchers.IO) {
                 runCatching { waveformStore.put(path, data) }
             }
@@ -907,6 +910,34 @@ class AppCoordinator(
                 _waveformData.value = data
             }
         }
+    }
+
+    /**
+     * Pre-build seek-bar graphs for the next [limit] Up Next tracks so the
+     * next track draws immediately. Android: [WaveformRamCache] holds PCM
+     * (byte-capped LRU) for analysis; purge on track end. Linux: OS page cache.
+     */
+    private var waveLookaheadJob: Job? = null
+
+    fun kickWaveformLookahead(limit: Int = 10) {
+        if (waveLookaheadJob?.isActive == true) return
+        waveLookaheadJob = scope.launch(Dispatchers.Default) {
+            val paths = playback.upcomingPaths(limit)
+            val useRust = usesRustWaveform(_settings.value.waveformEngine)
+            for (p in paths) {
+                if (waveformStore.get(p) != null) continue
+                val data = analyseFileWaveform(p, useRust = useRust) ?: continue
+                withContext(Dispatchers.IO) {
+                    runCatching { waveformStore.put(p, data) }
+                }
+            }
+        }
+    }
+
+    /** Drop pinned PCM for [path] after playback ends (Android RAM). */
+    fun purgeWaveformRam(path: String?) {
+        if (path.isNullOrBlank()) return
+        WaveformRamCache.remove(path)
     }
 
     /** True when [path] sits inside the Slotify-managed folder (or a subdir). */
@@ -1312,6 +1343,9 @@ private val metaplayManager: MetaplaylistManager by lazy {
                         failureService.resetFailureStreak()
                         val snap = player.snapshot.value
                         val np = _nowPlaying.value
+                        // PCM for this track is done — free Android RAM (page cache
+                        // handles Linux). Graph stays in WaveformStore.
+                        purgeWaveformRam(snap.currentPath ?: np?.path)
                         // Stale completion: we already left this file (double-fire
                         // or late callback after the next load) — do not advance again.
                         val leftFile = np != null && snap.currentPath != null &&
@@ -1463,6 +1497,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 .collect { path ->
                     reloadCoverArt(path)
                     ensureWaveform(path)
+                    kickWaveformLookahead()
                 }
         }
         // Heavy JSON (library / playlists / pins) loads after the first frame
@@ -1494,6 +1529,21 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 // Fold historical remote/panel keys into canonical path keys
                 // (one durable row per matched file; old keys deleted).
                 upgradeMetadataKeysNow()
+
+                // P1 pre-warm: first paint stays free; group/browse + path memo
+                // fill off Main/Default so Library tab opens warm.
+                scope.launch {
+                    delay(150)
+                    val lib = _library.value
+                    if (lib.isNotEmpty()) {
+                        val base = lib.distinctBy { it.filePath }
+                        // Canonical artist seed + browse groups off the UI thread.
+                        runCatching { seedCanonicalArtistsAsync(base) }
+                        runCatching {
+                            rebuildBrowse(base, metadataRevision.value, browseArtRevision.value)
+                        }
+                    }
+                }
 
                 // First run with no index: scan. Music-dir playlists: rematch off the UI thread.
                 if (!hadIndex && _settings.value.libraryRoots.isNotEmpty()) {
@@ -1552,6 +1602,7 @@ private val metaplayManager: MetaplaylistManager by lazy {
         runCatching { loudnessStore.load() }
 
         quarantine = Quarantine(quarantined)
+        com.slotify.app.library.PathMemo.clear()
         _library.value = library
         _playlists.value = playlists
         metaplayManager.load(metaplays)
@@ -3005,6 +3056,14 @@ private val metaplayManager: MetaplaylistManager by lazy {
                             timeBudgetMs = 4_000L,
                         )
                     }
+                }
+
+                // Graphs stay for the whole session (instant Up Next seek bars);
+                // purge from SQL only at shutdown so the next launch starts clean.
+                _shutdownMessage.value = "Clearing waveform cache…"
+                withContext(Dispatchers.IO) {
+                    runCatching { waveformStore.clearAll() }
+                    runCatching { WaveformRamCache.clear() }
                 }
 
                 withContext(Dispatchers.Default) {

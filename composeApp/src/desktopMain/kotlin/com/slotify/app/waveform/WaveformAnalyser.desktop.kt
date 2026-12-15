@@ -10,6 +10,7 @@ import java.util.concurrent.TimeUnit
 actual fun analyseFileWaveform(
     path: String,
     barCount: Int,
+    useRust: Boolean,
 ): WaveformData? = runCatching {
     val src = File(path)
     if (!src.isFile || src.length() == 0L) return null
@@ -42,7 +43,12 @@ actual fun analyseFileWaveform(
         val samples = readF32Mono(pcm) ?: return null
         val durationMs = (samples.size * 1000L) / sampleRate
         // buildWaveform already min–max + parabolic shapes peaks for display.
-        buildWaveform(samples, sampleRate, durationMs, barCount)
+        if (useRust) {
+            WaveformRust.build(samples, sampleRate, durationMs, barCount)
+                ?: buildWaveform(samples, sampleRate, durationMs, barCount)
+        } else {
+            buildWaveform(samples, sampleRate, durationMs, barCount)
+        }
     } finally {
         pcm.delete()
     }

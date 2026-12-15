@@ -638,11 +638,15 @@ class MusicMetaService(
         add("wikipedia")
     }
 
-    /** Photo sources in priority order (Last.fm only when a key is set). */
+    /**
+     * Photo sources in priority order (Last.fm only when a key is set).
+     * **Wikidata first** for a missing photo — P18 often has a real portrait
+     * when the Wikipedia summary is a group/scene shot (user 2026-12-15).
+     */
     fun photoSourceOrder(): List<String> = buildList {
+        add("wikidata")
         if (lastfmApiKey().isNotBlank()) add("lastfm")
         add("wikipedia")
-        add("wikidata")
         add("deezer")
     }
 
@@ -695,6 +699,8 @@ class MusicMetaService(
                             bio = b
                             bioSource = "lastfm"
                             if (photo.isNullOrBlank()) {
+                                // Only accept usable images — a non-blank Last.fm
+                                // placeholder must not block Wikipedia later.
                                 lf.first?.takeIf { it.isNotBlank() }?.let {
                                     photo = it
                                     photoSource = "lastfm"
@@ -731,13 +737,12 @@ class MusicMetaService(
         // Photo-only pass (Find photo / no bio work): Wikipedia first so a
         // Last.fm key cannot short-circuit before the wiki portrait runs.
         val photoOnly = bioSourceOrder().all { it in skipBioSources }
-        val photoOrder = if (photoOnly) {
-            photoSourceOrder().sortedBy { if (it == "wikipedia") 0 else 1 }
-        } else {
-            photoSourceOrder()
-        }
+        // Missing-photo / Find Photo: Wikidata first (then the rest of order).
+        val photoOrder = photoSourceOrder()
         for (src in photoOrder) {
             if (src in skipPhotoSources || src in photoTried) continue
+            // Stop only when we already hold a **usable** image. A non-blank
+            // but unusable URL must not block Wikipedia/Wikidata/Deezer.
             if (!photo.isNullOrBlank()) break
             photoTried += src
             onProgress("photo: $src")
@@ -745,29 +750,33 @@ class MusicMetaService(
                 when (src) {
                     "lastfm" -> {
                         if (lastfmApiKey().isNotBlank()) {
-                            browse.lastFmArtist(trimmed)?.first?.takeIf { it.isNotBlank() }?.let {
-                                photo = it
-                                photoSource = "lastfm"
-                            }
+                            browse.lastFmArtist(trimmed)?.first
+                                ?.takeIf { it.isNotBlank() }?.let {
+                                    photo = it
+                                    photoSource = "lastfm"
+                                }
                         }
                     }
                     "wikipedia" -> {
-                        browse.wikipediaPage(trimmed, priority)?.photo?.takeIf { it.isNotBlank() }?.let {
-                            photo = it
-                            photoSource = "wikipedia"
-                        }
+                        browse.wikipediaPage(trimmed, priority)?.photo
+                            ?.takeIf { it.isNotBlank() }?.let {
+                                photo = it
+                                photoSource = "wikipedia"
+                            }
                     }
                     "wikidata" -> {
-                        browse.wikidataPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
-                            photo = it
-                            photoSource = "wikidata"
-                        }
+                        browse.wikidataPhoto(trimmed)
+                            ?.takeIf { it.isNotBlank() }?.let {
+                                photo = it
+                                photoSource = "wikidata"
+                            }
                     }
                     "deezer" -> {
-                        browse.deezerPhoto(trimmed)?.takeIf { it.isNotBlank() }?.let {
-                            photo = it
-                            photoSource = "deezer"
-                        }
+                        browse.deezerPhoto(trimmed)
+                            ?.takeIf { it.isNotBlank() }?.let {
+                                photo = it
+                                photoSource = "deezer"
+                            }
                     }
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -780,7 +789,7 @@ class MusicMetaService(
         }
 
         ArtistLookup(
-            photoUrl = photo,
+            photoUrl = photo?.takeIf { it.isNotBlank() },
             photoSource = photoSource,
             bio = bio?.takeIf { it.isNotBlank() },
             bioSource = bioSource,

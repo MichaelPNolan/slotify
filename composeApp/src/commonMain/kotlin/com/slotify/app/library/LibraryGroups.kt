@@ -31,7 +31,11 @@ const val UNKNOWN_ARTIST = "Unknown artist"
  * **one file to exactly one album** in the artist view.
  */
 fun LocalTrack.fileIdentity(): String =
-    resolveSymlinkTarget(filePath).ifBlank { filePath }
+    PathMemo.resolveSymlinkTarget(filePath).ifBlank { filePath}
+
+/** One-time identity dedupe for a library snapshot (call once per rebuild). */
+fun dedupeByIdentity(tracks: List<LocalTrack>): List<LocalTrack> =
+    tracks.distinctBy { it.fileIdentity() }
 
 /**
  * Expand multi-artist rows so a collab appears under **each** credit
@@ -59,8 +63,13 @@ fun expandArtistCredits(tracks: List<LocalTrack>): List<LocalTrack> =
  * (then the one with more capitals). Sort A→Z with Unknown last; tracks keep
  * track-number order when present, else title. Pure — no I/O.
  */
-fun groupLibraryByArtist(tracks: List<LocalTrack>): List<ArtistGroup> {
-    val expanded = expandArtistCredits(tracks.distinctBy { it.fileIdentity() })
+fun groupLibraryByArtist(
+    tracks: List<LocalTrack>,
+    /** Skip when caller already ran [dedupeByIdentity] on this list. */
+    dedupe: Boolean = true,
+): List<ArtistGroup> {
+    val source = if (dedupe) dedupeByIdentity(tracks) else tracks
+    val expanded = expandArtistCredits(source)
     // Group by lowercase — capitalization variants are one artist.
     val byArtist = expanded.groupBy { it.displayArtist.trim().lowercase() }
     return byArtist
@@ -161,11 +170,17 @@ fun LocalTrack.needsTagWrite(): Boolean {
 
 // ── Hierarchical folder browser ──
 
+/** Direct child folder with precomputed track count (no per-row FS walk). */
+data class SubdirEntry(
+    val path: String,
+    val trackCount: Int,
+)
+
 /** One level of a filesystem-style browse: child folders + files here. */
 data class DirectoryBrowse(
     val path: String,
-    /** Direct child folders that (transitively) contain tracks. */
-    val subdirs: List<String>,
+    /** Direct child folders that (transitively) contain tracks + counts. */
+    val subdirs: List<SubdirEntry>,
     /** Tracks whose parent directory is exactly [path]. */
     val files: List<LocalTrack>,
 ) {
@@ -183,11 +198,7 @@ private fun normalizeDir(path: String): String =
 fun canonicalDir(path: String): String {
     val n = normalizeDir(path)
     if (n.isEmpty()) return ""
-    return try {
-        java.io.File(n).canonicalPath.replace('\\', '/').trimEnd('/')
-    } catch (_: Exception) {
-        n
-    }
+    return PathMemo.canonicalDir(n)
 }
 
 /** True when [path] is [root] or lives under it (symlink-aware). */
@@ -265,10 +276,28 @@ fun browseDirectory(
     fsChildren: List<String> = emptyList(),
 ): DirectoryBrowse {
     val cur = normalizeDir(current)
+    // One identity dedupe for the whole level — childDirectories /
+    // filesInDirectory / counts all share this list (no per-row re-walk).
+    val deduped = dedupeByIdentity(tracks)
+    val paths = childDirectories(deduped, cur, fsChildren)
+    // Precompute counts once: each track’s canonical dir vs each subdir prefix.
+    val trackDirs = ArrayList<String>(deduped.size)
+    for (t in deduped) {
+        trackDirs.add(canonicalDir(trackDirectory(t)))
+    }
+    val subdirs = paths.map { sp ->
+        val spc = canonicalDir(sp)
+        val prefix = "$spc/"
+        var n = 0
+        for (d in trackDirs) {
+            if (d == spc || d.startsWith(prefix)) n++
+        }
+        SubdirEntry(sp, n)
+    }
     return DirectoryBrowse(
         path = cur,
-        subdirs = childDirectories(tracks, cur, fsChildren),
-        files = filesInDirectory(tracks, cur),
+        subdirs = subdirs,
+        files = filesInDirectory(deduped, cur),
     )
 }
 

@@ -130,15 +130,6 @@ fun sanitizeSlotifyBaseName(raw: String): String {
  * otherwise return [path] unchanged. Used so the playlist UI can show the
  * original library source even when the match points at a Slotify link.
  */
-fun resolveSymlinkTarget(path: String): String = try {
-    val p = java.nio.file.Paths.get(path)
-    if (java.nio.file.Files.isSymbolicLink(p)) {
-        val link = java.nio.file.Files.readSymbolicLink(p)
-        val abs = if (link.isAbsolute) link else p.parent?.resolve(link) ?: link
-        abs.normalize().toString()
-    } else {
-        path
-    }
-} catch (_: Exception) {
-    path
-}
+fun resolveSymlinkTarget(path: String): String =
+    // Bounded cache — scroll/group used to hit readSymbolicLink per row.
+    com.slotify.app.library.PathMemo.resolveSymlinkTarget(path)

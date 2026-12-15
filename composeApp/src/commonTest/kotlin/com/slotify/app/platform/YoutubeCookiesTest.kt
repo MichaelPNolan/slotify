@@ -56,6 +56,29 @@ class YoutubeCookiesTest {
     }
 
     @Test
+    fun detectsPageReloadPlayabilityFailure() {
+        assertTrue(
+            isYoutubePageReloadFailure(
+                "DownloadError: ERROR: [youtube] abc: The page needs to be reloaded.",
+            ),
+        )
+        assertTrue(isYoutubePageReloadFailure("The page needs to be reloaded: Download error"))
+        assertFalse(isYoutubePageReloadFailure("Requested format is not available"))
+        assertFalse(isYoutubePageReloadFailure(""))
+    }
+
+    @Test
+    fun pageReloadMessageMentionsRetryAndCookiesSettings() {
+        val without = youtubePageReloadMessage(hasCookies = false)
+        assertTrue(without.contains("reloaded", ignoreCase = true))
+        assertTrue(without.contains("Settings"))
+        assertTrue(without.contains("cookies.txt", ignoreCase = true))
+        val with = youtubePageReloadMessage(hasCookies = true)
+        assertTrue(with.contains("cookies.txt", ignoreCase = true))
+        assertFalse(with.contains("/secrets/"))
+    }
+
+    @Test
     fun statusLabelNeverIncludesPathOrContents() {
         // Without a configured file (desktop CI / clean env), label is fixed.
         val label = youtubeCookiesStatusLabel()

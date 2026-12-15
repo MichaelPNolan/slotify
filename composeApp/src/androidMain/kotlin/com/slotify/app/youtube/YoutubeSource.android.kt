@@ -211,6 +211,9 @@ object ChaquopyYoutubeSource : YoutubeSource {
         if (com.slotify.app.platform.isYoutubeAuthFailure(safeChain)) {
             return com.slotify.app.platform.youtubeAuthFailureMessage(hasCookies)
         }
+        if (com.slotify.app.platform.isYoutubePageReloadFailure(safeChain)) {
+            return com.slotify.app.platform.youtubePageReloadMessage(hasCookies)
+        }
         // Keep HTTP status visible — YouTube 403 is the common Android case.
         val http = Regex("""HTTP Error \d+""").find(safeChain)?.value
         return when {
@@ -601,18 +604,25 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None):
 
     # YouTube media URLs 403 without matching player-client / UA on some
     # networks. Try known-good client sets before giving up (no re-encode).
+    # tv_downgraded first: recent YouTube “The page needs to be reloaded”
+    # UNPLAYABLE responses clear on that client (yt-dlp #17389).
     client_attempts = [
+        ["tv_downgraded", "tv"],
         ["android", "web"],
         ["ios", "tv"],
         ["web_safari", "mweb"],
-        [],  # yt-dlp default
+        [],  # yt-dlp default (desktop parity — often works when forced clients fail)
     ]
+    # Preferred audio → any audio → any stream (video remuxed away later).
+    # A "format not available" error must walk this list, not abort.
     format_attempts = [
         "251/140/bestaudio/best",
         "bestaudio/best",
+        "best",
     ]
     last_err = None
     auth_failed = False
+    page_reload = False
     for clients in client_attempts:
         for fmt in format_attempts:
             opts = {
@@ -664,18 +674,35 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None):
                 if ("Sign in to confirm" in msg) or ("not a bot" in msg) or ("Use --cookies" in msg):
                     auth_failed = True
                     break
-                # Only retry on auth/URL rejection — not on missing-file bugs.
-                if "403" not in msg and "401" not in msg and "Forbidden" not in msg:
-                    if "HTTP Error" not in msg:
-                        raise
-                continue
+                # Walk remaining format/client combos — never abort on first miss.
+                # - format unavailable → next selector
+                # - “page needs to be reloaded” → next player_client (incl. default)
+                # - HTTP 403/401 → next client set
+                low = msg.lower()
+                if ("requested format is not available" in low) or \
+                   ("requested format not available" in low) or \
+                   ("no video formats found" in low):
+                    continue
+                if "page needs to be reloaded" in low:
+                    page_reload = True
+                    continue
+                if "403" in msg or "401" in msg or "Forbidden" in msg or "HTTP Error" in msg:
+                    continue
+                # Unexpected bug — do not mask with more retries.
+                raise
         if last_err is None or auth_failed:
             break
     if auth_failed:
         # Message text is enough for Kotlin isYoutubeAuthFailure — no cookie path.
         raise RuntimeError("Sign in to confirm you're not a bot. Use --cookies for the authentication.")
     if last_err is not None:
-        raise RuntimeError("HTTP download failed after client retries: %s" % last_err)
+        if page_reload:
+            raise RuntimeError(
+                "The page needs to be reloaded: Download error — "
+                "YouTube rejected every player client. Retry; if it persists, "
+                "import cookies.txt in Settings."
+            )
+        raise RuntimeError("yt-dlp download failed: %s" % last_err)
 
     pattern = os.path.join(out_dir, base_name + ".*")
     matches = [
