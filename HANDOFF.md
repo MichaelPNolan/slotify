@@ -1,6 +1,6 @@
 # Slotify — development handoff
 
-**Branch:** `0.6.2` · **VERSION:** `0.6.2` · Remote: `https://github.com/MichaelPNolan/slotify.git`  
+**Branch:** `0.6.3` · **VERSION:** `0.6.3` · Remote: `https://github.com/MichaelPNolan/slotify.git`  
 Older lines and full history live in git / portable `memory/` — not here. Push is the user’s job.
 
 **Portable memory (workstation move):** commit-updated tree is **`memory/`** in-repo (see `memory/README.md`). Snapshot **2026-12-14** on `0.6.2` — VLC attach, Rust DSP, Wikipedia bio, JSON→SQL cutover spillover. After `git pull` on another machine, copy **before the first session**:
@@ -46,10 +46,11 @@ Rebuild the APK after any pull — an old APK is stale.
 
 Obsolete planning docs removed 2026-12-14: `plans/2026-11-27-loudness-balance.md`, `specs/2026-12-12-modular-rust-sqlite-redesign.md`.
 
-## Recent commits (`0.6.2`)
+## Recent commits (`0.6.3`)
 
 | Commit | What |
 |--------|------|
+| `5b41d40` | ExoPlayer EOS `Completed` (radio stuck after track 1); Wikipedia review: word-boundary score, localBest bio, suffix cap, photo normalize/skip-spider, Wikidata P106 gate, transient HTTP ≠ not-found. |
 | _(this commit)_ | **Portable `memory/` snapshot + HANDOFF restore** for the other workstation (2026-12-14, branch 0.6.2). Mirror live `MEMORY*.md` onto both project ids (`38612d39` + `112c93e6`); `memory/README.md` + this header document the copy-back. |
 | `58f2212` | **DSP RT/mono-stereo + Wikipedia bio.** i16 stack scratch; `try_lock` global plan; atomic GR; mono/stereo only (`sdp_create`/VLC `Open` reject ch>2); envelope attack `max` / release `min`; Wikipedia `ProviderFetch.artistBio` + no photo-only bio wipe + per-source isolation. |
 | `45cf6fa` | **Rust dynamics engine** (`slotify-dynamic-processor`) + VLC `slotify_dynamics` filter. Attach: `NativeDiscovery()` **before** `VLC_PLUGIN_PATH` + `libvlc_new` (order is load-bearing). Open accepts aout format (`i_cat` unused). GR meter 12dB + atomic snapshot. Envelope attack `max` / release `min`. Quit `exitProcess(0)`. |
