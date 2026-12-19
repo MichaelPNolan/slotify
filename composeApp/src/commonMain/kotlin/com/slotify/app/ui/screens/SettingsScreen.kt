@@ -548,7 +548,7 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
     // Seek-bar waveform analysis engine (shared Kotlin FFT vs Rust port).
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(
-            text = "Rust waveform (experimental)",
+            text = "Use Rust to draw seek audio graph",
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.weight(1f),
         )
@@ -567,15 +567,6 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
             },
         )
     }
-    Text(
-        text = if (usesRustWaveform(settings.waveformEngine)) {
-            "Rust: same peaks + dominant-frequency bars via libslotify_waveform."
-        } else {
-            "Kotlin: shared FFT on the seek bar (default)."
-        },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
 
     // Optional Rust dynamics — desktop VLC filter / Android ExoPlayer+Rust host.
     // Default PLATFORM stays available as fallback on both platforms.
@@ -619,16 +610,12 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
     // Android backend diagnostics (Platform DynamicsProcessing or ExoPlayer+Rust).
     if (usesAndroidDynamicsEngine()) {
         HorizontalDivider()
-        SectionTitle("Dynamics engine (Android)")
-        Text(
-            text = if (usesRustDynamics(settings.dynamicsEngine)) {
-                "Optional mode: Media3 ExoPlayer + custom AudioProcessor → Rust DSP."
-            } else {
-                "Default: built-in Android DynamicsProcessing (boost + limiter)."
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
+        val dynamicsMode = when {
+            !settings.loudnessBalance -> "Off"
+            usesRustDynamics(settings.dynamicsEngine) -> "Custom Rust plugin"
+            else -> "Built in android player"
+        }
+        SectionTitle("Dynamics Status ($dynamicsMode)")
         val dynStatus by state.dynamicsStatus.collectAsState()
         Text(
             text = dynStatus,

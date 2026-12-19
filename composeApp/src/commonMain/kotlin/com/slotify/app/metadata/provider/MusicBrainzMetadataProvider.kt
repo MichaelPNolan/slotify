@@ -91,6 +91,6 @@ class MusicBrainzMetadataProvider(
     companion object {
         const val BASE = "https://musicbrainz.org"
         const val USER_AGENT =
-            "Slotify/0.6.4 (local music player; metadata speed-tuned; contact via app settings)"
+            "Slotify/0.6.5 (local music player; metadata speed-tuned; contact via app settings)"
     }
 }
