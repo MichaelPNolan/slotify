@@ -520,7 +520,7 @@ class WikipediaMetadataProvider(
         const val BASE = "https://en.wikipedia.org"
         const val COMMONS_BASE = "https://commons.wikimedia.org"
         const val WIKIDATA_BASE = "https://www.wikidata.org"
-        const val USER_AGENT = "Slotify/0.6.3 (local music player; metadata)"
+        const val USER_AGENT = "Slotify/0.6.4 (local music player; metadata)"
         const val MIN_IMAGE_WIDTH = 100
 
         /** Wikidata host — separate from [WikipediaHostLimiter]. */

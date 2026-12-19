@@ -17,7 +17,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0"
+        versionName = "0.6.4"
 
         // yt-dlp-android + ffmpeg-kit ship arm64-v8a and x86_64 only (no 32-bit).
         ndk {

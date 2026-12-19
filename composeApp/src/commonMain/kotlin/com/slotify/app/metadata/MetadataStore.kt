@@ -195,6 +195,8 @@ class MetadataStore(
     private val now: () -> Long,
 ) {
     private val json = AppJson
+    private val cacheLock = Any()
+    private val cache = HashMap<String, TrackMetadata?>()
 
     private val _revision = MutableStateFlow(0)
     /** Bumped on every write so UI can re-read after analysis/import. */
@@ -206,10 +208,19 @@ class MetadataStore(
         _revision.value = _revision.value + 1
     }
 
-    fun get(trackKey: String): TrackMetadata? = runCatching {
-        val payload = db().getTrackMetadataJson(trackKey) ?: return null
-        json.decodeFromString<TrackMetadata>(payload)
-    }.getOrNull()
+    fun get(trackKey: String): TrackMetadata? {
+        synchronized(cacheLock) {
+            if (cache.containsKey(trackKey)) return cache[trackKey]
+        }
+        val loaded = runCatching {
+            val payload = db().getTrackMetadataJson(trackKey) ?: return@runCatching null
+            json.decodeFromString<TrackMetadata>(payload)
+        }.getOrNull()
+        synchronized(cacheLock) {
+            cache[trackKey] = loaded
+        }
+        return loaded
+    }
 
     /**
      * Library index row for an absolute audio path (`local_tracks`).
@@ -250,6 +261,7 @@ class MetadataStore(
 
     /** Remove one key; true if it existed. */
     fun delete(trackKey: String): Boolean {
+        synchronized(cacheLock) { cache.remove(trackKey) }
         val removed = runCatching { db().deleteTrackMetadata(trackKey) }.getOrDefault(false)
         if (removed) _revision.value = _revision.value + 1
         return removed
@@ -301,6 +313,13 @@ class MetadataStore(
                 -1L
             }
         }.getOrDefault(-1L)
+        synchronized(cacheLock) {
+            if (outboxId >= 0) {
+                cache[stored.trackKey] = stored
+            } else {
+                cache.remove(stored.trackKey)
+            }
+        }
         _revision.value = _revision.value + 1
         return stored to outboxId
     }
@@ -311,6 +330,7 @@ class MetadataStore(
     }.getOrDefault(emptyList())
 
     fun clear() {
+        synchronized(cacheLock) { cache.clear() }
         runCatching {
             val handle = db()
             for (m in allEntries()) {

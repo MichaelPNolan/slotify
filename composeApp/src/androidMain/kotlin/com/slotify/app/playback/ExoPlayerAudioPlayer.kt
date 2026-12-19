@@ -121,6 +121,12 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                 .build()
             player.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
+                    dynLog(
+                        "STATE=${stateName(state)}($state) pwr=${player.playWhenReady} " +
+                            "isPlaying=${player.isPlaying} supp=${player.playbackSuppressionReason} " +
+                            "pos=${player.currentPosition} dur=${player.duration} " +
+                            "path=${loadPath?.let { File(it).name }}",
+                    )
                     when (state) {
                         Player.STATE_ENDED -> {
                             stopPositionPolling()
@@ -148,16 +154,51 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                             dynLog(
                                 "READY path=${loadPath?.let { File(it).name }} " +
                                     "boost=$pendingBoostDb limiter=$pendingLimiter " +
-                                    "thr=$pendingThresholdDb",
+                                    "thr=$pendingThresholdDb pwr=${player.playWhenReady} " +
+                                    "isPlaying=${player.isPlaying} pos=${player.currentPosition} dur=$dur",
                             )
                         }
                     }
                 }
 
+                override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                    Log.i(
+                        DYN_TAG,
+                        "PWR=$playWhenReady reason=$reason state=${stateName(player.playbackState)} " +
+                            "isPlaying=${player.isPlaying} supp=${player.playbackSuppressionReason} " +
+                            "pos=${player.currentPosition} dur=${player.duration}",
+                    )
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    Log.i(
+                        DYN_TAG,
+                        "IS_PLAYING=$isPlaying pwr=${player.playWhenReady} " +
+                            "state=${stateName(player.playbackState)} " +
+                            "supp=${player.playbackSuppressionReason} " +
+                            "pos=${player.currentPosition} dur=${player.duration}",
+                    )
+                }
+
+                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+                    Log.i(
+                        DYN_TAG,
+                        "SUPPRESSION=$playbackSuppressionReason pwr=${player.playWhenReady} " +
+                            "state=${stateName(player.playbackState)} isPlaying=${player.isPlaying}",
+                    )
+                }
+
+                override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                    Log.i(DYN_TAG, "AUDIO_SESSION id=$audioSessionId")
+                }
+
                 override fun onPlayerError(error: PlaybackException) {
                     stopPositionPolling()
                     val message = error.message ?: "Playback failed"
-                    dynLog("ERROR $message")
+                    dynLog(
+                        "ERROR code=${error.errorCodeName} msg=$message " +
+                            "cause=${error.cause?.javaClass?.simpleName}:${error.cause?.message}",
+                    )
                     _snapshot.value = _snapshot.value.copy(isPlaying = false, error = message)
                     _events.tryEmit(PlayerEvent.Failed(message, loadPath))
                 }
@@ -189,6 +230,7 @@ class ExoPlayerAudioPlayer : AudioPlayer {
             _events.tryEmit(PlayerEvent.Failed("ExoPlayer unavailable", path))
             return
         }
+        Log.i(DYN_TAG, "LOAD path=${File(path).name} startPaused=$startPaused")
         _snapshot.value = PlayerSnapshot(currentPath = path, isPlaying = pendingPlay)
         val media = when {
             path.startsWith("content://") || path.startsWith("file://") ->
@@ -205,6 +247,12 @@ class ExoPlayerAudioPlayer : AudioPlayer {
             } else {
                 player.playWhenReady = false
             }
+            Log.i(
+                DYN_TAG,
+                "LOAD_SUBMITTED state=${stateName(player.playbackState)} " +
+                    "pwr=${player.playWhenReady} isPlaying=${player.isPlaying} " +
+                    "pos=${player.currentPosition} dur=${player.duration}",
+            )
         }.onFailure { e ->
             val message = e.message ?: "Cannot open file"
             dynLog("load FAILED: $message")
@@ -231,6 +279,11 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                     _events.tryEmit(PlayerEvent.Completed)
                     return@onPlayerThread
                 }
+                Log.i(
+                    DYN_TAG,
+                    "PLAY req state=${stateName(player.playbackState)} pwr=${player.playWhenReady} " +
+                        "isPlaying=${player.isPlaying} pos=$pos dur=$dur",
+                )
                 player.play()
                 _snapshot.value = _snapshot.value.copy(isPlaying = true)
                 startPositionPolling()
@@ -243,6 +296,11 @@ class ExoPlayerAudioPlayer : AudioPlayer {
     override fun pause() {
         pendingPlay = false
         onPlayerThread {
+            Log.i(
+                DYN_TAG,
+                "PAUSE req state=${exo?.let { stateName(it.playbackState) }} " +
+                    "pos=${exo?.currentPosition}",
+            )
             runCatching { exo?.pause() }
             _snapshot.value = _snapshot.value.copy(isPlaying = false)
             stopPositionPolling()
@@ -253,7 +311,14 @@ class ExoPlayerAudioPlayer : AudioPlayer {
         val target = positionMs.coerceAtLeast(0L)
         _snapshot.value = _snapshot.value.copy(positionMs = target)
         onPlayerThread {
-            runCatching { exo?.seekTo(target) }
+            val p = exo
+            Log.i(
+                DYN_TAG,
+                "SEEK req=$target state=${p?.let { stateName(it.playbackState) }} " +
+                    "pwr=${p?.playWhenReady} isPlaying=${p?.isPlaying} " +
+                    "pos=${p?.currentPosition} dur=${p?.duration}",
+            )
+            runCatching { p?.seekTo(target) }
         }
     }
 
@@ -315,6 +380,9 @@ class ExoPlayerAudioPlayer : AudioPlayer {
     private fun startPositionPolling() {
         if (positionJob?.isActive == true) return
         positionJob = scope.launch {
+            var lastPollKey = ""
+            var lastPos = -1L
+            var samePosTicks = 0
             while (true) {
                 val player = exo
                 if (player != null) {
@@ -322,10 +390,9 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                     val dur = player.duration
                     val state = player.playbackState
                     val playing = player.isPlaying
-                    // Custom AudioProcessor sink can miss STATE_ENDED while
-                    // position sits at EOS — that left radio stuck after track 1.
+                    val pwr = player.playWhenReady
+                    val supp = player.playbackSuppressionReason
                     val atEos = dur > 0 && pos >= dur - 250
-                    // forceEos: sink still reports playing at true EOF (processor lag).
                     val forceEos = dur > 0 && pos >= dur - 50
                     if (!endEmitted &&
                         (state == Player.STATE_ENDED || (atEos && !playing) || forceEos)
@@ -339,10 +406,21 @@ class ExoPlayerAudioPlayer : AudioPlayer {
                         _events.tryEmit(PlayerEvent.Completed)
                         dynLog(
                             "EOS path=${loadPath?.let { File(it).name }} " +
-                                "state=$state pos=$pos dur=$dur playing=$playing",
+                                "state=${stateName(state)} pos=$pos dur=$dur playing=$playing",
                         )
                         return@launch
                     }
+                    val pollKey = "$state/$pwr/$playing/$supp"
+                    if (pos == lastPos) samePosTicks++ else samePosTicks = 0
+                    if (pollKey != lastPollKey || (samePosTicks > 0 && samePosTicks % 3 == 0)) {
+                        lastPollKey = pollKey
+                        Log.i(
+                            DYN_TAG,
+                            "POLL state=${stateName(state)} pwr=$pwr playing=$playing " +
+                                "supp=$supp pos=$pos dur=$dur sameTicks=$samePosTicks",
+                        )
+                    }
+                    lastPos = pos
                     _snapshot.value = _snapshot.value.copy(
                         positionMs = pos.coerceAtLeast(0L),
                         durationMs = if (dur > 0) dur else _snapshot.value.durationMs,
@@ -391,5 +469,13 @@ class ExoPlayerAudioPlayer : AudioPlayer {
 
     companion object {
         private const val DYN_TAG = "SlotifyDyn"
+
+        private fun stateName(state: Int): String = when (state) {
+            Player.STATE_IDLE -> "IDLE"
+            Player.STATE_BUFFERING -> "BUFFERING"
+            Player.STATE_READY -> "READY"
+            Player.STATE_ENDED -> "ENDED"
+            else -> "UNKNOWN($state)"
+        }
     }
 }

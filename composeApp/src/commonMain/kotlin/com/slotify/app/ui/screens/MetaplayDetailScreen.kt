@@ -39,6 +39,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,8 @@ import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.MarkChip
 import com.slotify.app.ui.TrackInfoPanel
 import com.slotify.app.ui.playingRowCrystal
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
 import androidx.compose.material.icons.filled.Info
 
@@ -92,11 +95,19 @@ fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
     }
     val listState = rememberLazyListState()
 
-    // Rebuild when members/library/playlists/filter change (resolve is sync).
+    // Resolve off Main on member/library/playlist changes; filter is applied in-memory below.
     val libRev = library.size
     val plRev = playlists.size
-    val members = remember(metaplayId, metaplaylists, libRev, plRev, filter) {
-        state.metaplayMembersForView(metaplayId)
+    val members by produceState(
+        initialValue = emptyList<MetaplayMemberTracks>(),
+        metaplayId,
+        metaplaylists,
+        libRev,
+        plRev,
+    ) {
+        value = withContext(Dispatchers.Default) {
+            state.metaplayMembersForView(metaplayId)
+        }
     }
 
     val isActiveSession = activeMetaplayId == metaplayId
@@ -342,7 +353,7 @@ fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (members.isEmpty()) {
+                if (members.isEmpty() && mp.members.isEmpty() && mp.trackPaths.isEmpty()) {
                     item(key = "empty") {
                         Text(
                             "No members yet — use + or add tracks/artists/albums from Library.",
@@ -376,7 +387,7 @@ fun MetaplayDetailScreen(state: AppCoordinator, metaplayId: String) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         val rotation by animateFloatAsState(
-                            targetValue = if (open) 90f else 0f,
+                            targetValue = if (open) 0f else -90f,
                             label = "memberTriangle",
                         )
                         Icon(

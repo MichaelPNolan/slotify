@@ -62,24 +62,36 @@ fun PlayerBar(state: AppCoordinator) {
     val playbackMode by state.playbackMode.collectAsState()
     val activeMetaplayId by state.activeMetaplayId.collectAsState()
     val metaplaylists by state.metaplaylists.collectAsState()
+    val playlists by state.playlists.collectAsState()
     val ui by state.ui.collectAsState()
     val queueView by state.queueView.collectAsState()
     val previousDisabled by state.previousDisabled.collectAsState()
     val metaRevision by state.metadataRevision.collectAsState()
     val waveformData by state.waveformData.collectAsState()
-    val now = nowPlaying ?: return
+    val now = nowPlaying
+    val isIdle = now == null
+    val detailMetaId = ui.detailMetaplayId
+    val detailPlaylistId = ui.detailPlaylistId
+    if (isIdle && detailMetaId == null && detailPlaylistId == null) return
 
     // Fold/linear/shuffle when a MetaPlay session owns the queue **or** the
     // MetaPlay screen is open (so fold is selectable before the first Play).
     val focusedMetaplayId = activeMetaplayId
-        ?: ui.detailMetaplayId
+        ?: detailMetaId
         ?: if (ui.metaPlayOpen) metaplaylists.firstOrNull()?.id else null
     val showMetaplayMode = focusedMetaplayId != null &&
-        (activeMetaplayId != null || ui.detailMetaplayId != null || ui.metaPlayOpen)
+        (activeMetaplayId != null || detailMetaId != null || ui.metaPlayOpen)
     val activeMetaplay = remember(focusedMetaplayId, metaplaylists) {
         metaplaylists.find { it.id == focusedMetaplayId }
     }
+    val detailPlaylist = remember(detailPlaylistId, playlists) {
+        detailPlaylistId?.let { id -> playlists.find { it.id == id } }
+    }
     val metaplayMode = if (showMetaplayMode) activeMetaplay?.mode else null
+    val displayTitle = nowPlaying?.title
+        ?: detailMetaId?.let { activeMetaplay?.name }
+        ?: detailPlaylist?.name
+        ?: "Ready"
 
     var seekValue by remember { mutableStateOf<Float?>(null) }
     var showQueue by remember { mutableStateOf(false) }
@@ -144,15 +156,22 @@ fun PlayerBar(state: AppCoordinator) {
                 )
             } else {
                 Text(
-                    text = now.title,
+                    text = displayTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .weight(1f)
-                        .clickable { state.engageCurrentFollow() }
-                        .semantics { contentDescription = "Show current song in playlist or library" },
+                        .then(
+                            if (!isIdle) {
+                                Modifier
+                                    .clickable { state.engageCurrentFollow() }
+                                    .semantics { contentDescription = "Show current song in playlist or library" }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 )
             }
         }
@@ -161,7 +180,11 @@ fun PlayerBar(state: AppCoordinator) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "${now.artist} · ${formatMs(position)} / ${formatMs(duration)}",
+                text = if (now != null) {
+                    "${now.artist} · ${formatMs(position)} / ${formatMs(duration)}"
+                } else {
+                    "Ready · 0:00 / 0:00"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
@@ -242,18 +265,26 @@ fun PlayerBar(state: AppCoordinator) {
                 }
                 IconButton(
                     onClick = { state.previous() },
-                    enabled = !previousDisabled,
+                    enabled = !isIdle && !previousDisabled,
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(Icons.Default.SkipPrevious, contentDescription = "Previous")
                 }
-                FilledIconButton(onClick = { state.togglePlay() }) {
+                FilledIconButton(
+                    onClick = {
+                        if (isIdle) state.playIdleContext() else state.togglePlay()
+                    },
+                ) {
                     Icon(
                         imageVector = if (snapshot.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                         contentDescription = if (snapshot.isPlaying) "Pause" else "Play",
                     )
                 }
-                IconButton(onClick = { state.next() }, modifier = Modifier.size(40.dp)) {
+                IconButton(
+                    onClick = { state.next() },
+                    enabled = !isIdle,
+                    modifier = Modifier.size(40.dp),
+                ) {
                     Icon(Icons.Default.SkipNext, contentDescription = "Next")
                 }
                 IconButton(onClick = { showQueue = true }, modifier = Modifier.size(40.dp)) {

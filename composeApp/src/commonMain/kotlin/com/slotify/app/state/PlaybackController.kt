@@ -728,6 +728,7 @@ class PlaybackController(
      * window; the watchdog restarts this job if it dies or stalls.
      */
     private fun kickRadioLookahead() {
+        if (host.metaplayIsActive()) return
         if (!supportsLoudnessBalance()) return
         if (radioLookaheadJob?.isActive == true) return
         // IO: FFmpeg decode + loudness persist must never share Main
@@ -1432,9 +1433,12 @@ class PlaybackController(
         // markPlayed already ran above; top-ups must see this seed as taken.
         prefillUpNext(currentSourceKeys())
         host.topUpMetaplay()
-        kickRadioLookahead()
-        // MetaPlay: analyse queued ~10 for loudness after the first track loads.
-        if (host.metaplayIsActive()) host.kickMetaplayLoudness()
+        if (host.metaplayIsActive()) {
+            // MetaPlay owns its own loudness loop; don't run Radio's concurrently.
+            host.kickMetaplayLoudness()
+        } else {
+            kickRadioLookahead()
+        }
         // Keep artist-mode Up Next stocked as the playhead moves.
         if (_playbackMode.value.isArtistMode() && _activePlaylistId.value == null) {
             prefillArtistUpcoming()

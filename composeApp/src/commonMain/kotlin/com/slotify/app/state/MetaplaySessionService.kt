@@ -98,6 +98,10 @@ class MetaplaySessionService(
         host.emit("Added \"$label\" to MetaPlay \"${item.name}\"")
     }
 
+    private val topUpLock = Any()
+    private var topUpRunning = false
+    private var topUpAgain = false
+
     fun cycleMetaplayMode(metaplayId: String) {
         val next = manager.cycleMode(metaplayId) ?: return
         val active = manager.activeId.value == metaplayId
@@ -261,8 +265,37 @@ class MetaplaySessionService(
         playback.playAtPublic(0)
     }
 
-    /** Top up metaplay Up Next via [MetaplaylistManager.refill] after load. */
+    /**
+     * Top up metaplay Up Next via [MetaplaylistManager.refill] off the caller's thread.
+     * Coalesces concurrent requests so UI clicks (e.g. mode cycle) and track changes
+     * never block Main or race on queue updates.
+     */
     fun topUpMetaplay() {
+        val launchWorker = synchronized(topUpLock) {
+            topUpAgain = true
+            if (topUpRunning) {
+                false
+            } else {
+                topUpRunning = true
+                true
+            }
+        }
+        if (!launchWorker) return
+        scope.launch {
+            while (true) {
+                synchronized(topUpLock) {
+                    if (!topUpAgain) {
+                        topUpRunning = false
+                        return@launch
+                    }
+                    topUpAgain = false
+                }
+                runCatching { topUpMetaplayNow() }
+            }
+        }
+    }
+
+    private fun topUpMetaplayNow() {
         if (!manager.isActive) return
         if (playback.activePlaylistIdValue != null) return
         if (queue.isEmpty()) return

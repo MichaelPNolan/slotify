@@ -1385,11 +1385,14 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 delay(1_000)
                 // Keep queue loudness prep alive even if the job completed/cancelled
                 // quietly — Radio, playlist, **or** album/artist/library queue.
-                if (supportsLoudnessBalance() &&
-                    playback.loudnessLookaheadSessionActive() &&
-                    playback.radioLookaheadActive() != true
-                ) {
-                    playback.kickRadioLookaheadPublic()
+                if (supportsLoudnessBalance() && playback.loudnessLookaheadSessionActive()) {
+                    if (metaplayManager.isActive) {
+                        if (!metaplayManager.loudnessDraining()) {
+                            metaplaySession.kickMetaplayLoudness()
+                        }
+                    } else if (playback.radioLookaheadActive() != true) {
+                        playback.kickRadioLookaheadPublic()
+                    }
                 }
                 val snap = player.snapshot.value
                 if (snap.isPlaying || playback.intentionalPause) continue
@@ -1403,6 +1406,11 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 if (atEnd) {
                     // Completed should have advanced; give it a moment, then go next.
                     if (nowMs() - playback.playIntentAtMs < 1_200L) continue
+                    println(
+                        "[SlotifyDyn] WATCHDOG reason=atEnd pos=${snap.positionMs} " +
+                            "dur=${snap.durationMs} playing=${snap.isPlaying} " +
+                            "path=${snap.currentPath?.substringAfterLast('/')}",
+                    )
                     playback.intentionalPause = false
                     playback.playIntentAtMs = nowMs()
                     playback.lastPlayAtMs = nowMs()
@@ -1416,6 +1424,11 @@ private val metaplayManager: MetaplaylistManager by lazy {
                     // Still preparing (or prepare hung). Wait longer than the
                     // stall grace before skipping — cold files can be slow.
                     if (sinceLoad < WATCHDOG_PREPARE_MS) continue
+                    println(
+                        "[SlotifyDyn] WATCHDOG reason=prepareStuck pos=${snap.positionMs} " +
+                            "dur=${snap.durationMs} playing=${snap.isPlaying} " +
+                            "sinceLoad=$sinceLoad path=${snap.currentPath?.substringAfterLast('/')}",
+                    )
                     emit("Playback prepare stuck — skipping to next track")
                     playback.intentionalPause = false
                     playback.playIntentAtMs = nowMs()
@@ -1425,6 +1438,12 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 }
                 // Prepared but not playing and not at EOS → stalled/bad file.
                 if (sinceIntent < WATCHDOG_GRACE_MS) continue
+                println(
+                    "[SlotifyDyn] WATCHDOG reason=stalled pos=${snap.positionMs} " +
+                        "dur=${snap.durationMs} playing=${snap.isPlaying} " +
+                        "sinceIntent=$sinceIntent sinceLoad=$sinceLoad " +
+                        "path=${snap.currentPath?.substringAfterLast('/')}",
+                )
                 emit("Playback problem — skipping to next track")
                 playback.intentionalPause = false
                 playback.playIntentAtMs = nowMs()
@@ -2625,6 +2644,19 @@ private val metaplayManager: MetaplaylistManager by lazy {
     fun previous() = playback.previous()
 
     fun togglePlay() = playback.togglePlay()
+
+    /** Start the currently opened MetaPlay or playlist from an idle player bar. */
+    fun playIdleContext() {
+        val metaId = _ui.value.detailMetaplayId
+        if (metaId != null) {
+            playMetaplay(metaId)
+            return
+        }
+        val plId = _ui.value.detailPlaylistId
+        if (plId != null) {
+            playPlaylist(plId, 0)
+        }
+    }
 
     fun seekTo(positionMs: Long) = playback.seekTo(positionMs)
 
