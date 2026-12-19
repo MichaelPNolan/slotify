@@ -10,17 +10,23 @@ import com.slotify.app.model.RemoteTrack
 import com.slotify.app.model.ResolvedPlaylistTrack
 import com.slotify.app.match.Matcher
 import com.slotify.app.platform.YoutubeCookiesImport
+import com.slotify.app.platform.YoutubeCookiesSourceMode
 import com.slotify.app.platform.clearYoutubeCookies
 import com.slotify.app.platform.hasSharedMusicWriteAccess
 import com.slotify.app.platform.importYoutubeCookies
+import com.slotify.app.platform.importYoutubeCookiesText
 import com.slotify.app.platform.isYoutubeAuthFailure
 import com.slotify.app.platform.isYoutubePageReloadFailure
 import com.slotify.app.platform.pickYoutubeCookiesFile
 import com.slotify.app.platform.requestSharedMusicWriteAccess
+import com.slotify.app.platform.saveYoutubeCookiesFromBrowser
+import com.slotify.app.platform.supportsYoutubeCookiesBrowser
 import com.slotify.app.platform.youtubeAuthFailureMessage
 import com.slotify.app.platform.youtubeCookiesConfigured
+import com.slotify.app.platform.youtubeCookiesMode
 import com.slotify.app.platform.youtubeCookiesPathOrNull
 import com.slotify.app.platform.youtubeCookiesStatusLabel
+import com.slotify.app.platform.youtubeCookiesUserAgentOrNull
 import com.slotify.app.platform.youtubePageReloadMessage
 import com.slotify.app.youtube.YoutubeQuery
 import com.slotify.app.youtube.YoutubeRanking
@@ -113,7 +119,7 @@ class YoutubeFetchCoordinator(
         _cookiesStatus.value = youtubeCookiesStatusLabel()
     }
 
-    /** SAF/desktop pick → private copy. Replaces any previous cookies file. */
+    /** SAF/desktop pick → private copy. Replaces any previous cookies source. */
     fun importCookiesFromPicker() {
         scope.launch {
             val source = withContext(Dispatchers.IO) {
@@ -127,17 +133,43 @@ class YoutubeFetchCoordinator(
                 runCatching { importYoutubeCookies(source) }
                     .getOrElse { e -> YoutubeCookiesImport.Failed(e.message ?: "import failed") }
             }
-            when (result) {
-                is YoutubeCookiesImport.Ok -> {
-                    refreshCookiesStatus()
-                    emit("YouTube cookies imported (${result.byteCount} bytes) — contents hidden")
-                }
-                is YoutubeCookiesImport.Failed -> {
-                    // Do not echo file paths that might include private storage layout beyond reason.
-                    emit("YouTube cookies import failed: ${result.reason}")
-                }
-                YoutubeCookiesImport.Cancelled -> Unit
+            handleCookiesImportResult(result, "imported")
+        }
+    }
+
+    /** Paste Netscape cookies.txt text → private copy. Replaces any previous cookies source. */
+    fun importCookiesFromText(body: String) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { importYoutubeCookiesText(body) }
+                    .getOrElse { e -> YoutubeCookiesImport.Failed(e.message ?: "paste failed") }
             }
+            handleCookiesImportResult(result, "saved from pasted text")
+        }
+    }
+
+    /** Save in-app browser popup cookies + matching UA. Replaces any previously imported file. */
+    fun saveCookiesFromBrowser(netscapeBody: String, userAgent: String) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { saveYoutubeCookiesFromBrowser(netscapeBody, userAgent) }
+                    .getOrElse { e -> YoutubeCookiesImport.Failed(e.message ?: "browser save failed") }
+            }
+            handleCookiesImportResult(result, "saved from browser session")
+        }
+    }
+
+    private fun handleCookiesImportResult(result: YoutubeCookiesImport, verb: String) {
+        when (result) {
+            is YoutubeCookiesImport.Ok -> {
+                refreshCookiesStatus()
+                emit("YouTube cookies $verb (${result.byteCount} bytes) — contents hidden")
+            }
+            is YoutubeCookiesImport.Failed -> {
+                // Do not echo file paths that might include private storage layout beyond reason.
+                emit("YouTube cookies failed: ${result.reason}")
+            }
+            YoutubeCookiesImport.Cancelled -> Unit
         }
     }
 
@@ -152,6 +184,15 @@ class YoutubeFetchCoordinator(
 
     /** Absolute private path for yt-dlp `cookiefile` (null = unauthenticated). */
     fun cookiesPathForYtDlp(): String? = youtubeCookiesPathOrNull()
+
+    /** Matching browser User-Agent when BrowserSession mode is active; else null. */
+    fun cookiesUserAgentForYtDlp(): String? = youtubeCookiesUserAgentOrNull()
+
+    /** Active mutually exclusive mode (None / ImportedFile / BrowserSession). */
+    fun cookiesMode(): YoutubeCookiesSourceMode = youtubeCookiesMode()
+
+    /** True when this platform offers the in-app browser popup. */
+    fun cookiesBrowserSupported(): Boolean = supportsYoutubeCookiesBrowser()
 
     // ── Download directories & staging ──
 

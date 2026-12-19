@@ -187,6 +187,17 @@ class YoutubeDlpSource(
                 lastFailure = "Requested format is not available ($format)"
                 continue
             }
+            val hasCookies = cookieArgs.isNotEmpty()
+            if (com.slotify.app.platform.isYoutubeAuthFailure(tail)) {
+                throw IllegalStateException(
+                    com.slotify.app.platform.youtubeAuthFailureMessage(hasCookies),
+                )
+            }
+            if (com.slotify.app.platform.isYoutubePageReloadFailure(tail)) {
+                throw IllegalStateException(
+                    com.slotify.app.platform.youtubePageReloadMessage(hasCookies),
+                )
+            }
             throw IllegalStateException("yt-dlp failed (exit $exit) with format $format:\n$tail")
         }
         throw IllegalStateException(

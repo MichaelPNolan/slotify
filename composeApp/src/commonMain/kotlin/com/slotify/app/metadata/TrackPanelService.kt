@@ -45,7 +45,7 @@ class TrackPanelService(
         val getMetaForRow: (ResolvedPlaylistTrack) -> TrackMetadata?,
         val putMetaForRow: (ResolvedPlaylistTrack, TrackMetadata) -> TrackMetadata,
         val emit: (String) -> Unit,
-        val enrichRow: suspend (ResolvedPlaylistTrack) -> TrackMetadata?,
+        val enrichRow: suspend (ResolvedPlaylistTrack, Boolean) -> TrackMetadata?,
     )
 
     private val _metadataBatchStatus = MutableStateFlow<String?>(null)
@@ -277,7 +277,7 @@ class TrackPanelService(
             }
             missing.forEachIndexed { i, row ->
                 _metadataBatchStatus.value = "Metadata ${i + 1}/${missing.size}…"
-                host.enrichRow(row)
+                host.enrichRow(row, true)
             }
             _metadataBatchStatus.value = null
             host.emit("Metadata: fetched ${missing.size} track(s)")

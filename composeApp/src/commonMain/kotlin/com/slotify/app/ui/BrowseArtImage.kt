@@ -20,6 +20,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.decodeToImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import com.slotify.app.data.AppFiles
+import com.slotify.app.metadata.BrowseArtStore
+import com.slotify.app.metadata.artworkCacheFileFor
 import com.slotify.app.net.createHttpClient
 import io.ktor.client.call.body
 import io.ktor.client.request.get
@@ -68,13 +70,143 @@ private fun browseArtFile(url: String): File {
  * Written **in addition to** the URL-hash file (hash stays authoritative for
  * load so a photo URL change cannot show a stale named file).
  */
-private fun browseArtNamedFile(label: String): File? {
+private fun browseArtNamedFileIn(dir: File, label: String): File? {
     val safe = label.trim()
         .replace(Regex("""[^\p{L}\p{N}._-]+"""), "_")
         .trim('_')
         .take(80)
     if (safe.isEmpty()) return null
-    return File(AppFiles.dataDirPath(), "browse_art/$safe.jpg")
+    return File(dir, "$safe.jpg")
+}
+
+private fun browseArtNamedFile(label: String): File? =
+    browseArtNamedFileIn(File(AppFiles.dataDirPath(), "browse_art"), label)
+
+/** Deterministic single on-disk artwork file for one `(artist, album)`. */
+fun albumArtFileInDir(browseArtDir: File, artist: String, album: String): File {
+    val key = BrowseArtStore.albumKey(artist, album)
+    val digest = runCatching {
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(key.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+            .take(40)
+    }.getOrDefault(Integer.toHexString(key.hashCode()))
+    return File(browseArtDir, "album-$digest.jpg")
+}
+
+/** Canonical single on-disk artwork file under `browse_art/` for one album. */
+fun albumArtFileFor(artist: String, album: String): File =
+    albumArtFileInDir(File(AppFiles.dataDirPath(), "browse_art"), artist, album)
+
+/** Evict one URL from the in-memory browse bitmap cache. */
+fun evictBrowseBitmap(url: String) {
+    synchronized(browseBitmapCacheLock) {
+        browseBitmapCache.remove(url)
+    }
+}
+
+/**
+ * Store [bytes] as the single canonical artwork file for `(artist, album)`.
+ * Replaces any existing file atomically, compresses to browse size, and evicts
+ * stale in-memory bitmaps. Returns a `file://` URL for [BrowseArtImage] /
+ * [loadBrowseArtBytes], or null on failure.
+ */
+fun storeAlbumArtBytes(
+    artist: String,
+    album: String,
+    bytes: ByteArray,
+    browseArtDir: File = File(AppFiles.dataDirPath(), "browse_art"),
+): String? {
+    if (bytes.isEmpty()) return null
+    val dir = browseArtDir
+    val dest = albumArtFileInDir(dir, artist, album)
+    val url = "file://${dest.absolutePath}"
+    evictBrowseBitmap(url)
+    val tmp = File(dir, "${dest.name}.tmp")
+    return runCatching {
+        dir.mkdirs()
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(dest)) {
+            dest.writeBytes(bytes)
+            tmp.delete()
+        }
+        com.slotify.app.metadata.compressBrowseArtImage(dest)
+        url
+    }.getOrElse {
+        runCatching { tmp.delete() }
+        null
+    }
+}
+
+/**
+ * Remove duplicated artwork files for one album when its artwork is updated:
+ * - drops prior `browse_art/` files belonging only to this album (old URL hash,
+ *   readable `<Album>.jpg`, old `local-*` file) if not still referenced by any
+ *   other album/artist and not equal to [keepUrl];
+ * - deletes redundant per-track `<file>.cover.jpg` sidecars for [trackPaths]
+ *   (audio files themselves are never touched).
+ * Returns count of deleted duplicate files.
+ */
+fun pruneAlbumArtDuplicatesInDir(
+    browseArtDir: File,
+    artist: String,
+    album: String,
+    previousUrl: String?,
+    keepUrl: String?,
+    referencedUrls: Set<String>,
+    trackPaths: Collection<String>,
+): Int {
+    val protectedPaths = HashSet<String>()
+    keepUrl?.let { urlToLocalFile(it)?.let { f -> protectedPaths += f.absolutePath } }
+    for (ref in referencedUrls) {
+        urlToLocalFile(ref)?.let { f -> protectedPaths += f.absolutePath }
+        if (!ref.startsWith("file://") && !ref.startsWith("file:")) {
+            val h = browseArtFile(ref)
+            protectedPaths += h.absolutePath
+        }
+    }
+
+    var removed = 0
+    val obsoleteFiles = LinkedHashSet<File>()
+    if (!previousUrl.isNullOrBlank() && previousUrl != keepUrl) {
+        urlToLocalFile(previousUrl)?.let { f ->
+            if (f.parentFile?.absolutePath == browseArtDir.absolutePath) {
+                obsoleteFiles += f
+            }
+        }
+        if (!previousUrl.startsWith("file://") && !previousUrl.startsWith("file:")) {
+            val hashName = browseArtFile(previousUrl).name
+            obsoleteFiles += File(browseArtDir, hashName)
+            evictBrowseBitmap(previousUrl)
+        }
+    }
+    browseArtNamedFileIn(browseArtDir, album)?.let { obsoleteFiles += it }
+    obsoleteFiles += albumArtFileInDir(browseArtDir, artist, album).let { File(browseArtDir, "${it.name}.tmp") }
+
+    for (f in obsoleteFiles) {
+        if (f.isFile && f.absolutePath !in protectedPaths) {
+            if (runCatching { f.delete() }.getOrDefault(false)) {
+                evictBrowseBitmap("file://${f.absolutePath}")
+                removed++
+            }
+        }
+    }
+    for (path in trackPaths) {
+        val cover = artworkCacheFileFor(path)
+        if (cover.isFile && runCatching { cover.delete() }.getOrDefault(false)) {
+            removed++
+        }
+    }
+    return removed
+}
+
+private fun urlToLocalFile(url: String): File? {
+    val path = when {
+        url.startsWith("file://") -> url.removePrefix("file://")
+        url.startsWith("file:") -> url.removePrefix("file:")
+        else -> return null
+    }
+    return path.takeIf { it.isNotBlank() }?.let(::File)
 }
 
 /**
@@ -90,22 +222,19 @@ fun importLocalBrowseArt(key: String, bytes: ByteArray): String? {
             .take(40)
     }.getOrDefault(Integer.toHexString(key.hashCode()))
     val file = File(AppFiles.dataDirPath(), "browse_art/local-$safe.jpg")
+    val url = "file://${file.absolutePath}"
+    evictBrowseBitmap(url)
     return runCatching {
         file.parentFile?.mkdirs()
         file.writeBytes(bytes)
         runCatching { com.slotify.app.metadata.compressBrowseArtImage(file) }
-        "file://${file.absolutePath}"
+        url
     }.getOrNull()
 }
 
 private fun readLocalBrowseBytes(url: String): ByteArray? {
-    val path = when {
-        url.startsWith("file://") -> url.removePrefix("file://")
-        url.startsWith("file:") -> url.removePrefix("file:")
-        else -> return null
-    }
+    val f = urlToLocalFile(url) ?: return null
     return runCatching {
-        val f = File(path)
         if (f.isFile && f.length() > 0L) f.readBytes() else null
     }.getOrNull()
 }
@@ -129,6 +258,28 @@ private suspend fun downloadBrowseBytes(url: String): ByteArray? = runCatching {
     if (raw.isEmpty() || !decodesAsImage(raw)) return null
     raw
 }.getOrNull()
+
+/**
+ * Resolve raw image bytes for [url] (local `file://` or cached/downloaded
+ * `http(s)://`) without creating duplicate readable `<Label>.jpg` files.
+ * Used by the backdrop / TrackInfoPanel album-art fallback.
+ */
+suspend fun loadBrowseArtBytes(url: String): ByteArray? = withContext(Dispatchers.IO) {
+    val local = readLocalBrowseBytes(url)
+    if (local != null && local.isNotEmpty()) return@withContext local
+    if (url.startsWith("file://") || url.startsWith("file:")) return@withContext null
+    val hashFile = browseArtFile(url)
+    if (hashFile.isFile && hashFile.length() > 0L) {
+        val cached = runCatching { hashFile.readBytes() }.getOrNull()
+        if (cached != null && decodesAsImage(cached)) return@withContext cached
+        runCatching { hashFile.delete() }
+    }
+    val downloaded = downloadBrowseBytes(url) ?: return@withContext null
+    hashFile.parentFile?.mkdirs()
+    runCatching { hashFile.writeBytes(downloaded) }
+    runCatching { com.slotify.app.metadata.compressBrowseArtImage(hashFile) }
+    runCatching { hashFile.readBytes() }.getOrNull() ?: downloaded
+}
 
 /**
  * Memory → local file → disk cache → network (with UA). Null on failure

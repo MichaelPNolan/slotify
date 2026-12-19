@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -35,7 +37,9 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
@@ -65,6 +69,8 @@ import com.slotify.app.metadata.MetadataSource
 import com.slotify.app.metadata.mergeMetadataSourceStates
 import com.slotify.app.metadata.refreshMetadataSourceStatuses
 import com.slotify.app.model.RowMark
+import com.slotify.app.platform.YoutubeCookiesBrowserDialog
+import com.slotify.app.platform.YoutubeCookiesSourceMode
 import com.slotify.app.state.AppCoordinator
 import com.slotify.app.ui.CoverBackdrop
 import com.slotify.app.ui.FolderPickerDialog
@@ -629,16 +635,101 @@ private fun LoudnessBalanceSection(state: AppCoordinator) {
 @Composable
 private fun YouTubeCookiesSection(state: AppCoordinator) {
     // ── YouTube cookies.txt (yt-dlp auth — not Spotify) ──
+    // Strictly mutually exclusive: either the in-app browser popup OR an
+    // imported/pasted cookies.txt is active — never both at once.
     SectionTitle("YouTube cookies")
     val ytCookies by state.youtubeCookiesStatus.collectAsState()
+    val browserSupported = remember(state) { state.youtubeCookiesBrowserSupported() }
+    var selectedMode by remember {
+        val current = state.youtubeCookiesMode()
+        mutableStateOf(
+            when {
+                current == YoutubeCookiesSourceMode.ImportedFile -> YoutubeCookiesSourceMode.ImportedFile
+                current == YoutubeCookiesSourceMode.BrowserSession && browserSupported ->
+                    YoutubeCookiesSourceMode.BrowserSession
+                browserSupported -> YoutubeCookiesSourceMode.BrowserSession
+                else -> YoutubeCookiesSourceMode.ImportedFile
+            },
+        )
+    }
+    var showBrowserDialog by remember { mutableStateOf(false) }
+    var showPasteDialog by remember { mutableStateOf(false) }
+
+    fun selectMode(target: YoutubeCookiesSourceMode) {
+        if (selectedMode == target) return
+        // Enforce strict mutual exclusion: turning one on turns the other off.
+        if (ytCookies.startsWith("Configured")) {
+            state.clearYoutubeCookiesFromSettings()
+        }
+        selectedMode = target
+    }
+
     Text(
-        text = "Optional Netscape cookies.txt for yt-dlp when YouTube says " +
-            "“Sign in to confirm you’re not a bot.” Copied into app-private " +
-            "storage only — never public Downloads. Unrelated to Spotify " +
-            "browser session cookies. Contents are never shown.",
+        text = "Optional private YouTube cookies for yt-dlp when YouTube says " +
+            "“Sign in to confirm you’re not a bot” or “The page needs to be reloaded”. " +
+            "Only one source can be active at a time (unrelated to Spotify).",
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
+
+    // Mutually exclusive source selector — only one can be selected at a time.
+    Surface(
+        shape = MaterialTheme.shapes.small,
+        tonalElevation = 1.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+            if (browserSupported) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectMode(YoutubeCookiesSourceMode.BrowserSession) }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(
+                        selected = selectedMode == YoutubeCookiesSourceMode.BrowserSession,
+                        onClick = { selectMode(YoutubeCookiesSourceMode.BrowserSession) },
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "In-app browser popup (anonymous or sign-in)",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = "Opens a private WebView to mint fresh cookies + matching browser User-Agent.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { selectMode(YoutubeCookiesSourceMode.ImportedFile) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = selectedMode == YoutubeCookiesSourceMode.ImportedFile,
+                    onClick = { selectMode(YoutubeCookiesSourceMode.ImportedFile) },
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Manual cookies.txt (import or paste)",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        text = "Use an exported Netscape cookies.txt file from your desktop browser.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
+
     Text(
         text = ytCookies,
         style = MaterialTheme.typography.bodyMedium,
@@ -648,29 +739,121 @@ private fun YouTubeCookiesSection(state: AppCoordinator) {
             MaterialTheme.colorScheme.onSurfaceVariant
         },
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(
-            onClick = { state.importYoutubeCookiesFromPicker() },
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Import cookies.txt…")
+
+    when (selectedMode) {
+        YoutubeCookiesSourceMode.BrowserSession -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { showBrowserDialog = true },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        if (ytCookies.startsWith("Configured")) "Refresh in browser…"
+                        else "Open browser popup…",
+                    )
+                }
+                OutlinedButton(
+                    onClick = { state.clearYoutubeCookiesFromSettings() },
+                    enabled = ytCookies.startsWith("Configured"),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Clear", color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
-        OutlinedButton(
-            onClick = { state.clearYoutubeCookiesFromSettings() },
-            enabled = ytCookies.startsWith("Configured"),
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(
-                Icons.Default.Delete,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.error,
-            )
-            Spacer(Modifier.width(8.dp))
-            Text("Clear", color = MaterialTheme.colorScheme.error)
+        YoutubeCookiesSourceMode.ImportedFile,
+        YoutubeCookiesSourceMode.None,
+        -> {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { state.importYoutubeCookiesFromPicker() },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Import…")
+                }
+                OutlinedButton(
+                    onClick = { showPasteDialog = true },
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Paste…")
+                }
+                OutlinedButton(
+                    onClick = { state.clearYoutubeCookiesFromSettings() },
+                    enabled = ytCookies.startsWith("Configured"),
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
         }
+    }
+
+    if (showBrowserDialog) {
+        YoutubeCookiesBrowserDialog(
+            onDismiss = { showBrowserDialog = false },
+            onSave = { netscapeBody, userAgent ->
+                state.saveYoutubeCookiesFromBrowser(netscapeBody, userAgent)
+                showBrowserDialog = false
+            },
+        )
+    }
+
+    if (showPasteDialog) {
+        var pasted by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showPasteDialog = false },
+            title = { Text("Paste Netscape cookies.txt") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Paste the full contents of a Netscape cookies.txt export " +
+                            "(copied into app-private storage only; never shown again).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = pasted,
+                        onValueChange = { pasted = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 140.dp, max = 260.dp),
+                        label = { Text("cookies.txt contents") },
+                        placeholder = { Text("# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\t…") },
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = pasted.isNotBlank(),
+                    onClick = {
+                        state.importYoutubeCookiesFromText(pasted)
+                        showPasteDialog = false
+                    },
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPasteDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

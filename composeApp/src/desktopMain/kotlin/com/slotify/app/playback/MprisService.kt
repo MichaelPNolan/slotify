@@ -41,9 +41,7 @@ class MprisService(
             conn.exportObject(BUS_PATH, PlayerImpl())
             connection = conn
             publish()
-            println("MPRIS: exported $BUS_NAME")
-        } catch (e: Exception) {
-            println("MPRIS: start failed — ${e.message}")
+        } catch (_: Exception) {
             runCatching { connection?.close() }
             connection = null
         }

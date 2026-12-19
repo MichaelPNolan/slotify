@@ -77,6 +77,17 @@ class TrackCurationService(
         val dropCoverArtCache: (path: String) -> Unit,
         val reloadCoverArt: suspend (path: String?) -> Unit,
         val embedArt: suspend (path: String, bytes: ByteArray, force: Boolean) -> Boolean,
+        val storeAlbumArt: (
+            artist: String,
+            album: String,
+            url: String,
+            provider: String?,
+            bytes: ByteArray?,
+            track: LocalTrack,
+            onlyIfMissing: Boolean,
+        ) -> Unit,
+        val albumArtBytesForTrack: suspend (track: LocalTrack) -> ByteArray?,
+        val albumArtUrlForTrack: (track: LocalTrack) -> String? = { null },
         val nowPlayingPath: () -> String?,
         val showMessage: (String) -> Unit,
         val emit: (String) -> Unit,
@@ -104,6 +115,8 @@ class TrackCurationService(
      */
     private var pendingAlbumSearch: ResolvedPlaylistTrack? = null
     private val artHttpClient by lazy { createHttpClient() }
+    /** Tracks already auto-checked for missing art this session — avoids re-hitting providers on every open/play. */
+    private val attemptedAutoArtKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Fetch metadata for one row and persist it (T22). Files inside the
@@ -169,9 +182,85 @@ class TrackCurationService(
             }
     }
 
-    suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? {
+    private fun validStoredAlbum(meta: TrackMetadata?): String? {
+        val stored = meta?.album?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (meta.isAlbumBanned(stored)) return null
+        if (stored.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true)) return null
+        return stored
+    }
+
+    private fun validTrackAlbum(track: LocalTrack, meta: TrackMetadata?): String? {
+        validStoredAlbum(meta)?.let { return it }
+        val local = track.album?.trim().orEmpty()
+        if (local.isEmpty() || local.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true)) {
+            return null
+        }
+        if (meta != null && meta.isAlbumBanned(local)) return null
+        return local
+    }
+
+    private suspend fun hasLocalArtOnDisk(track: LocalTrack): Boolean {
+        val path = runCatching {
+            com.slotify.app.data.resolveSymlinkTarget(track.filePath)
+        }.getOrDefault(track.filePath).ifBlank { track.filePath }
+        return runCatching {
+            com.slotify.app.metadata.resolveSongArtwork(path) { p ->
+                host.coverArtReader().readArt(p)
+            }?.isNotEmpty() == true
+        }.getOrDefault(false)
+    }
+
+    private suspend fun hasArtOnDiskOrStore(track: LocalTrack): Boolean {
+        if (host.albumArtUrlForTrack(track) != null) return true
+        if (hasLocalArtOnDisk(track)) return true
+        return runCatching { host.albumArtBytesForTrack(track)?.isNotEmpty() == true }.getOrDefault(false)
+    }
+
+    private fun hasUsableMetaArt(meta: TrackMetadata?): Boolean =
+        meta?.artworkRejected == true || !meta?.artworkUrl.isNullOrBlank()
+
+    /**
+     * Seed a local-only [TrackMetadata] row from file tags (zero network) when a
+     * track already carries a valid album and art so [TrackInfoPanel] can render
+     * immediately without triggering an automatic provider lookup.
+     */
+    private fun seedLocalMetaFromTags(
+        row: ResolvedPlaylistTrack,
+        album: String,
+        existing: TrackMetadata?,
+    ): TrackMetadata? {
+        if (existing != null) return existing
+        val local = row.match?.local ?: return null
+        val artist = host.effectiveArtistName(local).trim()
+            .takeIf { it.isNotEmpty() && !isMissingArtistName(it) }
+            ?: local.displayArtist.takeIf { it.isNotBlank() && !it.equals(com.slotify.app.library.UNKNOWN_ARTIST, ignoreCase = true) }
+            ?: ""
+        val title = stripOfficialNoise(local.displayTitle).ifBlank { row.remote.name }
+        val localMeta = TrackMetadata(
+            trackKey = host.storageKey(row),
+            title = title,
+            artist = artist,
+            album = album,
+            isrc = local.isrc ?: "",
+        )
+        return host.putMeta(row, localMeta)
+    }
+
+    suspend fun enrichRow(row: ResolvedPlaylistTrack, automatic: Boolean = false): TrackMetadata? {
         val storageKey = host.storageKey(row)
         val stored = metadataStore.get(storageKey)
+        val local = row.match?.local
+        if (automatic && local != null) {
+            val existingAlbum = validTrackAlbum(local, stored)
+            val hasArt = hasUsableMetaArt(stored) || hasArtOnDiskOrStore(local)
+            if (existingAlbum != null && hasArt) {
+                return if (stored == null) {
+                    seedLocalMetaFromTags(row, existingAlbum, null)
+                } else {
+                    stored
+                }
+            }
+        }
         // Stored name (manual edit / fetch) is the preferred album for the
         // search — not file tags — so Edit album immediately changes queries.
         // Banned names are skipped; lock only stops later automated *writes*.
@@ -200,7 +289,7 @@ class TrackCurationService(
         // After a successful search, rewrite the local row title if it still
         // carries (Audio)/(Official)/(Official Audio).
         rewriteLocalTitleIfNeeded(row)
-        persistArtworkForRow(row, meta)
+        persistArtworkForRow(row, meta, automatic = automatic)
         return host.getMeta(row) ?: meta
     }
 
@@ -226,12 +315,15 @@ class TrackCurationService(
     }
 
     /**
-     * Metadata already in the store (panel opened on a previously fetched
-     * track): still make sure its artwork is persisted for the backdrop —
-     * earlier sessions fetched metadata before the cache existed.
+     * Metadata already in the store (panel opened on a track with a row):
+     * - Never searches for album or art when the track already has it.
+     * - Targets album only when missing (unlocked, blank, no local tag);
+     *   targets art only when missing (not rejected, no meta URL, no local
+     *   or album art on disk/store) and never retried endlessly in-session.
+     * - Persists artwork automatically ONLY when missing — never triggers an
+     *   overwrite prompt or overwrites existing album art.
      */
     suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) {
-        // SQL + HTTP + sidecar — never on the Android main thread.
         withContext(Dispatchers.IO) {
             ensureArtworkForRowIo(row)
         }
@@ -240,16 +332,16 @@ class TrackCurationService(
     private suspend fun ensureArtworkForRowIo(row: ResolvedPlaylistTrack) {
         val key = host.storageKey(row)
         var meta = host.getMeta(row) ?: return
-        // Album: a non-blank stored name is what the user (or a prior fetch)
-        // chose — do **not** let file tags overwrite an Edit album. Tags only
-        // fill a blank; then backfill. Banned names are skipped (reject list);
-        // lock stops automated overwrites (backfill already no-ops when locked).
-        if (!meta.albumLocked && (meta.album.isBlank() || meta.isAlbumBanned(meta.album))) {
+        val track = row.match?.local
+
+        val albumMissing = meta.album.isBlank() ||
+            meta.album.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true)
+        if (!meta.albumLocked && (albumMissing || meta.isAlbumBanned(meta.album))) {
             val localAlbum = albumContextFor(row)
-            if (meta.album.isBlank() && localAlbum != null) {
+            if (albumMissing && localAlbum != null) {
                 host.putMeta(row, meta.copy(album = localAlbum))
                 meta = host.getMeta(row) ?: meta
-            } else if (meta.album.isBlank()) {
+            } else if (albumMissing) {
                 val albumHit = host.musicMeta.backfillAlbum(
                     trackKey = key,
                     title = meta.title.ifBlank { row.remote.name },
@@ -263,8 +355,11 @@ class TrackCurationService(
                     host.putMeta(row, meta)
                     meta = host.getMeta(row) ?: meta
                 }
-                // Album found → art search with the credit that hit (user 2026-12-06).
-                if (albumHit != null && meta.artworkUrl.isNullOrBlank() && !meta.artworkRejected) {
+                // Album found → search art ONLY if art is genuinely missing.
+                val lacksArt = !meta.artworkRejected && meta.artworkUrl.isNullOrBlank() &&
+                    (track == null || !hasArtOnDiskOrStore(track))
+                if (albumHit != null && lacksArt) {
+                    attemptedAutoArtKeys.add(key)
                     val art = host.musicMeta.searchArtworkAnywhere(
                         title = meta.title.ifBlank { row.remote.name },
                         artist = albumHit.artist,
@@ -272,20 +367,50 @@ class TrackCurationService(
                         isrc = isrcContextFor(row) ?: meta.isrc,
                     )
                     if (art != null) {
-                        // Re-read so Edit album during the art fetch is kept.
                         val beforeArt = host.getMeta(row) ?: meta
                         val updated = beforeArt.copy(
                             artworkUrl = art.artworkUrl,
                             artworkProvider = art.provider,
                         )
                         host.putMeta(row, updated)
-                        persistArtworkForRow(row, updated)
+                        persistArtworkForRow(row, updated, automatic = true)
                         meta = updated
                     }
                 }
             }
         }
-        persistArtworkForRow(row, meta)
+
+        // Album already known, art missing: target art once when neither
+        // metadata nor disk/store carries art.
+        val hasKnownAlbum = validStoredAlbum(meta) != null
+        if (hasKnownAlbum && !meta.artworkRejected && meta.artworkUrl.isNullOrBlank() &&
+            key !in attemptedAutoArtKeys &&
+            track != null && !hasArtOnDiskOrStore(track)
+        ) {
+            attemptedAutoArtKeys.add(key)
+            val art = host.musicMeta.searchArtworkAnywhere(
+                title = meta.title.ifBlank { row.remote.name },
+                artist = artistContextFor(row, meta),
+                album = meta.album,
+                isrc = isrcContextFor(row) ?: meta.isrc,
+            )
+            if (art != null) {
+                val fresh = host.getMeta(row) ?: meta
+                if (!fresh.artworkRejected && fresh.artworkUrl.isNullOrBlank()) {
+                    val updated = fresh.copy(
+                        artworkUrl = art.artworkUrl,
+                        artworkProvider = art.provider,
+                        fetchedAtEpochMs = com.slotify.app.platform.nowEpochMs(),
+                    )
+                    host.putMeta(row, updated)
+                    meta = updated
+                }
+            }
+        }
+
+        if (!meta.artworkRejected && !meta.artworkUrl.isNullOrBlank()) {
+            persistArtworkForRow(row, meta, automatic = true)
+        }
     }
 
     /**
@@ -345,7 +470,7 @@ class TrackCurationService(
                 },
             )
             host.putMeta(row, updated)
-            persistArtworkForRow(row, updated)
+            persistArtworkForRow(row, updated, automatic = false)
             _albumSearchStatus.value = if (updated.albumLocked) {
                 "Art from ${result.provider} · album “${updated.album}”"
             } else {
@@ -402,7 +527,7 @@ class TrackCurationService(
                 },
             )
             host.putMeta(row, updated)
-            persistArtworkForRow(row, updated)
+            persistArtworkForRow(row, updated, automatic = false)
             emit("Artwork from ${result.provider}")
         }
     }
@@ -446,12 +571,14 @@ class TrackCurationService(
      */
     fun forceEmbedArtwork(row: ResolvedPlaylistTrack) {
         scope.launch {
-            val path = row.match?.local?.filePath ?: return@launch
+            val track = row.match?.local
+            val path = track?.filePath ?: return@launch
             val meta = host.getMeta(row) ?: return@launch
             val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
             val bytes = meta.artworkUrl?.let { url ->
                 runCatching { artHttpClient.get(url).body<ByteArray>() }.getOrNull()
-            } ?: runCatching { com.slotify.app.metadata.readArtworkCache(resolved) }.getOrNull()
+            } ?: host.albumArtBytesForTrack(track)
+                ?: runCatching { com.slotify.app.metadata.readArtworkCache(resolved) }.getOrNull()
             if (bytes == null || bytes.isEmpty()) {
                 emit("No artwork available to write for this song")
                 return@launch
@@ -474,7 +601,6 @@ class TrackCurationService(
             val changed = ok && after != null &&
                 (before == null || !after.contentEquals(before))
             if (changed) {
-                runCatching { writeArtworkCache(resolved, bytes, overwrite = true) }
                 host.dropCoverArtCache(resolved)
                 refreshCoverArtIfCurrent(resolved)
                 emit("Album art written into the file")
@@ -487,41 +613,80 @@ class TrackCurationService(
     }
 
     /**
-     * Persist [meta]'s artwork for [row]'s file: **`.cover.jpg` cache** (and
-     * embed for own artless files). Sidecar is not used for art bytes —
-     * recovery only. Refresh backdrop when this file is what's playing.
+     * Store [meta]'s artwork ONCE on the track's album (single canonical album
+     * cover in BrowseArtStore — no per-track `.cover.jpg` duplicates and no
+     * automatic audio-file rewrite).
+     *
+     * When [automatic] is true (background enrichment, panel open, playback):
+     * skips if the album already has stored or local art and uses
+     * `onlyIfMissing = true` so automatic work NEVER triggers an overwrite
+     * prompt. Manual user art searches pass `automatic = false` so they still
+     * confirm before replacing existing album art.
      */
-    private suspend fun persistArtworkForRow(row: ResolvedPlaylistTrack, meta: TrackMetadata) {
+    private suspend fun persistArtworkForRow(
+        row: ResolvedPlaylistTrack,
+        meta: TrackMetadata,
+        automatic: Boolean = false,
+    ) {
         if (meta.artworkRejected) return
-        val path = row.match?.local?.filePath ?: return
+        val track = row.match?.local ?: return
         withContext(Dispatchers.IO) {
-            persistArtworkForRowIo(path, meta)
+            persistArtworkForRowIo(track, meta, automatic = automatic)
         }
     }
 
-    private suspend fun persistArtworkForRowIo(path: String, meta: TrackMetadata) {
-        val resolved = com.slotify.app.data.resolveSymlinkTarget(path)
-        val hasEmbedded = runCatching {
-            host.coverArtReader().readArt(resolved)
-        }.getOrNull() != null
-
-        val artUrl = meta.artworkUrl
-        var artBytes: ByteArray? = null
-        if (artUrl != null) {
-            artBytes = runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
-                ?: runCatching { com.slotify.app.metadata.readArtworkCache(resolved) }.getOrNull()
-        }
-        if (artBytes != null) {
-            runCatching { writeArtworkCache(resolved, artBytes, overwrite = true) }
-            if (!host.isUnderSlotify(path) && !hasEmbedded) {
-                // External: cache only (audio never written).
-            } else if (!hasEmbedded) {
-                runCatching { host.embedArt(path, artBytes, false) }
+    private suspend fun persistArtworkForRowIo(
+        track: LocalTrack,
+        meta: TrackMetadata,
+        automatic: Boolean = false,
+    ) {
+        val resolved = com.slotify.app.data.resolveSymlinkTarget(track.filePath)
+            .ifBlank { track.filePath }
+        val artist = host.effectiveArtistName(track).trim()
+        val album = meta.album.ifBlank { track.album.orEmpty() }.trim()
+        val artUrl = meta.artworkUrl?.takeIf { it.isNotBlank() }
+        if (artUrl != null &&
+            artist.isNotEmpty() && !artist.equals(com.slotify.app.library.UNKNOWN_ARTIST, ignoreCase = true) &&
+            album.isNotEmpty() && !album.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true)
+        ) {
+            if (automatic) {
+                if (host.albumArtUrlForTrack(track) != null) return
+                if (host.albumArtBytesForTrack(track)?.isNotEmpty() == true) return
             }
+            val artBytes = runCatching { artHttpClient.get(artUrl).body<ByteArray>() }.getOrNull()
+            host.storeAlbumArt(
+                artist,
+                album,
+                artUrl,
+                meta.artworkProvider,
+                artBytes,
+                track,
+                automatic,
+            )
         }
         host.dropCoverArtCache(resolved)
-        refreshCoverArtIfCurrent(resolved)
+        host.refreshCoverArtIfCurrent(resolved)
     }
+
+    /** True when this track was already automatically checked for missing art this session. */
+    fun autoArtAlreadyAttempted(filePath: String): Boolean =
+        canonicalTrackKey(filePath) in attemptedAutoArtKeys
+
+    /** Record that an automatic missing-art lookup already ran for [filePath]. */
+    fun markAutoArtAttempted(filePath: String) {
+        attemptedAutoArtKeys.add(canonicalTrackKey(filePath))
+    }
+
+    /**
+     * True when a track already carries a valid album AND art (SQL, BrowseArtStore,
+     * or local `.cover.jpg`/embedded art) — automatic background scans skip it.
+     */
+    suspend fun hasAlbumAndArt(track: LocalTrack, meta: TrackMetadata?): Boolean =
+        withContext(Dispatchers.IO) {
+            val hasAlbum = validTrackAlbum(track, meta) != null
+            val hasArt = hasUsableMetaArt(meta) || hasArtOnDiskOrStore(track)
+            hasAlbum && hasArt
+        }
 
     /**
      * Search providers for an album name with **no album hint** (a rejected

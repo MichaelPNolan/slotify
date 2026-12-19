@@ -68,17 +68,6 @@ class VlcAudioPlayer : AudioPlayer {
             runCatching {
                 val libc = Native.load("c", LibC::class.java)
                 libc.setenv("VLC_PLUGIN_PATH", path, 1)
-                println("VLC_PLUGIN_PATH=$path")
-                // Confirm VLC can see the module name after env is set.
-                val so = File(audioFilterDir, "libslotify_dynamics_plugin.so")
-                println(
-                    "slotify_dynamics plugin: " +
-                        (if (so.isFile) "found ${so.absolutePath}" else "MISSING"),
-                )
-                // Fresh log per process — never mix with tests/old sessions.
-                runCatching { File("/tmp/slotify_dyn.log").writeText("") }
-            }.onFailure {
-                println("VLC_PLUGIN_PATH setenv failed: ${it.message}")
             }
         }
 
@@ -93,23 +82,9 @@ class VlcAudioPlayer : AudioPlayer {
             // 3) then MediaPlayerFactory()/libvlc_new
             // Reversing (1) and (2) leaves module_find(slotify_dynamics)=false
             // and aout logs "cannot add user audio filter".
-            runCatching { NativeDiscovery().discover() }.onFailure {
-                VlcAttachTrace.log("stage0_discover", "failed: ${it.message}")
-            }
-            VlcAttachTrace.log("stage1_env", "before ensureVlcPluginEnv")
+            runCatching { NativeDiscovery().discover() }
             ensureVlcPluginEnv()
-            val home = System.getProperty("user.home") ?: ""
-            val so = File(home, ".local/lib/vlc/plugins/audio_filter/libslotify_dynamics_plugin.so")
-            VlcAttachTrace.log(
-                "stage2_plugin",
-                "exists=${so.isFile} path=${so.absolutePath} " +
-                    "java getenv VLC_PLUGIN_PATH=${System.getenv("VLC_PLUGIN_PATH")}",
-            )
-            VlcAttachTrace.log("stage3_factory", "MediaPlayerFactory() starting")
-            val f = MediaPlayerFactory()
-            VlcAttachTrace.log("stage3_factory", "MediaPlayerFactory() done")
-            VlcAttachTrace.moduleInBank("slotify_dynamics")
-            return f
+            return MediaPlayerFactory()
         }
     }
 
@@ -182,19 +157,12 @@ class VlcAudioPlayer : AudioPlayer {
 
     private fun pushDynamicsConfig() {
         val ptr = player.mediaPlayerInstance().pointer
-        VlcAttachTrace.log(
-            "stage5_push",
-            "mpPtr=$ptr rust=${DynamicBalancingLinux.useRustEngine} " +
-                "rustAvail=${DynamicBalancingLinux.isRustAvailable} " +
-                "boost=$pendingBoostDb limiter=$pendingLimiter thr=$pendingThresholdDb",
-        )
         val ok = DynamicBalancingLinux.apply(
             ptr,
             pendingBoostDb,
             pendingLimiter,
             pendingThresholdDb,
         )
-        VlcAttachTrace.log("stage5_push", "apply=$ok")
         val rustOn = DynamicBalancingLinux.useRustEngine
         _dynamicsStatus.value = when {
             rustOn && !DynamicBalancingLinux.isRustAvailable ->
@@ -275,10 +243,6 @@ class VlcAudioPlayer : AudioPlayer {
                 pendingThresholdDb,
             ).toTypedArray()
         }
-        VlcAttachTrace.log(
-            "stage6_opts",
-            "rust=${DynamicBalancingLinux.useRustEngine} opts=${opts.toList()}",
-        )
         return opts
     }
 
@@ -290,25 +254,15 @@ class VlcAudioPlayer : AudioPlayer {
         errorPath = path
         errorGen = loadGen
         _snapshot.value = PlayerSnapshot(currentPath = path)
-        VlcAttachTrace.log("stage7_load", "path=$path startPaused=$startPaused")
         // Must run before play: var_Set audio-filter while the aout is created.
         pushDynamicsConfig()
         val opts = mediaDynamicsOptions()
-        VlcAttachTrace.log("stage7_play", "play opts=${opts.toList()}")
         if (startPaused) {
             player.media().startPaused(path, *opts)
         } else {
             player.media().play(path, *opts)
         }
         ensureGrPolling()
-        // Surface filter attach on the app console (not only VLC stderr).
-        scope.launch {
-            delay(800)
-            val dyn = runCatching { File("/tmp/slotify_dyn.log").readText() }.getOrDefault("")
-            if (dyn.isNotBlank()) {
-                println("SlotifyDyn log:\n$dyn")
-            }
-        }
     }
 
     override fun play() {

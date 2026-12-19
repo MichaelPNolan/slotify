@@ -141,13 +141,13 @@ private fun MetaPlayBody(
                                     append(mp.memberSummary())
                                     append(" · ")
                                     append(state.metaplayModeLabel(mp.mode))
-                                    if (isActive) append(" · playing")
+                                    if (isActive && playingNow) append(" · playing")
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        IconButton(onClick = { state.playMetaplay(mp.id) }) {
+                        IconButton(onClick = { state.toggleMetaplayPlay(mp.id) }) {
                             Icon(
                                 if (isActive && playingNow) Icons.Default.Stop else Icons.Default.PlayArrow,
                                 contentDescription = if (isActive && playingNow) "Stop" else "Play",

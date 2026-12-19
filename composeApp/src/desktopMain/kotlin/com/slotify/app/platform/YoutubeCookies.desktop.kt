@@ -6,7 +6,7 @@ import java.io.File
 import javax.swing.SwingUtilities
 
 /**
- * Desktop cookies.txt: AWT picker → copy into `~/.local/share/slotify/secrets/`
+ * Desktop cookies.txt: AWT picker or paste → copy into `~/.local/share/slotify/secrets/`
  * (same private-store idea as Android). System `yt-dlp` gets `--cookies <path>`
  * when configured. Unrelated to Floorp Spotify `sp_dc`.
  */
@@ -28,20 +28,54 @@ actual fun pickYoutubeCookiesFile(): String? {
     return chosen
 }
 
+actual fun supportsYoutubeCookiesBrowser(): Boolean = false
+
 private fun desktopSecretsDir(): File {
     val home = System.getProperty("user.home") ?: "."
     return File(home, ".local/share/slotify/secrets").apply { mkdirs() }
 }
 
 private fun desktopCookiesFile(): File = File(desktopSecretsDir(), "youtube_cookies.txt")
+private fun desktopCookiesModeFile(): File = File(desktopSecretsDir(), "youtube_cookies.mode")
+private fun desktopCookiesUaFile(): File = File(desktopSecretsDir(), "youtube_cookies.ua")
+
+private fun writeDesktopCookiesStore(body: String): YoutubeCookiesImport {
+    return runCatching {
+        val dest = desktopCookiesFile()
+        dest.parentFile?.mkdirs()
+        val tmp = File(dest.parentFile, "youtube_cookies.txt.tmp")
+        tmp.writeText(body, Charsets.UTF_8)
+        if (!tmp.renameTo(dest)) {
+            dest.writeText(body, Charsets.UTF_8)
+            tmp.delete()
+        }
+        desktopCookiesModeFile().writeText("file", Charsets.UTF_8)
+        desktopCookiesUaFile().delete()
+        if (!dest.isFile || dest.length() == 0L) {
+            YoutubeCookiesImport.Failed("Could not save private copy")
+        } else {
+            YoutubeCookiesImport.Ok(dest.length())
+        }
+    }.getOrElse { e ->
+        YoutubeCookiesImport.Failed("Save failed: ${e.message}")
+    }
+}
 
 actual fun youtubeCookiesPathOrNull(): String? {
     val f = desktopCookiesFile()
     return if (f.isFile && f.canRead() && f.length() > 0L) f.absolutePath else null
 }
 
+actual fun youtubeCookiesMode(): YoutubeCookiesSourceMode =
+    if (youtubeCookiesPathOrNull() != null) YoutubeCookiesSourceMode.ImportedFile
+    else YoutubeCookiesSourceMode.None
+
+actual fun youtubeCookiesUserAgentOrNull(): String? = null
+
 actual fun clearYoutubeCookies() {
     runCatching { desktopCookiesFile().delete() }
+    runCatching { desktopCookiesModeFile().delete() }
+    runCatching { desktopCookiesUaFile().delete() }
 }
 
 actual fun importYoutubeCookies(source: String): YoutubeCookiesImport {
@@ -56,20 +90,18 @@ actual fun importYoutubeCookies(source: String): YoutubeCookiesImport {
     if (!looksLikeNetscapeCookies(body)) {
         return YoutubeCookiesImport.Failed("Not a Netscape cookies.txt")
     }
-    return runCatching {
-        val dest = desktopCookiesFile()
-        val tmp = File(dest.parentFile, "youtube_cookies.txt.tmp")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(dest)) {
-            dest.writeBytes(bytes)
-            tmp.delete()
-        }
-        if (!dest.isFile || dest.length() == 0L) {
-            YoutubeCookiesImport.Failed("Could not save private copy")
-        } else {
-            YoutubeCookiesImport.Ok(dest.length())
-        }
-    }.getOrElse { e ->
-        YoutubeCookiesImport.Failed("Save failed: ${e.message}")
-    }
+    return writeDesktopCookiesStore(body)
 }
+
+actual fun importYoutubeCookiesText(body: String): YoutubeCookiesImport {
+    if (body.isBlank()) return YoutubeCookiesImport.Failed("Pasted cookies text is empty")
+    if (!looksLikeNetscapeCookies(body)) {
+        return YoutubeCookiesImport.Failed("Not a Netscape cookies.txt")
+    }
+    return writeDesktopCookiesStore(body)
+}
+
+actual fun saveYoutubeCookiesFromBrowser(
+    netscapeBody: String,
+    userAgent: String,
+): YoutubeCookiesImport = YoutubeCookiesImport.Failed("In-app browser popup is only available on Android")

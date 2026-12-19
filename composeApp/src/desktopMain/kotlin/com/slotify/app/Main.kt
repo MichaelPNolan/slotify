@@ -176,9 +176,6 @@ fun main() = application {
             }
             val listener = object : ComponentAdapter() {
                 override fun componentResized(e: ComponentEvent) {
-                    val c = e.component
-                    // Diagnostic only — insets are NEVER used in setSize / adopt logic.
-                    println("RESIZE awt=${c.width}x${c.height} state=${windowState.size}")
                     noteGeom()
                 }
 
@@ -222,11 +219,7 @@ private const val OPEN_SHRINK_GRACE_MS = 2_000L
 private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
     val thread = Thread({
         val lib = x11
-        val dpy = runCatching { lib.XOpenDisplay(null) }.getOrNull()
-        if (dpy == null) {
-            println("RESIZE x11=display-none (AWT-only path)")
-            return@Thread
-        }
+        val dpy = runCatching { lib.XOpenDisplay(null) }.getOrNull() ?: return@Thread
         try {
             // Map/tile race: retry *window discovery* until the toplevel exists
             // (not a geometry poll — find once, then event-driven only).
@@ -237,10 +230,7 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
                 if (wid > 0) return@repeat
                 Thread.sleep(100)
             }
-            if (wid <= 0) {
-                println("RESIZE x11=no-window")
-                return@Thread
-            }
+            if (wid <= 0) return@Thread
             cachedX11Wid = wid
 
             // ── T13 first-open race (user 2026-12-06; intermittent return
@@ -263,59 +253,33 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
             // StructureNotifyMask — our Display connection; does not steal AWT’s mask.
             lib.XSelectInput(dpy, wid, X11.StructureNotifyMask.toLong())
             lib.XFlush(dpy)
-            println("RESIZE x11-listen wid=$wid")
 
             // One-shot unstick: AWT may still be at soft-open with no ComponentEvent.
             // XWayland surface size only (niri has no X frame to walk).
             noShrinkUntilMs = System.currentTimeMillis() + OPEN_SHRINK_GRACE_MS
             val geom = readGeom(dpy, wid)
-            println(
-                "RESIZE[map] xgeom=${geom?.w}x${geom?.h} " +
-                    "awt=${awt.width}x${awt.height} ignoreX=${ignoreXUntilMs} " +
-                    "noShrink=$noShrinkUntilMs",
-            )
-            geom?.let { applyAwtSize(awt, it.w, it.h, source = "map") }
+            geom?.let { applyAwtSize(awt, it.w, it.h) }
 
             val event = X11.XEvent()
-            var events = 0
             while (!Thread.currentThread().isInterrupted) {
                 // Blocks until the compositor resizes our window — no timer.
                 lib.XNextEvent(dpy, event)
                 event.read()
-                val type = event.type
-                events++
-                if (type == X11.ConfigureNotify) {
-                    // JNA Union: width/height at x86_64 offsets 56/60 (diagnostic only).
-                    val buf = event.pointer
-                    val cfgW = buf.getInt(56)
-                    val cfgH = buf.getInt(60)
+                if (event.type == X11.ConfigureNotify) {
                     if (System.currentTimeMillis() < ignoreXUntilMs) {
-                        val g = readGeom(dpy, wid)
-                        println(
-                            "RESIZE[x11-cfg] ${cfgW}x${cfgH} " +
-                                "xgeom=${g?.w}x${g?.h} (ignore echo)",
-                        )
                         continue
                     }
                     // XWayland surface size (XGetGeometry), not raw cfg fields
                     // (cfg can read client = outer − inset → historic border).
-                    val geom = readGeom(dpy, wid)
-                    val realW = geom?.w ?: cfgW
-                    val realH = geom?.h ?: cfgH
-                    println(
-                        "RESIZE[x11-cfg] cfg=${cfgW}x${cfgH} xgeom=${realW}x${realH} " +
-                            "awt=${awt.width}x${awt.height}",
-                    )
-                    if (realW <= 0 || realH <= 0) continue
-                    applyAwtSize(awt, realW, realH, source = "x11-cfg")
-                } else if (events <= 8) {
-                    println("RESIZE[x11-evt] type=$type n=$events")
+                    val g = readGeom(dpy, wid) ?: continue
+                    if (g.w <= 0 || g.h <= 0) continue
+                    applyAwtSize(awt, g.w, g.h)
                 }
             }
-        } catch (e: InterruptedException) {
+        } catch (_: InterruptedException) {
             // normal shutdown
-        } catch (e: Throwable) {
-            println("RESIZE x11-loop error: $e")
+        } catch (_: Throwable) {
+            // display closed or transient X11 error
         } finally {
             runCatching { lib.XCloseDisplay(dpy) }
         }
@@ -335,23 +299,17 @@ private fun startConfigureNotifyLoop(awt: java.awt.Window): Thread {
  * “inset-like” skip band: that treated real tile shrinks as noise (regression
  * 2026-12-01, rule 14).
  */
-private fun applyAwtSize(awt: java.awt.Window, w: Int, h: Int, source: String) {
+private fun applyAwtSize(awt: java.awt.Window, w: Int, h: Int) {
     SwingUtilities.invokeLater {
         if (abs(awt.width - w) <= 2 && abs(awt.height - h) <= 2) return@invokeLater
         // Post-open grace: reject X-driven shrinks only (client-size cfg after
         // map). Grows still apply so the window can fill the niri tile.
         val shrinking = w < awt.width - 2 || h < awt.height - 2
         if (shrinking && System.currentTimeMillis() < noShrinkUntilMs) {
-            println(
-                "RESIZE[$source] skip open-shrink ${w}x${h} " +
-                    "awt=${awt.width}x${awt.height} (grace)",
-            )
             return@invokeLater
         }
         ignoreXUntilMs = System.currentTimeMillis() + 250
-        println("RESIZE[$source] ${w}x${h} awt=${awt.width}x${awt.height} -> setSize")
         awt.setSize(w, h)
-        println("RESIZE[$source] setSize done awt=${awt.width}x${awt.height}")
     }
 }
 
@@ -359,10 +317,7 @@ private fun findOurWid(dpy: Pointer?): Int? {
     if (dpy == null) return null
     val cached = cachedX11Wid
     if (cached > 0 && readGeom(dpy, cached) != null) return cached
-    val found = runCatching { walkForTopLevel(dpy, "Slotify") }.getOrElse { e ->
-        println("RESIZE x11 exception: $e")
-        null
-    }
+    val found = runCatching { walkForTopLevel(dpy, "Slotify") }.getOrNull()
     if (found != null) cachedX11Wid = found.wid
     return found?.wid
 }

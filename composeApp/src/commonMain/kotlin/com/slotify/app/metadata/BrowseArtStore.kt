@@ -95,6 +95,10 @@ class BrowseArtStore(
     fun album(artist: String, album: String): BrowseArtEntry? =
         loadAlbums().albums[albumKey(artist, album)]
 
+    fun allAlbums(): Map<String, BrowseArtEntry> = loadAlbums().albums
+
+    fun allArtists(): Map<String, BrowseArtEntry> = loadArtists().artists
+
     fun putArtist(name: String, entry: BrowseArtEntry, trackKeys: List<String> = emptyList()): BrowseArtEntry {
         val d = loadArtists()
         val prev = d.artists[normalizeArtist(name)]

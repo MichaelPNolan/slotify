@@ -70,9 +70,10 @@ object ChaquopyYoutubeSource : YoutubeSource {
             if (q.isEmpty()) return@withContext emptyList()
             val mod = loadHelper()
             val cookiePath = com.slotify.app.platform.youtubeCookiesPathOrNull()
+            val cookieUa = com.slotify.app.platform.youtubeCookiesUserAgentOrNull()
             // Python returns a JSON *string* — never a list object (Chaquopy
             // cannot convert a raw Python list into a Java List here).
-            val raw = runCatching { mod.callAttr("search", q, max, cookiePath) }
+            val raw = runCatching { mod.callAttr("search", q, max, cookiePath, cookieUa) }
                 .getOrElse { e -> throw IllegalStateException(searchFailureMessage(q, e), e) }
             // PyObject for a Python str → toString() is the JSON body.
             val json = raw.toString()
@@ -92,7 +93,8 @@ object ChaquopyYoutubeSource : YoutubeSource {
             require(isSupported) { "yt-dlp runtime not available" }
             val mod = loadHelper()
             val cookiePath = com.slotify.app.platform.youtubeCookiesPathOrNull()
-            val raw = runCatching { mod.callAttr("playlist", url, max, cookiePath) }
+            val cookieUa = com.slotify.app.platform.youtubeCookiesUserAgentOrNull()
+            val raw = runCatching { mod.callAttr("playlist", url, max, cookiePath, cookieUa) }
                 .getOrElse { e ->
                     throw IllegalStateException("YouTube playlist failed: ${e.message}", e)
                 }
@@ -119,7 +121,6 @@ object ChaquopyYoutubeSource : YoutubeSource {
         val name = baseName?.takeIf { it.isNotBlank() } ?: preferredBaseNameFromSearch(result)
         // targetDir comes from Settings music root (youtubeDownloadDir) —
         // e.g. /sdcard/Music/downloads — not a hardcoded Slotify path.
-        android.util.Log.i("SlotifyYtDlp", "download → $targetDir ($name) url=${result.url}")
         if (!dir.isDirectory && !dir.mkdirs()) {
             throw IllegalStateException(
                 "Cannot create download directory (settings music folder?): $targetDir",
@@ -136,8 +137,9 @@ object ChaquopyYoutubeSource : YoutubeSource {
             )
         }
         val mod = loadHelper()
-        // Private cookies.txt when configured — path only, never contents in logs.
+        // Private cookies.txt (+ matching browser UA when saved from the in-app popup).
         val cookiePath = com.slotify.app.platform.youtubeCookiesPathOrNull()
+        val cookieUa = com.slotify.app.platform.youtubeCookiesUserAgentOrNull()
 
         var startReported = false
         val progress = dev.ffmpegkit_maintained.ytdlp.DownloadProgressCallback { pct, eta, line ->
@@ -172,6 +174,7 @@ object ChaquopyYoutubeSource : YoutubeSource {
                 name,
                 progress,
                 cookiePath,
+                cookieUa,
             )
         }.getOrElse { e ->
             throw IllegalStateException(downloadFailureMessage(e, cookiePath != null), e)
@@ -485,7 +488,6 @@ object ChaquopyYoutubeSource : YoutubeSource {
             runCatching {
                 val obj = json.parseToJsonElement(trimmed)
                 if (obj is kotlinx.serialization.json.JsonObject && obj.containsKey("error")) {
-                    android.util.Log.w("SlotifyYtDlp", "search error: ${obj["error"]}")
                     return emptyList()
                 }
             }
@@ -514,15 +516,18 @@ import json
 import os
 
 
-def _apply_cookie(opts, cookiefile):
+def _apply_cookie(opts, cookiefile, user_agent=None):
     # Path only — never log cookiefile or file contents.
     if cookiefile and str(cookiefile).strip():
         p = str(cookiefile)
         if os.path.isfile(p) and os.path.getsize(p) > 0:
             opts["cookiefile"] = p
+    if user_agent and str(user_agent).strip():
+        headers = opts.setdefault("http_headers", {})
+        headers["User-Agent"] = str(user_agent).strip()
 
 
-def search(query, max_n=8, cookiefile=None):
+def search(query, max_n=8, cookiefile=None, user_agent=None):
     # Return a JSON *string* (never a Python list) for Chaquopy callAttr.
     import yt_dlp
     n = max(1, min(int(max_n), 25))
@@ -534,7 +539,7 @@ def search(query, max_n=8, cookiefile=None):
         "noplaylist": True,
         "playlistend": n,
     }
-    _apply_cookie(opts, cookiefile)
+    _apply_cookie(opts, cookiefile, user_agent)
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info("ytsearch%d:%s" % (n, str(query)), download=False)
@@ -559,7 +564,7 @@ def search(query, max_n=8, cookiefile=None):
     return json.dumps(out)
 
 
-def playlist(url, max_n=100, cookiefile=None):
+def playlist(url, max_n=100, cookiefile=None, user_agent=None):
     # Flat entries of a playlist URL — JSON string for Chaquopy callAttr.
     import yt_dlp
     n = max(1, min(int(max_n), 500))
@@ -570,7 +575,7 @@ def playlist(url, max_n=100, cookiefile=None):
         "skip_download": True,
         "playlistend": n,
     }
-    _apply_cookie(opts, cookiefile)
+    _apply_cookie(opts, cookiefile, user_agent)
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(str(url), download=False)
@@ -593,7 +598,7 @@ def playlist(url, max_n=100, cookiefile=None):
     return json.dumps(out)
 
 
-def download(url, out_dir, base_name, progress_cb=None, cookiefile=None):
+def download(url, out_dir, base_name, progress_cb=None, cookiefile=None, user_agent=None):
     # out_dir is an absolute Android path (e.g. /sdcard/Music/Slotify/downloads).
     # yt-dlp only needs normal filesystem write access there — not SAF.
     import yt_dlp
@@ -606,13 +611,23 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None):
     # networks. Try known-good client sets before giving up (no re-encode).
     # tv_downgraded first: recent YouTube “The page needs to be reloaded”
     # UNPLAYABLE responses clear on that client (yt-dlp #17389).
-    client_attempts = [
-        ["tv_downgraded", "tv"],
-        ["android", "web"],
-        ["ios", "tv"],
-        ["web_safari", "mweb"],
-        [],  # yt-dlp default (desktop parity — often works when forced clients fail)
-    ]
+    # When a real browser User-Agent was saved alongside cookies, try web
+    # clients first so the cookies and TLS/UA match the web session.
+    if user_agent and str(user_agent).strip():
+        client_attempts = [
+            ["web_safari", "mweb", "web"],
+            ["mweb", "web_safari"],
+            ["tv_downgraded", "tv"],
+            ["ios", "tv"],
+            [],  # yt-dlp default
+        ]
+    else:
+        client_attempts = [
+            ["android", "web"],
+            ["ios", "tv"],
+            ["web_safari", "mweb"],
+            [],  # yt-dlp default (desktop parity — often works when forced clients fail)
+        ]
     # Preferred audio → any audio → any stream (video remuxed away later).
     # A "format not available" error must walk this list, not abort.
     format_attempts = [
@@ -637,13 +652,13 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None):
                 "writethumbnail": True,
                 "retries": 2,
                 "fragment_retries": 3,
-                # Keep android app from looking like a blank UA.
+                # Let yt-dlp pick each client's native User-Agent unless a
+                # matching browser UA is supplied alongside browser cookies.
                 "http_headers": {
-                    "User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36",
                     "Referer": "https://www.youtube.com/",
                 },
             }
-            _apply_cookie(opts, cookiefile)
+            _apply_cookie(opts, cookiefile, user_agent)
             if clients:
                 opts["extractor_args"] = {"youtube": {"player_client": clients}}
             if progress_cb is not None:
@@ -700,7 +715,7 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None):
             raise RuntimeError(
                 "The page needs to be reloaded: Download error — "
                 "YouTube rejected every player client. Retry; if it persists, "
-                "import cookies.txt in Settings."
+                "open Settings → YouTube cookies (in-app browser popup or cookies.txt)."
             )
         raise RuntimeError("yt-dlp download failed: %s" % last_err)
 

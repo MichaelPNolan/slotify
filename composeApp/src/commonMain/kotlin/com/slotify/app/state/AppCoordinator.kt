@@ -34,6 +34,7 @@ import com.slotify.app.metadata.BrowseArtEntry
 import com.slotify.app.metadata.isUsableArtistPhotoUrl
 import com.slotify.app.metadata.isUsableAlbumArtUrl
 import com.slotify.app.metadata.formatEmptyFields
+import com.slotify.app.metadata.isAlbumBanned
 import com.slotify.app.metadata.isMissingArtistName
 import com.slotify.app.metadata.missingEmptyFields
 import com.slotify.app.metadata.MusicMetaService
@@ -574,6 +575,29 @@ class AppCoordinator(
             embedArt = { path, bytes, force ->
                 youtube.embedArt(path, bytes, force = force)
             },
+            storeAlbumArt = { artist, album, url, provider, bytes, track, onlyIfMissing ->
+                if (onlyIfMissing) {
+                    browseArt.storeRemoteAlbumArtIfMissing(
+                        artist = artist,
+                        album = album,
+                        newUrl = url,
+                        provider = provider,
+                        newBytes = bytes,
+                        track = track,
+                    )
+                } else {
+                    browseArt.storeRemoteAlbumArt(
+                        artist = artist,
+                        album = album,
+                        newUrl = url,
+                        provider = provider,
+                        newBytes = bytes,
+                        track = track,
+                    )
+                }
+            },
+            albumArtBytesForTrack = { track -> browseArt.albumArtBytesForTrack(track) },
+            albumArtUrlForTrack = { track -> browseArt.albumArtUrlForTrack(track) },
             nowPlayingPath = { _nowPlaying.value?.path },
             showMessage = { msg -> showMessage(msg) },
             emit = { emit(it) },
@@ -599,8 +623,8 @@ class AppCoordinator(
 
     val albumSearchStatus: StateFlow<String?> = trackCuration.albumSearchStatus
 
-    suspend fun enrichRow(row: ResolvedPlaylistTrack): TrackMetadata? =
-        trackCuration.enrichRow(row)
+    suspend fun enrichRow(row: ResolvedPlaylistTrack, automatic: Boolean = false): TrackMetadata? =
+        trackCuration.enrichRow(row, automatic = automatic)
 
     suspend fun ensureArtworkForRow(row: ResolvedPlaylistTrack) =
         trackCuration.ensureArtworkForRow(row)
@@ -651,6 +675,19 @@ class AppCoordinator(
             showMessage = { showMessage(it) },
             libraryTracks = { _library.value },
             effectiveAlbumName = { t -> effectiveAlbumName(t) },
+            onAlbumArtUpdated = { _, _, tracks ->
+                val current = _nowPlaying.value?.path
+                for (t in tracks) {
+                    coverArtCache.remove(t.filePath)
+                    runCatching {
+                        coverArtCache.remove(com.slotify.app.data.resolveSymlinkTarget(t.filePath))
+                    }
+                }
+                if (current != null) {
+                    coverArtCache.remove(current)
+                    scope.launch { reloadCoverArt(current) }
+                }
+            },
         ),
     )
 
@@ -658,6 +695,8 @@ class AppCoordinator(
     val browseArtRevision: StateFlow<Int> = browseArt.revision
     val artistLookupStatus: StateFlow<String?> = browseArt.artistLookupStatus
     val artistLookupTarget: StateFlow<String?> = browseArt.artistLookupTarget
+    val pendingAlbumArtOverwrite: StateFlow<PendingAlbumArtOverwrite?> =
+        browseArt.pendingAlbumArtOverwrite
 
     fun artistPhotoUrl(artist: String): String? = browseArt.artistPhotoUrl(artist)
 
@@ -666,11 +705,17 @@ class AppCoordinator(
     fun albumArtUrl(artist: String, album: String): String? =
         browseArt.albumArtUrl(artist, album)
 
+    suspend fun albumArtBytesForTrack(track: LocalTrack): ByteArray? =
+        browseArt.albumArtBytesForTrack(track)
+
     suspend fun collectAlbumArtCandidates(track: LocalTrack): List<String> =
         browseArt.collectAlbumArtCandidates(track)
 
-    fun setAlbumArt(artist: String, album: String, url: String) =
-        browseArt.setAlbumArt(artist, album, url)
+    fun setAlbumArt(artist: String, album: String, url: String, track: LocalTrack? = null) =
+        browseArt.setAlbumArt(artist, album, url, track = track)
+
+    fun resolveAlbumArtOverwrite(overwrite: Boolean) =
+        browseArt.resolveAlbumArtOverwrite(overwrite)
 
     fun ensureArtistLookup(
         artist: String,
@@ -690,69 +735,107 @@ class AppCoordinator(
     fun ensureAlbumArt(artist: String, album: String, sampleTracks: List<LocalTrack>) =
         browseArt.ensureAlbumArt(artist, album, sampleTracks)
 
+    /** Cooperative stop for graceful shutdown. */
+    private val inFlightLibraryMetaKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun trackHasValidAlbum(track: LocalTrack, meta: com.slotify.app.metadata.TrackMetadata?): Boolean {
+        val stored = meta?.album?.trim().orEmpty()
+        if (stored.isNotEmpty() && meta != null && !meta.isAlbumBanned(stored) &&
+            !stored.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true)
+        ) {
+            return true
+        }
+        val effective = trackPanel.effectiveAlbumName(track)
+            ?.takeIf { !it.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true) }
+        return effective != null
+    }
+
     /**
      * After [player.load]: ensure browse art for this track. Metadata comes
      * from SQL only — never import directory sidecars on the play path.
      */
     private fun kickPlaybackMetadata(entry: QueueEntry) {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             val canonical = canonicalTrackKey(entry.path)
-            val hit = metadataStore.get(canonical)
-            if (hit != null) {
-                val track = _library.value.find { t ->
-                    t.filePath == entry.path ||
-                        com.slotify.app.data.resolveSymlinkTarget(t.filePath) == entry.path
-                }
-                if (track != null) {
-                    runCatching { ensureArtworkForRow(panelRow(track)) }
-                }
-                return@launch
-            }
             val track = _library.value.find { t ->
                 t.filePath == entry.path ||
                     com.slotify.app.data.resolveSymlinkTarget(t.filePath) == entry.path
             } ?: return@launch
-            // SQL miss → network enrich only (no sidecar read).
+            val hit = metadataStore.get(canonical)
+            if (hit != null) {
+                if (trackCuration.hasAlbumAndArt(track, hit)) return@launch
+                runCatching { ensureArtworkForRow(panelRow(track)) }
+                return@launch
+            }
+            // SQL miss → target only if track lacks album or art.
             ensureLibraryTracksMeta(listOf(track))
         }
     }
 
     /**
-     * Fill TrackMetadata for library tracks that have none (info panel +
-     * album-art sources). Durable key is [canonicalTrackKey] only.
+     * Fill [TrackMetadata] for library tracks that actually lack album or art.
+     * Tracks that already carry both a valid album and art (SQL, BrowseArtStore,
+     * or local `.cover.jpg`/embedded) are skipped completely so opening an album
+     * or playing a track never triggers unnecessary provider searches.
      * **SQL + network only** — no directory sidecar import.
      */
     fun ensureLibraryTracksMeta(tracks: List<LocalTrack>) {
         scope.launch(Dispatchers.IO) {
             val missing = tracks.filter { t ->
-                metadataStore.get(canonicalTrackKey(t.filePath)) == null
+                val key = canonicalTrackKey(t.filePath)
+                if (key in inFlightLibraryMetaKeys) return@filter false
+                val meta = metadataStore.get(key)
+                if (trackCuration.hasAlbumAndArt(t, meta)) return@filter false
+                val hasAlbum = trackHasValidAlbum(t, meta)
+                // Already has album and metadata art rejected → user opted out of art.
+                if (hasAlbum && meta?.artworkRejected == true) return@filter false
+                // If a SQL row already exists (e.g. prior enrich found nothing) and art was
+                // already attempted this session, don't re-hit providers on every view/play.
+                if (meta != null && hasAlbum && trackCuration.autoArtAlreadyAttempted(t.filePath)) {
+                    return@filter false
+                }
+                true
             }
             if (missing.isEmpty()) return@launch
-            for (t in missing) {
-                val cleanedTitle = stripOfficialNoise(t.displayTitle)
-                if (cleanedTitle != t.displayTitle && !t.filePath.startsWith("content://")) {
-                    withContext(Dispatchers.IO) {
-                        writeAudioMetadata(
-                            path = t.filePath,
-                            title = cleanedTitle,
-                            artist = null,
-                            album = null,
-                            isrc = null,
-                        )
+            val claimed = missing.filter { inFlightLibraryMetaKeys.add(canonicalTrackKey(it.filePath)) }
+            if (claimed.isEmpty()) return@launch
+            try {
+                for (t in claimed) {
+                    val key = canonicalTrackKey(t.filePath)
+                    val meta = metadataStore.get(key)
+                    if (trackCuration.hasAlbumAndArt(t, meta)) continue
+                    val hasAlbum = trackHasValidAlbum(t, meta)
+                    if (hasAlbum && meta?.artworkRejected == true) continue
+                    if (hasAlbum) trackCuration.markAutoArtAttempted(t.filePath)
+                    val cleanedTitle = stripOfficialNoise(t.displayTitle)
+                    if (cleanedTitle != t.displayTitle && !t.filePath.startsWith("content://")) {
+                        withContext(Dispatchers.IO) {
+                            writeAudioMetadata(
+                                path = t.filePath,
+                                title = cleanedTitle,
+                                artist = null,
+                                album = null,
+                                isrc = null,
+                            )
+                        }
+                        _library.value = _library.value.map { row ->
+                            if (row.filePath == t.filePath) row.copy(title = cleanedTitle) else row
+                        }
                     }
-                    _library.value = _library.value.map { row ->
-                        if (row.filePath == t.filePath) row.copy(title = cleanedTitle) else row
-                    }
+                    musicMeta.enrichTrack(
+                        trackKey = key,
+                        title = cleanedTitle,
+                        artist = t.displayArtist.takeIf { it != "Unknown artist" } ?: "",
+                        album = trackPanel.effectiveAlbumName(t) ?: t.album,
+                        isrc = t.isrc ?: "",
+                    )
                 }
-                musicMeta.enrichTrack(
-                    trackKey = canonicalTrackKey(t.filePath),
-                    title = cleanedTitle,
-                    artist = t.displayArtist.takeIf { it != "Unknown artist" } ?: "",
-                    album = t.album,
-                    isrc = t.isrc ?: "",
-                )
+                withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
+            } finally {
+                for (t in claimed) {
+                    inFlightLibraryMetaKeys.remove(canonicalTrackKey(t.filePath))
+                }
             }
-            withContext(Dispatchers.IO) { repository.saveLibrary(_library.value) }
         }
     }
 
@@ -772,7 +855,7 @@ class AppCoordinator(
             getMetaForRow = { row -> getMetaForRow(row) },
             putMetaForRow = { row, meta -> putMetaForRow(row, meta) },
             emit = { emit(it) },
-            enrichRow = { row -> trackCuration.enrichRow(row) },
+            enrichRow = { row, automatic -> trackCuration.enrichRow(row, automatic = automatic) },
         ),
     )
 
@@ -868,7 +951,10 @@ class AppCoordinator(
     fun toggleMemberMetadataFillEmpty(tracks: List<LocalTrack>, memberLabel: String) =
         trackPanel.toggleMemberMetadataFillEmpty(tracks, memberLabel)
 
-    /** Load art for the backdrop: per-song sidecar → embedded → cover.jpg. */
+    /**
+     * Load art for the backdrop: track `.cover.jpg` → track embedded art →
+     * known album's single artwork (BrowseArtStore / sibling track fallback).
+     */
     private suspend fun reloadCoverArt(path: String?) {
         if (path == null) {
             _coverArt.value = null
@@ -879,11 +965,32 @@ class AppCoordinator(
             return
         }
         val art: ImageBitmap? = withContext(Dispatchers.IO) {
-            val bytes = resolveSongArtwork(path) { p -> coverArtReader.readArt(p) }
+            val ownBytes = resolveSongArtwork(path) { p -> coverArtReader.readArt(p) }
+            val bytes = ownBytes?.takeIf { it.isNotEmpty() } ?: resolveAlbumFallbackBytes(path)
             bytes?.let { raw -> runCatching { raw.decodeToImageBitmap() }.getOrNull() }
         }
         if (art != null) coverArtCache.put(path, art)
         if (nowPlaying.value?.path == path) _coverArt.value = art
+    }
+
+    /** Resolve the single album artwork for a track whose own file has no art. */
+    private suspend fun resolveAlbumFallbackBytes(path: String): ByteArray? {
+        val track = _library.value.find { t ->
+            pathsReferToSameFile(t.filePath, path)
+        }
+        if (track != null) {
+            return browseArt.albumArtBytesForTrack(track)
+        }
+        val np = _nowPlaying.value?.takeIf { pathsReferToSameFile(it.path, path) } ?: return null
+        val artist = np.artist.trim()
+        val album = metadataStore.get(canonicalTrackKey(path))?.album?.trim().orEmpty()
+        if (artist.isEmpty() || artist.equals(com.slotify.app.library.UNKNOWN_ARTIST, ignoreCase = true)) {
+            return null
+        }
+        if (album.isEmpty() || album.equals(com.slotify.app.library.UNKNOWN_ALBUM, ignoreCase = true)) {
+            return null
+        }
+        return browseArt.albumArtBytes(artist, album)
     }
 
     /**
@@ -1406,11 +1513,6 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 if (atEnd) {
                     // Completed should have advanced; give it a moment, then go next.
                     if (nowMs() - playback.playIntentAtMs < 1_200L) continue
-                    println(
-                        "[SlotifyDyn] WATCHDOG reason=atEnd pos=${snap.positionMs} " +
-                            "dur=${snap.durationMs} playing=${snap.isPlaying} " +
-                            "path=${snap.currentPath?.substringAfterLast('/')}",
-                    )
                     playback.intentionalPause = false
                     playback.playIntentAtMs = nowMs()
                     playback.lastPlayAtMs = nowMs()
@@ -1424,11 +1526,6 @@ private val metaplayManager: MetaplaylistManager by lazy {
                     // Still preparing (or prepare hung). Wait longer than the
                     // stall grace before skipping — cold files can be slow.
                     if (sinceLoad < WATCHDOG_PREPARE_MS) continue
-                    println(
-                        "[SlotifyDyn] WATCHDOG reason=prepareStuck pos=${snap.positionMs} " +
-                            "dur=${snap.durationMs} playing=${snap.isPlaying} " +
-                            "sinceLoad=$sinceLoad path=${snap.currentPath?.substringAfterLast('/')}",
-                    )
                     emit("Playback prepare stuck — skipping to next track")
                     playback.intentionalPause = false
                     playback.playIntentAtMs = nowMs()
@@ -1438,12 +1535,6 @@ private val metaplayManager: MetaplaylistManager by lazy {
                 }
                 // Prepared but not playing and not at EOS → stalled/bad file.
                 if (sinceIntent < WATCHDOG_GRACE_MS) continue
-                println(
-                    "[SlotifyDyn] WATCHDOG reason=stalled pos=${snap.positionMs} " +
-                        "dur=${snap.durationMs} playing=${snap.isPlaying} " +
-                        "sinceIntent=$sinceIntent sinceLoad=$sinceLoad " +
-                        "path=${snap.currentPath?.substringAfterLast('/')}",
-                )
                 emit("Playback problem — skipping to next track")
                 playback.intentionalPause = false
                 playback.playIntentAtMs = nowMs()
@@ -1861,14 +1952,30 @@ private val metaplayManager: MetaplaylistManager by lazy {
     /** Settings status line — never cookie contents. */
     val youtubeCookiesStatus: StateFlow<String> = youtubeFetch.cookiesStatus
 
-    /** SAF/desktop pick → private copy. Replaces any previous cookies file. */
+    /** SAF/desktop pick → private copy. Replaces any previous cookies source. */
     fun importYoutubeCookiesFromPicker() = youtubeFetch.importCookiesFromPicker()
+
+    /** Paste Netscape cookies.txt text → private copy. Replaces any previous cookies source. */
+    fun importYoutubeCookiesFromText(body: String) = youtubeFetch.importCookiesFromText(body)
+
+    /** Save in-app browser popup cookies + matching User-Agent. Replaces any imported file. */
+    fun saveYoutubeCookiesFromBrowser(netscapeBody: String, userAgent: String) =
+        youtubeFetch.saveCookiesFromBrowser(netscapeBody, userAgent)
 
     /** Delete the private cookies copy (yt-dlp then runs unauthenticated). */
     fun clearYoutubeCookiesFromSettings() = youtubeFetch.clearCookies()
 
     /** Absolute private path for yt-dlp `cookiefile` (null = unauthenticated). */
     fun youtubeCookiesPathForYtDlp(): String? = youtubeFetch.cookiesPathForYtDlp()
+
+    /** Matching browser User-Agent when in-app browser cookies are active; else null. */
+    fun youtubeCookiesUserAgentForYtDlp(): String? = youtubeFetch.cookiesUserAgentForYtDlp()
+
+    /** Active mutually exclusive cookies source mode. */
+    fun youtubeCookiesMode() = youtubeFetch.cookiesMode()
+
+    /** True when this platform supports the in-app browser cookies popup. */
+    fun youtubeCookiesBrowserSupported(): Boolean = youtubeFetch.cookiesBrowserSupported()
 
     // ── Spotify fetch slice (T63.1) ──
     // Slice ownership: SpotifyFetchCoordinator. AppCoordinator keeps the public
@@ -2550,6 +2657,9 @@ private val metaplayManager: MetaplaylistManager by lazy {
     fun playMetaplay(metaplayId: String, startWith: LocalTrack? = null) =
         metaplaySession.playMetaplay(metaplayId, startWith)
 
+    fun toggleMetaplayPlay(metaplayId: String) =
+        metaplaySession.toggleMetaplayPlay(metaplayId)
+
     fun playMetaplayTrack(metaplayId: String, track: LocalTrack) =
         metaplaySession.playMetaplayTrack(metaplayId, track)
 
@@ -2705,9 +2815,6 @@ private val metaplayManager: MetaplaylistManager by lazy {
         if (shards.isDirectory && shards.deleteRecursively()) removed++
         val legacy = File(dir, "legacy_json")
         if (legacy.isDirectory && legacy.deleteRecursively()) removed++
-        if (removed > 0) {
-            println("T18: purged $removed obsolete migration JSON entr${if (removed == 1) "y" else "ies"}")
-        }
     }
 
     // ── UI façades (T6): no direct store/player/youtube access from ui/ ──
@@ -2789,12 +2896,6 @@ private val metaplayManager: MetaplaylistManager by lazy {
         )
         // Desktop: select PLATFORM vs Rust VLC filter before pushing the plan.
         notifyDynamicsEngine(_settings.value.dynamicsEngine)
-        println(
-            "TRACE applyLoudness: engine=${_settings.value.dynamicsEngine} " +
-                "boost=${plan.boostDb} limiter=${plan.enableLimiter} " +
-                "thr=${plan.limiterThresholdDb} neutral=${plan.isNeutral} " +
-                "mean=$mean pl=$activePl",
-        )
         player.setLoudnessCorrection(
             plan.boostDb,
             enableLimiter = plan.enableLimiter,

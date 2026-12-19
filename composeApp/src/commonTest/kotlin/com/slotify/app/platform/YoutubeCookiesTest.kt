@@ -37,14 +37,14 @@ class YoutubeCookiesTest {
     fun authFailureWithoutCookiesMentionsSettings() {
         val msg = youtubeAuthFailureMessage(hasCookies = false)
         assertTrue(msg.contains("Settings"))
-        assertTrue(msg.contains("cookies.txt", ignoreCase = true))
+        assertTrue(msg.contains("YouTube cookies"))
         assertFalse(msg.contains("CONSENT=")) // no cookie values
     }
 
     @Test
     fun authFailureWithCookiesSuggestsRefresh() {
         val msg = youtubeAuthFailureMessage(hasCookies = true)
-        assertTrue(msg.contains("expired", ignoreCase = true) || msg.contains("re-import", ignoreCase = true) || msg.contains("again", ignoreCase = true))
+        assertTrue(msg.contains("expired", ignoreCase = true) || msg.contains("refresh", ignoreCase = true) || msg.contains("sign in", ignoreCase = true))
         assertFalse(msg.contains("/secrets/"))
     }
 
@@ -72,9 +72,9 @@ class YoutubeCookiesTest {
         val without = youtubePageReloadMessage(hasCookies = false)
         assertTrue(without.contains("reloaded", ignoreCase = true))
         assertTrue(without.contains("Settings"))
-        assertTrue(without.contains("cookies.txt", ignoreCase = true))
+        assertTrue(without.contains("YouTube cookies", ignoreCase = true))
         val with = youtubePageReloadMessage(hasCookies = true)
-        assertTrue(with.contains("cookies.txt", ignoreCase = true))
+        assertTrue(with.contains("YouTube cookies", ignoreCase = true))
         assertFalse(with.contains("/secrets/"))
     }
 
@@ -85,5 +85,49 @@ class YoutubeCookiesTest {
         assertTrue(label == "Not configured" || label.startsWith("Configured"))
         assertFalse(label.contains("CONSENT"))
         assertFalse(label.contains("SID="))
+    }
+
+    @Test
+    fun parsesCookieManagerHeaderAndFormatsValidNetscape() {
+        val yt = parseCookieManagerHeader(
+            domain = "youtube.com",
+            header = "VISITOR_INFO1_LIVE=abc123==; YSC=xyz789; SOCS=CAISNQgDEitib3F; empty=; malformed",
+        )
+        val mobileYt = parseCookieManagerHeader(
+            domain = ".youtube.com",
+            header = "YSC=xyz789; PREF=f6=400",
+        )
+        val netscape = formatNetscapeCookies(yt + mobileYt)
+        assertTrue(looksLikeNetscapeCookies(netscape))
+        assertTrue(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tVISITOR_INFO1_LIVE\tabc123=="))
+        assertTrue(netscape.contains(".youtube.com\tTRUE\t/\tTRUE\t0\tPREF\tf6=400"))
+        assertFalse(netscape.contains("empty="))
+        // Deduplication keeps one YSC row.
+        assertEquals(1, netscape.lines().count { it.contains("\tYSC\t") })
+
+        val summary = summarizeNetscapeCookies(netscape)
+        assertEquals(4, summary.totalCount)
+        assertTrue(summary.hasYoutubeDomainCookie)
+        assertFalse(summary.hasYoutubeAccountAuth)
+    }
+
+    @Test
+    fun summarizeDetectsSignedInAccountCookiesWithoutLeakingValues() {
+        val google = parseCookieManagerHeader(
+            domain = "google.com",
+            header = "SAPISID=secret_sapisid_val; HSID=hsid_val",
+        )
+        val netscape = formatNetscapeCookies(google)
+        val summary = summarizeNetscapeCookies(netscape)
+        assertEquals(2, summary.totalCount)
+        assertTrue(summary.hasYoutubeAccountAuth)
+    }
+
+    @Test
+    fun detectsActionableCookieErrorMessages() {
+        assertTrue(isYoutubeCookieActionableMessage(youtubeAuthFailureMessage(false)))
+        assertTrue(isYoutubeCookieActionableMessage(youtubePageReloadMessage(true)))
+        assertFalse(isYoutubeCookieActionableMessage("Downloading… 45%"))
+        assertFalse(isYoutubeCookieActionableMessage(null))
     }
 }

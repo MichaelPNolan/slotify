@@ -166,8 +166,6 @@ class LoudnessStore(
             doc = d.copy(playlists = d.playlists + (id to profile))
             if (savePlaylistRow != null) {
                 runCatching { savePlaylistRow(id, profile) }
-                    .exceptionOrNull()
-                    ?.let { println("Loudness persist FAILED: ${it.message ?: it}") }
             } else {
                 persistLocked()
             }
@@ -187,8 +185,6 @@ class LoudnessStore(
     private fun persistTrackLocked(key: String, entry: TrackLoudness) {
         if (saveTrackRow != null) {
             runCatching { saveTrackRow(key, entry) }
-                .exceptionOrNull()
-                ?.let { println("Loudness persist FAILED: ${it.message ?: it}") }
         } else {
             persistLocked()
         }
@@ -198,8 +194,6 @@ class LoudnessStore(
     private fun persistLocked() {
         val d = doc ?: return
         runCatching { write(json.encodeToString(LoudnessDocument.serializer(), d)) }
-            .exceptionOrNull()
-            ?.let { println("Loudness persist FAILED: ${it.message ?: it}") }
     }
 }
 

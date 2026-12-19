@@ -72,7 +72,6 @@ object DynamicBalancingAndroidRust {
             }.onSuccess {
                 lib = it
                 isAvailable = true
-                Log.i(TAG, "rust dynamics lib loaded (Android host)")
             }.onFailure {
                 isAvailable = false
                 Log.w(TAG, "rust dynamics lib load failed: ${it.message}")

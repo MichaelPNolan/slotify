@@ -5,7 +5,6 @@ import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.Structure
-import com.slotify.app.playback.VlcAttachTrace
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.pow
@@ -92,8 +91,6 @@ object DynamicBalancingLinux {
             if (!f.isFile) continue
             runCatching {
                 return Native.load(f.absolutePath, SlotifyDynRust::class.java)
-            }.onFailure {
-                println("SlotifyDyn load failed $path: ${it.message}")
             }
         }
         return runCatching {
@@ -120,13 +117,7 @@ object DynamicBalancingLinux {
         enableLimiter: Boolean,
         limiterThresholdDb: Float,
     ): Boolean {
-        val api = core
-        VlcAttachTrace.log(
-            "apply",
-            "core=${api != null} mp=${mediaPlayer != null} rust=$useRustEngine " +
-                "boost=$boostDb limiter=$enableLimiter thr=$limiterThresholdDb",
-        )
-        if (api == null) return false
+        val api = core ?: return false
         val boost = boostDb.coerceIn(-24f, 24f)
 
         if (useRustEngine) {
@@ -188,24 +179,12 @@ object DynamicBalancingLinux {
             if (enableLimiter) 1 else 0,
             thr,
         )
-        // Console proof that Custom makeup/limit reached the shared Rust plan.
-        println(
-            "SlotifyDyn rust plan makeup=${boost}dB " +
-                "limiter=$enableLimiter thr=${thr}dB rc=$rc",
-        )
         val chain = vlcRustDynamicsFilterChain(boost, enableLimiter)
-        VlcAttachTrace.log(
-            "applyRust",
-            "chain='$chain' rustLib=${rust != null} sdp_rc=$rc mp=${mediaPlayer != null}",
-        )
         // Only the media-player object. Global config_PutPsz makes *every* aout
         // (playlist + input) try the filter; the extra aout then logs
         // "cannot add user audio filter" even when the input chain works.
         if (mediaPlayer != null) {
-            val setRc = setString(api, mediaPlayer, "audio-filter", chain)
-            VlcAttachTrace.log("var_Set", "audio-filter='$chain' rc=$setRc")
-        } else {
-            VlcAttachTrace.log("var_Set", "SKIPPED null mediaPlayer")
+            setString(api, mediaPlayer, "audio-filter", chain)
         }
         return rc == 0
     }
@@ -221,19 +200,11 @@ object DynamicBalancingLinux {
         // Native C string; var_SetChecked dups it (string_ops.pf_dup).
         val cstr = Memory(value.toByteArray(Charsets.UTF_8).size + 1L)
         cstr.setString(0, value, "UTF-8")
-        val rc = api.var_SetChecked(obj, name, VLC_VAR_STRING, VlcValue.ofString(cstr))
-        // Only log Rust-path filters (avoid spamming platform compressor lines).
-        if (value.contains("slotify") || value.isEmpty()) {
-            println("var_SetChecked string $name='$value' rc=$rc")
-        }
-        return rc
+        return api.var_SetChecked(obj, name, VLC_VAR_STRING, VlcValue.ofString(cstr))
     }
 
     private fun setFloat(api: LibVlcCore, obj: Pointer, name: String, value: Float) {
         api.var_Create(obj, name, VLC_VAR_FLOAT or VLC_VAR_DOINHERIT)
-        val rc = api.var_SetChecked(obj, name, VLC_VAR_FLOAT, VlcValue.ofFloat(value))
-        if (useRustEngine) {
-            println("var_SetChecked float $name=$value rc=$rc")
-        }
+        api.var_SetChecked(obj, name, VLC_VAR_FLOAT, VlcValue.ofFloat(value))
     }
 }

@@ -74,7 +74,7 @@ object OperationalSql {
     }.getOrNull()
 
     fun writeLoudness(content: String) {
-        val result = runCatching {
+        runCatching {
             val doc = AppJson.decodeFromString<LoudnessDocument>(content)
             val trackRows = doc.tracks.map { (path, t) ->
                 LoudnessWire(
@@ -111,10 +111,6 @@ object OperationalSql {
                     ),
                 )
             }
-        }
-        result.exceptionOrNull()?.let { e ->
-            // Never silent — a failed persist looks like “chips vanish on restart”.
-            println("Loudness persist FAILED: ${e.message ?: e}")
         }
         // JSON-PATH SUPERSEDED by rusqlite loudness — remove after stable cutover (T18)
     }

@@ -1581,6 +1581,22 @@ class PlaybackController(
 
     fun persistPlaybackProgressPublic() = persistPlaybackProgress()
 
+    fun isPlayerPlaying(): Boolean = player.snapshot.value.isPlaying
+
+    fun hasActiveNowPlaying(): Boolean = _nowPlaying.value != null
+
+    fun pausePlayback() {
+        persistPlaybackProgress()
+        intentionalPause = true
+        player.pause()
+    }
+
+    fun resumePlayback() {
+        intentionalPause = false
+        playIntentAtMs = nowMs()
+        player.play()
+    }
+
     fun kickRadioLookaheadPublic() = kickRadioLookahead()
 
     /** Next [limit] live-queue paths after the playhead (Up Next for waveform prep). */

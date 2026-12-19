@@ -1557,7 +1557,7 @@ private fun SetAlbumArtDialog(
                                     modifier = Modifier
                                         .size(88.dp)
                                         .clickable {
-                                            state.setAlbumArt(artist, album, url)
+                                            state.setAlbumArt(artist, album, url, track = track)
                                             onDismiss()
                                         },
                                 )

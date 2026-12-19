@@ -229,6 +229,22 @@ class MetaplaySessionService(
         scope.launch { playMetaplayNow(item, startWith) }
     }
 
+    /** Play / stop toggle for a metaplaylist card button (mirrors [PlaybackController.togglePlaylistPlay]). */
+    fun toggleMetaplayPlay(metaplayId: String) {
+        val isActive = manager.activeId.value == metaplayId
+        if (isActive && playback.hasActiveNowPlaying() && playback.isPlayerPlaying()) {
+            playback.pausePlayback()
+            host.emit("Paused — press play to resume")
+            return
+        }
+        // Same metaplaylist, paused with a queue → resume in place.
+        if (isActive && playback.hasActiveNowPlaying() && queue.isNotEmpty() && queueIndex in queue.indices) {
+            playback.resumePlayback()
+            return
+        }
+        playMetaplay(metaplayId)
+    }
+
     /** Double-tap / explicit pick: begin MetaPlay at this track (same as playlist play). */
     fun playMetaplayTrack(metaplayId: String, track: LocalTrack) {
         playMetaplay(metaplayId, startWith = track)

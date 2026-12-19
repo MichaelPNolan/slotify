@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.SuggestionChipDefaults
@@ -43,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.slotify.app.model.RemoteTrack
+import com.slotify.app.platform.YoutubeCookiesBrowserDialog
+import com.slotify.app.platform.isYoutubeCookieActionableMessage
 import com.slotify.app.state.AppCoordinator
 import com.slotify.app.youtube.YoutubeQuery
 import com.slotify.app.youtube.YoutubeRanking
@@ -70,6 +73,7 @@ fun FindOnYoutubeDialog(
     var emptyNote by remember { mutableStateOf<String?>(null) }
     var lastQueryUsed by remember { mutableStateOf<String?>(null) }
     var searchSeq by remember { mutableStateOf(0) }
+    var showCookiesBrowser by remember { mutableStateOf(false) }
     val status by state.youtubeStatus.collectAsState()
     val scope = rememberCoroutineScope()
 
@@ -223,6 +227,17 @@ fun FindOnYoutubeDialog(
                     )
                 }
 
+                val showCookiesAction = state.youtubeCookiesBrowserSupported() &&
+                    (isYoutubeCookieActionableMessage(status) || isYoutubeCookieActionableMessage(error))
+                if (showCookiesAction) {
+                    OutlinedButton(
+                        onClick = { showCookiesBrowser = true },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Open browser cookies popup…")
+                    }
+                }
+
                 if (results.isEmpty() && !searching && status == null && error == null && emptyNote == null) {
                     Text(
                         "Stream copy — the original opus audio is kept, never re-encoded.",
@@ -272,6 +287,16 @@ fun FindOnYoutubeDialog(
             TextButton(onClick = onDismiss) { Text("Close") }
         },
     )
+
+    if (showCookiesBrowser) {
+        YoutubeCookiesBrowserDialog(
+            onDismiss = { showCookiesBrowser = false },
+            onSave = { netscapeBody, userAgent ->
+                state.saveYoutubeCookiesFromBrowser(netscapeBody, userAgent)
+                showCookiesBrowser = false
+            },
+        )
+    }
 }
 
 @Composable

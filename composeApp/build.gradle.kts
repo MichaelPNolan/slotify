@@ -104,11 +104,8 @@ kotlin {
             implementation(libs.ktor.serialization.kotlinx.json)
             // Shared writeAudioMetadata lives in commonMain (both targets JVM).
             implementation(libs.jaudiotagger)
-            // JSON→SQLite conversion dialog (in-app, not only desktop CLI).
-            implementation(libs.sqlite.jdbc)
             // UniFFI Kotlin bindings (engine/slotify-ffi) call through JNA.
             implementation(libs.jna)
-            implementation(libs.jna.platform)
         }
         commonTest.dependencies {
             implementation(kotlin("test"))
