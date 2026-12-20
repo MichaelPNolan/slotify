@@ -3,6 +3,7 @@ package com.slotify.app.youtube
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.util.Log
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.ReturnCode
 import com.slotify.app.data.androidAppContext
@@ -13,6 +14,7 @@ import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import dev.ffmpegkit_maintained.ytdlp.YtDlp
 import java.io.File
+import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -22,6 +24,15 @@ import kotlinx.serialization.json.Json
  * Android YouTube source: real yt-dlp inside Chaquopy (`yt-dlp-android`).
  *
  * Desktop keeps the system `yt-dlp` binary — this file is the Android fallback only.
+ *
+ * WARNING — WORKING CONFIGURATION (verified on device 2026-12-20):
+ * Do NOT casually alter the bundled `yt-dlp 2026.12.12` overlay, the
+ * `sys.path` / `sys.modules` loading sequence, the cookie-free `client_attempts`
+ * order (`[]` first), or `http_headers` User-Agent handling. Reverting to the
+ * AAR's frozen `2026.06.09`, injecting a WebView/Pixel User-Agent, or forcing
+ * explicit `player_client` overrides causes YouTube searches to fail and
+ * downloads to fail with sign-in / `cookies.txt` / `Requested format is not available`
+ * errors. Preserve every invariant documented below.
  *
  * Search/download go through a small Python helper (`slotify_ytdlp.py`) because the
  * library's stock runner omits `--dump-json` / `--flat-playlist` / full format control.
@@ -227,41 +238,147 @@ object ChaquopyYoutubeSource : YoutubeSource {
 
     // ── Python helper (written once into app filesDir) ──
 
+    // WARNING (WORKING — DO NOT REMOVE OR REGRESS):
+    // This bundled pure-Python wheel (`yt-dlp 2026.12.12`) is load-bearing.
+    // `yt-dlp-android:2.0.2` ships a frozen `2026.06.09` extractor inside
+    // `requirements-common.imy` that fails YouTube downloads with sign-in /
+    // "cookies.txt" errors. Overlaying `2026.12.12` ahead of `sys.path` fixes
+    // both search and cookie-free audio downloads (native `android_vr`/web)
+    // on Chaquopy's Python 3.13 without replacing the AAR or `ffmpeg-kit-audio`.
+    // Keep the `.whl` in `androidApp/src/main/assets/` (AGP 9 KMP does NOT
+    // package `composeApp/src/androidMain/assets/` into the APK).
+    private const val YT_DLP_OVERLAY_ASSET = "yt_dlp-2026.12.12-py3-none-any.whl"
+    private const val YT_DLP_OVERLAY_DIR = "yt_dlp-2026.12.12"
+
     @Volatile
     private var helper: PyObject? = null
 
-    private fun loadHelper(): PyObject {
-        helper?.let { return it }
-        val ctx = androidAppContext
-            ?: error("Android context not ready — call initYoutubeRuntime first")
-        val py = Python.getInstance()
-        val dir = File(ctx.filesDir, "py").apply { mkdirs() }
-        val file = File(dir, "slotify_ytdlp.py")
-        val source = HELPER_PY
-        if (!file.exists() || file.readText() != source) {
-            file.writeText(source)
-            // Drop a stale import so the next getModule sees the new file.
-            // Stay on Python dict APIs — Chaquopy toJava(List) on sys.path
-            // throws TypeError: Cannot convert list object to java.util.list.
-            val modules = py.getModule("sys").get("modules")!!
-            if (modules.callAttr("__contains__", "slotify_ytdlp").toBoolean()) {
-                runCatching {
-                    py.getModule("importlib").callAttr(
-                        "reload",
-                        py.getModule("slotify_ytdlp"),
-                    )
+    @Volatile
+    private var ytDlpVersionLogged = false
+
+    /**
+     * Unpack the bundled upstream `yt-dlp` wheel ahead of `sys.path` so
+     * Chaquopy loads a newer extractor than `yt-dlp-android:2.0.2`'s frozen
+     * `2026.06.09` without replacing the AAR or `ffmpeg-kit-audio`.
+     *
+     * WARNING: Working as-is — do not remove or bypass this unpack step.
+     */
+    private fun ensureBundledYtDlpOverlay(ctx: Context): File? {
+        val root = File(ctx.filesDir, "py_packages").apply { mkdirs() }
+        val target = File(root, YT_DLP_OVERLAY_DIR)
+        val marker = File(target, ".ready")
+        if (marker.isFile && File(target, "yt_dlp/version.py").isFile) {
+            return target
+        }
+        val tmp = File(root, "$YT_DLP_OVERLAY_DIR.tmp")
+        return runCatching {
+            tmp.deleteRecursively()
+            check(tmp.mkdirs()) { "Cannot create overlay temp dir: $tmp" }
+            val tmpCanonical = tmp.canonicalPath + File.separator
+            ctx.assets.open(YT_DLP_OVERLAY_ASSET).use { raw ->
+                ZipInputStream(raw).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        val outFile = File(tmp, entry.name)
+                        if (!outFile.canonicalPath.startsWith(tmpCanonical)) {
+                            throw IllegalStateException("Unsafe zip entry: ${entry.name}")
+                        }
+                        if (entry.isDirectory) {
+                            outFile.mkdirs()
+                        } else {
+                            outFile.parentFile?.mkdirs()
+                            outFile.outputStream().use { out -> zip.copyTo(out) }
+                        }
+                        zip.closeEntry()
+                    }
                 }
             }
+            check(File(tmp, "yt_dlp/version.py").isFile) { "Overlay wheel missing yt_dlp/version.py" }
+            marker.delete()
+            target.deleteRecursively()
+            check(tmp.renameTo(target)) { "Cannot finalize overlay dir: $target" }
+            File(target, ".ready").writeText("ok")
+            root.listFiles()?.forEach { sibling ->
+                if (sibling.isDirectory && sibling.name.startsWith("yt_dlp-") && sibling.name != YT_DLP_OVERLAY_DIR) {
+                    runCatching { sibling.deleteRecursively() }
+                }
+            }
+            target
+        }.onFailure { e ->
+            tmp.deleteRecursively()
+            Log.w("SlotifyYtDlp", "Failed to unpack $YT_DLP_OVERLAY_ASSET, using AAR yt-dlp", e)
+        }.getOrNull()
+    }
+
+    private fun loadHelper(): PyObject {
+        helper?.let { return it }
+        return synchronized(this) {
+            helper?.let { return@synchronized it }
+            val ctx = androidAppContext
+                ?: error("Android context not ready — call initYoutubeRuntime first")
+            val py = Python.getInstance()
+            val overlayDir = ensureBundledYtDlpOverlay(ctx)
+            val dir = File(ctx.filesDir, "py").apply { mkdirs() }
+            val file = File(dir, "slotify_ytdlp.py")
+            val source = HELPER_PY
+            if (!file.exists() || file.readText() != source) {
+                file.writeText(source)
+                // Drop a stale import so the next getModule sees the new file.
+                // Stay on Python dict APIs — Chaquopy toJava(List) on sys.path
+                // throws TypeError: Cannot convert list object to java.util.list.
+                val modules = py.getModule("sys").get("modules")!!
+                if (modules.callAttr("__contains__", "slotify_ytdlp").toBoolean()) {
+                    runCatching {
+                        py.getModule("importlib").callAttr(
+                            "reload",
+                            py.getModule("slotify_ytdlp"),
+                        )
+                    }
+                }
+            }
+            // WARNING (WORKING — DO NOT REPLACE WITH CHAQUOPY LIST CONVERSIONS):
+            // Prepend overlay ahead of Chaquopy's requirements-common.imy (sys.path[0])
+            // and evict any pre-imported `yt_dlp*` modules so `import yt_dlp` cannot
+            // shadow the bundled `2026.12.12` wheel with the AAR's `2026.06.09`.
+            // Keep sys.path and sys.modules manipulation inside Python `exec`:
+            // Chaquopy's PyObject.asList() calls `__getitem__`, which throws
+            // "'dict_keys' object has no attribute '__getitem__'" on sys.modules.keys(),
+            // and toJava(List) throws TypeError on sys.path.
+            val ns = py.getModule("builtins").callAttr("dict")
+            ns.callAttr("__setitem__", "dir_path", dir.absolutePath)
+            if (overlayDir != null) {
+                ns.callAttr("__setitem__", "overlay_path", overlayDir.absolutePath)
+            } else {
+                ns.callAttr("__setitem__", "overlay_path", py.getModule("builtins").get("None"))
+            }
+            py.getModule("builtins").callAttr(
+                "exec",
+                """
+                import sys, importlib
+                if overlay_path:
+                    if overlay_path in sys.path:
+                        sys.path.remove(overlay_path)
+                    sys.path.insert(0, overlay_path)
+                    for _k in [k for k in list(sys.modules) if k == 'yt_dlp' or k.startswith('yt_dlp.')]:
+                        sys.modules.pop(_k, None)
+                if dir_path in sys.path:
+                    sys.path.remove(dir_path)
+                sys.path.insert(0, dir_path)
+                importlib.invalidate_caches()
+                """.trimIndent(),
+                ns,
+            )
+            val mod = py.getModule("slotify_ytdlp")
+            if (!ytDlpVersionLogged) {
+                ytDlpVersionLogged = true
+                runCatching {
+                    val ver = mod.callAttr("ytdlp_version").toString()
+                    Log.i("SlotifyYtDlp", "Using yt-dlp $ver")
+                }
+            }
+            helper = mod
+            mod
         }
-        // sys.path membership via Python `in` — no Java List conversion.
-        val path = py.getModule("sys").get("path")!!
-        val dirPath = dir.absolutePath
-        if (!path.callAttr("__contains__", dirPath).toBoolean()) {
-            path.callAttr("insert", 0, dirPath)
-        }
-        val mod = py.getModule("slotify_ytdlp")
-        helper = mod
-        return mod
     }
 
     // ── Remux → whitelist extension (stream copy only) ──
@@ -516,7 +633,17 @@ import json
 import os
 
 
+def ytdlp_version():
+    import yt_dlp.version
+    return getattr(yt_dlp.version, "__version__", "unknown")
+
+
 def _apply_cookie(opts, cookiefile, user_agent=None):
+    # WARNING (WORKING — DO NOT INJECT A DEFAULT USER-AGENT HERE):
+    # Setting a custom Android WebView (`; wv`) or hardcoded Pixel Chrome UA
+    # without matching browser cookies breaks YouTube search (0 results) and
+    # breaks `yt-dlp 2026.12.12`'s native `android_vr` download path. Only set
+    # User-Agent when the user explicitly saved one alongside browser cookies.
     # Path only — never log cookiefile or file contents.
     if cookiefile and str(cookiefile).strip():
         p = str(cookiefile)
@@ -528,7 +655,11 @@ def _apply_cookie(opts, cookiefile, user_agent=None):
 
 
 def search(query, max_n=8, cookiefile=None, user_agent=None):
-    # Return a JSON *string* (never a Python list) for Chaquopy callAttr.
+    # WARNING (WORKING — KEEP THESE OPTIONS STABLE):
+    # Return a JSON *string* (never a Python list across the Chaquopy boundary).
+    # `extract_flat: True` + `skip_download: True` + `noplaylist: True` with no
+    # forced client overrides and no injected User-Agent works reliably with
+    # `yt-dlp 2026.12.12`. Changing these settings can break search completely.
     import yt_dlp
     n = max(1, min(int(max_n), 25))
     opts = {
@@ -607,12 +738,14 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None, user_ag
         raise RuntimeError("Not writable: %s (storage permission?)" % out_dir)
     outtmpl = os.path.join(out_dir, base_name + ".%(ext)s")
 
-    # YouTube media URLs 403 without matching player-client / UA on some
-    # networks. Try known-good client sets before giving up (no re-encode).
-    # tv_downgraded first: recent YouTube “The page needs to be reloaded”
-    # UNPLAYABLE responses clear on that client (yt-dlp #17389).
-    # When a real browser User-Agent was saved alongside cookies, try web
-    # clients first so the cookies and TLS/UA match the web session.
+    # WARNING (WORKING CONFIGURATION — DO NOT REORDER OR FORCE CLIENTS FIRST):
+    # With the bundled `yt-dlp 2026.12.12` overlay, cookie-free downloads work
+    # immediately on `[]` (yt-dlp's default native clients, e.g. `android_vr`).
+    # Forcing explicit clients (`android`, `ios`, `tv`, `web_safari`, `mweb`,
+    # `tv_downgraded`) ahead of `[]` fails on `2026.12.12` with "Requested
+    # format is not available", DRM errors, or "The page needs to be reloaded"
+    # (which triggers false cookies.txt errors). Only the browser-cookie branch
+    # puts browser-matching web clients first so cookies match the session UA.
     if user_agent and str(user_agent).strip():
         client_attempts = [
             ["web_safari", "mweb", "web"],
@@ -623,10 +756,10 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None, user_ag
         ]
     else:
         client_attempts = [
+            [],  # WORKING: yt-dlp 2026.12.12 default first (native android_vr/web)
             ["android", "web"],
             ["ios", "tv"],
             ["web_safari", "mweb"],
-            [],  # yt-dlp default (desktop parity — often works when forced clients fail)
         ]
     # Preferred audio → any audio → any stream (video remuxed away later).
     # A "format not available" error must walk this list, not abort.
@@ -652,8 +785,9 @@ def download(url, out_dir, base_name, progress_cb=None, cookiefile=None, user_ag
                 "writethumbnail": True,
                 "retries": 2,
                 "fragment_retries": 3,
-                # Let yt-dlp pick each client's native User-Agent unless a
-                # matching browser UA is supplied alongside browser cookies.
+                # WARNING (WORKING): Do NOT hardcode a User-Agent here.
+                # Let yt-dlp 2026.12.12 pick each client's native User-Agent
+                # unless a matching browser UA was saved alongside browser cookies.
                 "http_headers": {
                     "Referer": "https://www.youtube.com/",
                 },
