@@ -84,11 +84,27 @@ private class AndroidSystemMediaControls(
                 mainHandler.post { if (last.isPlaying) onPlayPause() }
             }
 
+            // Bluetooth / car-stereo play-pause button sends KEYCODE_MEDIA_PLAY_PAUSE;
+            // default Callback.onPlayPause() is a no-op unless overridden.
+            override fun onPlayPause() {
+                mainHandler.post(onPlayPause)
+            }
+
             override fun onSkipToNext() {
                 mainHandler.post(onNext)
             }
 
             override fun onSkipToPrevious() {
+                mainHandler.post(onPrevious)
+            }
+
+            // Some Bluetooth devices / car stereos send FAST_FORWARD/REWIND for
+            // next/previous instead of NEXT/PREVIOUS.
+            override fun onFastForward() {
+                mainHandler.post(onNext)
+            }
+
+            override fun onRewind() {
                 mainHandler.post(onPrevious)
             }
 
@@ -129,18 +145,47 @@ private class AndroidSystemMediaControls(
         }
     }
 
-    // Bluetooth disconnect mid-song → pause instead of switching to the speaker.
-    // Only A2DP/SCO (actual audio outputs). BLE headset types often flap when
-    // the screen turns off — pausing those froze Radio on lock (2026-12-09).
+    // Bluetooth disconnect mid-song → pause only on SUSTAINED loss (grace window),
+    // so brief momentary A2DP/SCO flaps (signal pulse, reconnect handshake) do
+    // not stop playback. Audio may fall back to the speaker during the grace
+    // window and resumes BT automatically when the headset reconnects.
+    // Sustained disconnect / BT toggle-off / headset out of range stays paused
+    // after BT_PAUSE_GRACE_MS so audio never keeps blasting on the phone
+    // speaker. Only A2DP/SCO (actual audio outputs). BLE headset types often
+    // flap when the screen turns off — pausing those froze Radio on lock (2026-12-09).
     private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private var btPauseJob: Runnable? = null
+
+    private fun isBluetoothAudioOutput(type: Int): Boolean {
+        return type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+    }
+
+    private fun bluetoothOutputPresent(): Boolean {
+        return audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            .any { isBluetoothAudioOutput(it.type) }
+    }
+
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            val bluetoothGone = removedDevices.any {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+            val bluetoothGone = removedDevices.any { isBluetoothAudioOutput(it.type) }
+            if (!bluetoothGone || !last.isPlaying) return
+            // Debounce: only pause if Bluetooth stays gone past the grace window.
+            if (btPauseJob != null) return
+            val job = Runnable {
+                if (last.isPlaying && !bluetoothOutputPresent()) {
+                    onPlayPause()
+                }
             }
-            if (bluetoothGone && last.isPlaying) {
-                mainHandler.post { onPlayPause() }
+            btPauseJob = job
+            mainHandler.postDelayed(job, BT_PAUSE_GRACE_MS)
+        }
+
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (addedDevices.any { isBluetoothAudioOutput(it.type) }) {
+                // Momentary flap recovered within grace window — keep playing.
+                btPauseJob?.let { mainHandler.removeCallbacks(it) }
+                btPauseJob = null
             }
         }
     }
@@ -230,6 +275,8 @@ private class AndroidSystemMediaControls(
                         PlaybackState.ACTION_SKIP_TO_NEXT or
                         PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                         PlaybackState.ACTION_SEEK_TO or
+                        PlaybackState.ACTION_FAST_FORWARD or
+                        PlaybackState.ACTION_REWIND or
                         PlaybackState.ACTION_STOP,
                 )
                 .setState(
@@ -316,6 +363,8 @@ private class AndroidSystemMediaControls(
     override fun release() {
         seekUiJob?.let { mainHandler.removeCallbacks(it) }
         seekUiJob = null
+        btPauseJob?.let { mainHandler.removeCallbacks(it) }
+        btPauseJob = null
         runCatching { appContext.unregisterReceiver(actionReceiver) }
         runCatching { audioManager.unregisterAudioDeviceCallback(deviceCallback) }
         runCatching { session.release() }
@@ -335,5 +384,11 @@ private class AndroidSystemMediaControls(
         const val SEEK_BARRIER_MS = 1_200L
         /** Coalesce lock-screen scrub onSeekTo bursts. */
         const val SEEK_UI_DEBOUNCE_MS = 60L
+        /**
+         * Grace window (ms) for Bluetooth A2DP/SCO flaps before pausing playback.
+         * Brief momentary disconnections (< BT_PAUSE_GRACE_MS) never pause; only
+         * sustained disconnect / BT toggle-off does.
+         */
+        const val BT_PAUSE_GRACE_MS = 2_500L
     }
 }
